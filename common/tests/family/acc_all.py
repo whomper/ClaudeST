@@ -185,10 +185,18 @@ if "EWeb" in want and not again:
     # EWEB.INF there with FOLDER= (the guidelines 6.1), a blank page at its
     # opening, so no network is asked for
     src = os.path.dirname(use["EWEB.ACC"]) if "EWEB.ACC" in use else rel
+    # (fetched from EWeb's release whatever --use names: a --use TLS.OVL
+    # is the program's candidate, for its own folder)
     for f in ("EWEB.FNT", "EWEBJS.OVL", "EWEBTW.OVL", "TLS.OVL"):
-        if os.path.exists(os.path.join(src, f)) or get("EWeb", [f]):
-            shutil.copy(os.path.join(src if os.path.exists(os.path.join(src, f)) else rel, f),
-                        os.path.join(hd, f.lower()))
+        if not os.path.exists(os.path.join(src, f)):
+            src_f = os.path.join(rel, "eweb")
+            os.makedirs(src_f, exist_ok=True)
+            subprocess.run([sys.executable, os.path.join(TOOLS, "getrelease.py"), "EWeb", src_f, f],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            src_f = src
+        if os.path.exists(os.path.join(src_f, f)):
+            shutil.copy(os.path.join(src_f, f), os.path.join(hd, f.lower()))
     with open(os.path.join(hd, "eweb.inf"), "w", newline="") as f:
         f.write("HOME=about:blank\r\nFOLDER=C:\\\r\n")
 if font and not again:
@@ -353,7 +361,7 @@ try:
     if alerts & set(want):
         # which rows open an alert: the TOS orders the Desk menu as it
         # likes (TOS 1.04 the last loaded first), so EMail check's row is
-        # told by its name, the longest ("  EMail check")
+        # told by its name, the longest ("  EMail check", "  E-Mail check")
         from PIL import Image
         im = Image.open(menu).convert("L")
 
@@ -363,8 +371,24 @@ try:
             y0 = 64 + 16 * i
             xs = [x for x in range(30, 160) for y in range(y0 - 6, y0 + 3) if im.getpixel((x, y)) < 100]
             return max(xs) if xs else 0
+        def first_gap(i):
+            # where the row's first word ends: the first run of 6 blank
+            # columns after its text starts (a space is 8 pixels)
+            y0 = 64 + 16 * i
+            ink = [any(im.getpixel((x, y)) < 100 for y in range(y0 - 6, y0 + 3)) for x in range(30, 160)]
+            start = ink.index(True) if True in ink else 0
+            run = 0
+            for k in range(start, len(ink)):
+                run = 0 if ink[k] else run + 1
+                if run >= 6:
+                    return k
+            return len(ink)
         ext = [extent(i) for i in range(len(want))]
-        alert_rows = {ext.index(max(ext))}
+        # the longest; where another is as long ("  E-Mail check" and
+        # "  E-Hyper View", decided 29 Nov 2026), the one whose first word
+        # ends first ("E-Mail")
+        longest = [i for i in range(len(want)) if ext[i] >= max(ext) - 4]
+        alert_rows = {min(longest, key=first_gap)}
         print("note  EMail check's row in the Desk menu: %d (text to x %s)" % (min(alert_rows) + 1, ext), flush=True)
     click(300, 300)                                  # closed again
     time.sleep(1)

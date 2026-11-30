@@ -13,7 +13,7 @@
  * - Put everything back: what it changes (the DMA's mode; on the Falcon
  *   its matrix and prescale registers, read before and written back) goes
  *   back once the bell has ended, at bell_poll, which also unlocks. The
- *   volume is never touched: the sample itself peaks at about -12 dBFS.
+ *   volume is never touched: the sample itself peaks at -6 dBFS (8 bits).
  * - The YM chime goes only through Dosound and ends by silencing its
  *   voices; register 7's I/O bits (port A: the floppy's select) stay as
  *   they were.
