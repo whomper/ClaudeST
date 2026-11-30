@@ -56,8 +56,12 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
      (STinG through the Gateway) when network code, the bridge, `gateway/` or TLS.OVL changes; `ST:med`,
      `ST:low`, `STE` and `ST-1` when drawing on a 68000, memory or the start changes; `Falcon:65536`,
      `TT:ttlow` and TT with NVDI when drawing, colours or the palette change; a 68060 and `--ext2` when
-     68030-specific code, the overlays, file names or file access change. Where in doubt, the row runs;
+     68030-specific code, the overlays, file names or file access change. Where in doubt, the row runs. A sync
+     of `common/` alone is no trigger; a shared fix names its rows (TEST-MATRIX 5a6a5ad). How deep (AERA-Atari
+     2bbd3ef): one boot a rig a configuration, a second only to confirm a failure; long rigs once, and only
+     when their code changes; nothing run again for a commit that changes only docs or rigs;
   3. the paired speed run against the last release on `Falcon-4:256` + NVDI, `Falcon-4:16` and `ST:mono`,
+     one interleaved pair each (the minimum of each), a second and third only for a row the first flags,
      the timed build at the shipped layout (`make prof`: `common/tools/profpad.py`): no row slower beyond
      one tick (5 ms) on any; a slower row is fixed first, and only the owner accepts one;
   4. the candidate commit with the results to the hub, which runs the family check and answers with go or
