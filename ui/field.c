@@ -238,6 +238,24 @@ int lf_key(LFIELD *f, short key, short ch, short kstate, short *idx)
 			return 1;
 		*idx = at;			/* an AES that didn't move it: the long way */
 	}
+	if (!f->mask && off == f->off && f->cur == cur + 1 && *idx == cur - off && (short)strlen(was) == *idx &&
+	    (short)strlen(f->view) == *idx + 1 && !strncmp(was, f->view, (size_t)*idx) &&
+	    (unsigned char)f->view[*idx] == (unsigned char)(key & 0xff)) {
+		/* a letter typed at the end of what is shown, nothing scrolled: the AES's own objc_edit adds it and
+		   draws that one cell (a whole field by objc_draw was 35 ms of an 8 MHz ST's 55 per key, TOS 1.04;
+		   EUpdate's Find, 29 Nov 2026). The view goes back to what the AES had and it types the letter; where
+		   it doesn't give the same view and cursor (a template that refuses it), the long way below */
+		char now[LF_VIEW + 1];
+		short at = *idx;
+		strcpy(now, f->view);
+		strcpy(f->view, was);
+		objc_edit(f->tree, f->obj, key, idx, ED_CHAR);
+		if (!strcmp(f->view, now) && *idx == f->cur - f->off)
+			return 1;
+		strcpy(f->view, now);
+		strcpy(was, "\1");		/* drawn whole below, whatever the AES drew */
+		*idx = at;
+	}
 	objc_edit(f->tree, f->obj, 0, idx, ED_END);
 	if (strcmp(was, f->view))
 		draw(f);

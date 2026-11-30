@@ -10,26 +10,29 @@ its hum an octave below, a quiet fifth and octave above, and two faint
 upper partials. Each partial dies away on its own, the upper ones first,
 as a struck bell does; a slight detuned copy of the prime gives the
 slow beat of a real bell. It starts with an 8 ms rise (no click), ends
-with a 300 ms fade to silence, and peaks at a quarter of full scale,
--12 dBFS (the family's rule: the level is the sample's, the user's volume
-is never touched).
-A small room's reverb (decided 27 Nov 2026: "a bit of reverb, so that
-they have ambience"): four comb filters and two all-pass filters, a
-Schroeder reverb, mixed in at about a third. 8-bit signed mono at
-12517 Hz (the rate the STE, TT and Falcon share), 1.7 s; an even number
-of bytes, as DMA needs."""
+with a 300 ms fade to silence, and peaks at half of full scale, -6 dBFS:
+at a quarter the 8-bit sample kept only about 6 bits and sounded grainy
+(decided 29 Nov 2026 with the room below; the level is the sample's, the
+user's volume is never touched).
+A soft room around it (decided 27 Nov 2026: a bit of reverb, for ambience;
+made softer 29 Nov 2026, the first one rang metallic): after an 18 ms
+pre-delay, eight comb filters of 51 to 86 ms with damping in their
+feedback (Freeverb's way, so the room's top dies away first and no
+single delay rings), then four all-pass filters; mixed in at 22 %.
+8-bit signed mono at 12517 Hz (the rate the STE, TT and Falcon share),
+1.7 s; an even number of bytes, as DMA needs."""
 import math
 import sys
 
 RATE = 12517
 SECS = 1.7
-WET = 0.32
+WET = 0.22
 F0 = 659.26
 # (ratio, amplitude, decay time constant in seconds)
 PARTIALS = [(0.5, 0.20, 1.10), (1.0, 1.00, 0.90), (1.5, 0.10, 0.45), (2.0, 0.30, 0.55),
             (3.0, 0.08, 0.30), (4.16, 0.04, 0.18)]
 BEAT = (1.0 + 1.6 / F0, 0.15, 0.90)		# the prime again, 1.6 Hz higher
-PEAK = 0.25
+PEAK = 0.5
 
 n = int(RATE * SECS) & ~1
 raw = []
@@ -43,11 +46,13 @@ for i in range(n):
     raw.append(v)
 
 
-def comb(x, ms, g):
+def comb(x, ms, g, damp):
     d = int(RATE * ms / 1000)
     y = [0.0] * len(x)
+    lp = 0.0
     for i in range(len(x)):
-        y[i] = x[i] + (g * y[i - d] if i >= d else 0.0)
+        lp = (1 - damp) * (y[i - d] if i >= d else 0.0) + damp * lp
+        y[i] = x[i] + g * lp
     return y
 
 
@@ -61,9 +66,12 @@ def allpass(x, ms, g):
     return y
 
 
-combs = [comb(raw, ms, g) for ms, g in ((29.7, 0.78), (37.1, 0.76), (41.1, 0.74), (43.7, 0.72))]
-wet = [sum(c[i] for c in combs) / 4 for i in range(n)]
-wet = allpass(allpass(wet, 5.0, 0.7), 1.7, 0.7)
+pre = int(RATE * 0.018)
+late = [0.0] * pre + raw[:n - pre]
+combs = [comb(late, ms, 0.80, 0.45) for ms in (50.7, 56.3, 61.1, 66.9, 71.3, 76.7, 81.1, 86.3)]
+wet = [sum(c[i] for c in combs) / len(combs) for i in range(n)]
+for ms in (12.6, 10.0, 7.7, 5.1):
+    wet = allpass(wet, ms, 0.5)
 for i in range(n):
     t = i / RATE
     v = (1 - WET) * raw[i] + WET * wet[i]

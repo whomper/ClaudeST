@@ -734,6 +734,23 @@ static void test_long_fields(void)
 	check(!strcmp(f.view, TOKEN + 73) && f.cur == 93, "... the field shows its last 20, the cursor after them");
 	tidy("a long field");
 
+	/* letters typed at the end of an empty field showing 20: the AES's objc_edit adds each and draws its
+	   cell; the field is never drawn whole (35 ms a key on TOS 1.04: EUpdate's Find, 29 Nov 2026) */
+	setup();
+	ted[0].te_ptmplt = tmpl;
+	big[0] = 0;
+	lf_init(&f, tree, F1, big, 99, 0);
+	n = 0;
+	for (i = 0; i < 5; i++)
+		s[n++] = (STEP)KEY(K("hello"[i]));
+	s[n++] = (STEP)KEY(KEY_RETURN);
+	s[n] = (STEP)END;
+	draws = 0;
+	r = run(F1, CANCEL, s);
+	check(r == OK && !strcmp(big, "hello") && !strcmp(f.view, "hello") && f.cur == 5 && draws == 0,
+	      "five letters at the end of the view: the AES types them, nothing drawn whole");
+	tidy("letters at the end");
+
 	/* the cursor moved back, a letter put in there, Esc keeps it all */
 	setup();
 	ted[0].te_ptmplt = tmpl;
