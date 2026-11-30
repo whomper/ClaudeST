@@ -177,6 +177,42 @@ class Gate(unittest.TestCase):
             status, _, body = final(post(self.port, q, PDF))
             self.assertEqual(status, 400, q)
 
+    def test_keep(self):
+        """keep=1 (EPDF 2.50) is aerapdf's --keep-original; without it,
+        none; any other value refused"""
+        status, _, body = final(post(self.port, "?pages=mono&keep=1", PDF))
+        self.assertEqual(status, 200)
+        self.assertTrue(body.endswith(b" --keep-original"), body)
+        status, _, body = final(post(self.port, "?pages=mono", PDF))
+        self.assertNotIn(b"--keep-original", body)
+        for q in ("?keep=0", "?keep=2", "?keep=", "?keep=yes"):
+            status, _, body = final(post(self.port, q, PDF))
+            self.assertEqual(status, 400, q)
+
+    @unittest.skipUnless(os.environ.get("AERAPDF"), "AERAPDF names no real aerapdf")
+    def test_real_keep(self):
+        """keep=1 through the real aerapdf: each page's original in the
+        result, the same bytes as aerapdf --keep-original on its own"""
+        real = os.path.abspath(os.environ["AERAPDF"])
+        fonts = os.path.abspath(os.environ.get("AERAPDF_FONTS", "/usr/share/fonts/truetype/liberation"))
+        src = os.path.join(self.dir, "small.pdf")
+        subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "pdf",
+                                                     "small-pdf.py"), src, "2"], check=True)
+        pdfgate.Config.aerapdf, pdfgate.Config.fonts = real, fonts
+        old = pdfgate.Config.seconds
+        pdfgate.Config.seconds = 300
+        try:
+            with open(src, "rb") as f:
+                status, _, got = final(post(self.port, "?keep=1&name=small.pdf", f.read()))
+        finally:
+            pdfgate.Config.seconds = old
+        self.assertEqual(status, 200)
+        self.assertIn(b"/Original", got)
+        out = os.path.join(self.dir, "kept.pdf")
+        subprocess.run([real, "--fonts", fonts, "--keep-original", src, out], check=True, stdout=subprocess.DEVNULL)
+        with open(out, "rb") as f:
+            self.assertEqual(got, f.read())
+
     def test_pens(self):
         """pens=, column= and aspect= (EPDF 2.41) go to aerapdf as
         --pens-hex, --column and --aspect; anything else in them is refused"""
@@ -265,6 +301,10 @@ class Gate(unittest.TestCase):
 
     def test_not_a_pdf(self):
         status, _, body = final(post(self.port, "", b"GIF89a" + b"x" * 100))
+        self.assertEqual((status, body), (415, b"pdfgate: not a PDF\n"))
+        # a JPEG too: aerapdf would make one a PDF (EPDF 57bccda2), but
+        # pdfgate takes PDFs only until EPDF asks for it (1.65)
+        status, _, body = final(post(self.port, "", b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + b"x" * 100))
         self.assertEqual((status, body), (415, b"pdfgate: not a PDF\n"))
 
     def test_too_big(self):
