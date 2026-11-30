@@ -383,6 +383,8 @@ about every 20 seconds and its dot follows.
   run of tool calls is one grey line: the step's own description
   ("Waiting for the Release workflow"), or what was done ("Ran 2
   commands, used 2 tools", "Read claudest.c"). Tool output is left out.
+  What Claude Code sent itself (a background task finishing, a hook,
+  the session compacted) is a grey line too, not yours (Gateway 1.67).
   A long session shows its last 40 messages. One too long for the bridge
   to read in about 25 seconds shows what it read, with a note that later
   messages are not shown; claude.ai has them all.

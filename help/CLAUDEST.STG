@@ -302,7 +302,9 @@
   - @{B}Reading:@{b} your messages, at the right with a red bar beside
     them, and Claude's replies. Each run of tool
     calls is one grey line, as on claude.ai: the step's description, or
-    what was done ("Ran 2 commands"). Tool output is left out. A long
+    what was done ("Ran 2 commands"). What Claude Code sent itself (a
+    background task finishing, a hook, the session compacted) is a grey
+    line too, not yours (Gateway 1.67). Tool output is left out. A long
     session shows its last 40 messages; one too long for the bridge to
     read in about 25 seconds shows what it read, with a note that later
     messages are not shown.
