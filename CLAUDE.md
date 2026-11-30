@@ -46,12 +46,17 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
   are users of our software. This means testing across all configurations" and "make sure we don't loose
   performance". Every candidate that changes code goes through, in order:
   1. this repo's checks (`make` with no warnings, `make test`, `make itest` when network code changed);
-  2. the rigs (`tests/hatari/`) on every row of the gate table ClaudeST runs on, on real TOS images and
-     NVDI (never EmuTOS as evidence), each named in the report with `describe()`: the reference configuration
-     (`Falcon-4:256` + NVDI), `Falcon-4:16`, `Falcon:65536`, `TT:ttmed` and `TT:ttlow`, MiNT + XaAES (plain,
-     `ct60`, `--ext2`), a 68060, the FireBee stand-in, `ST:mono`, `ST:med`, `ST:low` and `ST-1`, `STE`,
-     the network path (STinG through the Gateway), one boot with NatFeats off. A row ClaudeST can't run
-     (it has no accessory edition) is named with why;
+  2. the rigs (`tests/hatari/`) on **the core six** (30 Nov 2026; AERA-Atari cf6a516, `standards/TEST-MATRIX.md`'s
+     "The regression gate's six"), on real TOS images and NVDI (never EmuTOS as evidence), each named in the
+     report with `describe()`: the reference configuration (`Falcon-4:256` + NVDI), `Falcon-4:16`, `ST:mono`
+     (TOS 1.04), `TT:ttmed`, MiNT + XaAES in one variant (`common/tests/xaaes --machine tt`), with one boot
+     with NatFeats off folded into one of them; the sixth, the accessories' boots, ClaudeST can't run (it has
+     no accessory edition), named with why. The other rows run only when the change touches what they test,
+     and the report names the trigger: the FireBee stand-in when the ColdFire build changes; the network path
+     (STinG through the Gateway) when network code, the bridge, `gateway/` or TLS.OVL changes; `ST:med`,
+     `ST:low`, `STE` and `ST-1` when drawing on a 68000, memory or the start changes; `Falcon:65536`,
+     `TT:ttlow` and TT with NVDI when drawing, colours or the palette change; a 68060 and `--ext2` when
+     68030-specific code, the overlays, file names or file access change. Where in doubt, the row runs;
   3. the paired speed run against the last release on `Falcon-4:256` + NVDI, `Falcon-4:16` and `ST:mono`,
      the timed build at the shipped layout (`make prof`: `common/tools/profpad.py`): no row slower beyond
      one tick (5 ms) on any; a slower row is fixed first, and only the owner accepts one;
