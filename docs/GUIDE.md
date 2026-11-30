@@ -378,7 +378,8 @@ about every 20 seconds and its dot follows.
 
 ![A Claude Code session](code.png)
 
-- **Reading:** your messages and Claude's replies. As on claude.ai, each
+- **Reading:** your messages, at the right with a red bar beside them,
+  and Claude's replies. As on claude.ai, each
   run of tool calls is one grey line: the step's own description
   ("Waiting for the Release workflow"), or what was done ("Ran 2
   commands, used 2 tools", "Read claudest.c"). Tool output is left out.

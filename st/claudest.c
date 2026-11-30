@@ -653,13 +653,14 @@ static void mark_text_from_line(short li)
 
 /* only the line's new characters need drawing: it is left to right, with
    no inline code (whose marks take no column), and not bold (whose
-   letters reach a pixel into the next one's cell) */
+   letters reach a pixel into the next one's cell), and not yours (right-
+   aligned: it moves left as it grows) */
 static short grows_plainly(short li)
 {
 	LINE *l = &lines[li];
 	const char *t = tb + l->off;
 	short type = l->kind & L_TYPE;
-	return type != L_HEADER && type != L_BOLD && !(l->kind & (L_RTL | L_INL)) &&
+	return l->role != 'U' && type != L_HEADER && type != L_BOLD && !(l->kind & (L_RTL | L_INL)) &&
 	       !memchr(t, MK_INL, l->len) && !bidi_has_rtl(t, l->len);
 }
 
@@ -1766,7 +1767,7 @@ static void draw_row(short r, short li, short y, short col)
 	if (col) {
 		/* the line grew or lost its end: only from col on */
 		l = &lines[li];
-		x = tx + (l->role == 'U' ? 3 * cw : 0) + col * cw;
+		x = tx + col * cw;
 		fill(x, y, px + pw - 1, y + ch - 1, 0);
 		text_white(x, y, tb + l->off + col, l->len - col,
 		     (l->kind & L_TYPE) == L_GREY ? 2 : 0, (l->kind & L_TYPE) == L_CODE ? code_colour() : 1);
@@ -1790,13 +1791,21 @@ static void draw_row(short r, short li, short y, short col)
 			spark(x + cw / 2, y + ch / 2, ch / 2 - 1);
 			x += 2 * cw;
 		}
+		if (l->role == 'U')	/* yours at the right, over the bar */
+			x = tx + cols * cw - n * cw;
 		text(x, y, name, n, 1, 1);
 		return;
 	}
 	if (l->role == 'U') {
-		line(x + cw / 2, y, x + cw / 2, y + ch - 1, accent());
-		line(x + cw / 2 + 1, y, x + cw / 2 + 1, y + ch - 1, accent());
-		x += 3 * cw;
+		/* yours right-aligned (30 Nov 2026): the bar at the right, the text
+		   ending three cells before it, the column the wrap left free */
+		short bx = tx + cols * cw - cw / 2 - 2, k, vis = l->len;
+		line(bx, y, bx, y + ch - 1, accent());
+		line(bx + 1, y, bx + 1, y + ch - 1, accent());
+		for (k = 0; k < l->len; k++)	/* inline code's marks take no cell */
+			if (tb[l->off + k] == MK_INL)
+				vis--;
+		x = tx + (cols - 3) * cw - vis * cw;
 	}
 	{
 		short fx = (l->kind & L_TYPE) == L_BOLD ? 1 : (l->kind & L_TYPE) == L_GREY ? 2 : 0;
@@ -1848,7 +1857,7 @@ static void draw_row(short r, short li, short y, short col)
 				n = BIDI_MAX;
 			bidi_visual(t, n, rtl, vis);
 			if (rtl)	/* right-aligned, like dir="rtl" */
-				x = tx + cols * cw - n * cw;
+				x = tx + (l->role == 'U' ? cols - 3 : cols) * cw - n * cw;
 			text_white(x, y, vis, n, fx, colour);
 		} else {
 			text_white(x, y, t, n, fx, colour);

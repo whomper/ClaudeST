@@ -299,7 +299,8 @@
   when it waits for you, blue when it has news you haven't read (on a
   monochrome screen black; the waiting one a little bigger).
 
-  - @{B}Reading:@{b} your messages and Claude's replies. Each run of tool
+  - @{B}Reading:@{b} your messages, at the right with a red bar beside
+    them, and Claude's replies. Each run of tool
     calls is one grey line, as on claude.ai: the step's description, or
     what was done ("Ran 2 commands"). Tool output is left out. A long
     session shows its last 40 messages; one too long for the bridge to
