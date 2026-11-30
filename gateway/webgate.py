@@ -115,18 +115,18 @@ followed in live view can't lead there either.
 Cloudflare's check (--browser): a site behind Cloudflare may answer a
 browser it doesn't know with its check, "Just a moment...", a script
 for the big browsers that must pass before the site lets it in, which
-EWeb can't run (a 403 or 503 with "cf-mitigated: challenge"). webgate
-then opens the address (a page's: its Accept names text/html) in the
-Pi's browser, which passes the check by itself (webgate-ext waits for
-the page it goes on to), and sends EWeb that page as a snapshot. The
-site stays on the browser for the rest of the visit: its next pages go
-to the browser straight away, until none has been asked for in 25
-minutes. Nothing of the browser's pass leaves it (no cookie, no
-User-Agent: EWeb's design rules that out), so a picture the check
-refuses stays refused. A check that wants a click comes to EWeb as it
-was, with "X-Gateway-Check: click" (live view, below, ticks it); one
-the browser didn't get through in time, with "X-Gateway-Check:
-failed".
+EWeb can't run (a 403 or 503 with "cf-mitigated: challenge"). The Pi's
+browser is used only when EWeb asks for it, with "X-Gateway-Snapshot: 1"
+(decided 29 Nov 2026: View > Through the Gateway's browser, ticked):
+without it, the check comes to EWeb as it came, its cf-mitigated kept,
+and EWeb says how to go through the browser. With it, the page is a
+snapshot as above, the browser passing the check by itself (webgate-ext
+waits for the page it goes on to); a check that wants a click comes as
+a 403 with the browser's page, "cf-mitigated: challenge" and
+"X-Gateway-Check: click" (live view, below, ticks it); a browser that
+didn't get through in time, as a 504 with "X-Gateway-Check: failed".
+Nothing of the browser's pass leaves it (no cookie, no User-Agent:
+EWeb's design rules that out).
 
 Live view (--browser), for what a snapshot can't do (a CAPTCHA, a login
 made by scripts): EWeb opens http://webgate/live (webgate keeps the name
@@ -207,10 +207,6 @@ SCRIPT_MAX = 4 << 20            # the most of a script webgate has compiled (aer
 JS_TIME = 8                     # seconds aerajsc may take (it stops compiling after 5)
 JS_ANSWER_MAX = 16 << 20        # the most of its answer read
 JS_SEEN = [None]                # the aerajsc last logged ("aerajsc TAG")
-CHECK_MAX = 512 << 10           # the most of a 403 or 503 from Cloudflare read to see if it is its check
-VISIT_KEEP = 25 * 60            # seconds a site behind the check stays on the browser after its last page
-VISITS = {}                     # host -> when its last page went through the browser
-VISITS_LOCK = threading.Lock()
 PREFETCH_AT_ONCE = 4            # a page's pictures made ahead at a time
 PREFETCH_KEEP = 180             # seconds one is kept for the Atari to ask for
 PREFETCH_BYTES = 48 << 20       # what they may take in all
@@ -452,38 +448,6 @@ def gone(sock):
         return bool(r) and sock.recv(1, socket.MSG_PEEK) == b""
     except (OSError, ValueError):
         return True
-
-
-def visiting(host, keep=None):
-    """is host's visit on the browser (its check passed there)? keep:
-    True to start or go on with it, False to end it"""
-    host = host.lower()
-    with VISITS_LOCK:
-        if keep is True:
-            VISITS[host] = time.time()
-        elif keep is False:
-            VISITS.pop(host, None)
-        when = VISITS.get(host)
-        if when is not None and time.time() - when > VISIT_KEEP:
-            del VISITS[host]
-            when = None
-    return when is not None
-
-
-def cf_check(resp, body):
-    """is this answer Cloudflare's check (its managed challenge)? It says
-    so (cf-mitigated: challenge); an older one only by the check's
-    options in its page"""
-    if (resp.getheader("cf-mitigated") or "").strip().lower() == "challenge":
-        return True
-    if resp.status not in (403, 503):
-        return False
-    if (resp.getheader("Content-Encoding") or "").lower() == "gzip":
-        try:
-            body = gzip.decompress(body)
-        except (OSError, EOFError, zlib.error):
-            return False
-    return b"_cf_chl_opt" in body
 
 
 class Palettes:
@@ -1163,10 +1127,12 @@ class Handler(BaseHTTPRequestHandler):
 
     do_HEAD = do_POST = do_GET
 
-    def reply(self, status, text, ctype="text/plain; charset=utf-8"):
+    def reply(self, status, text, ctype="text/plain; charset=utf-8", extra=()):
         body = text.encode("utf-8")
         self.note(status, len(body), ": " + text.strip() if status >= 400 else "")
         self.send_response(status)
+        for k, v in extra:
+            self.send_header(k, v)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -1232,17 +1198,6 @@ class Handler(BaseHTTPRequestHandler):
             if a is not None:
                 self.send_answer(a, " (made ahead)")
                 return
-        page = self.command == "GET" and Config.browser and not self.for_browser and \
-            "text/html" in (self.headers.get("Accept") or "")
-        if page and visiting(u.hostname) and self.browser_may_open(self.path, quiet=True):
-            # a site whose check the browser passed: its pages stay there
-            # for the visit (the pass is the browser's, and stays in it)
-            snap = BRIDGE.ask(self.path, Config.snapshot_wait)
-            if snap is not None and not snap.get("challenge"):
-                visiting(u.hostname, True)
-                self.send_snap(snap, self.path, " (on the browser for the visit)")
-                return
-            visiting(u.hostname, False)     # (asked as usual: the check again, if it is that)
         # webgate's own headers (X-Gateway-...) are for webgate alone, in any
         # case: never passed on to the server (7.3; X-Gateway-Picture's
         # colours would tell an Atari apart)
@@ -1290,13 +1245,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(504 if isinstance(e, socket.timeout) else 502,
                            "webgate: can't reach %s (%s)\n" % (u.hostname, e))
                 return
-        if page and resp.status in (403, 503) and \
-                ((resp.getheader("cf-mitigated") or "").strip().lower() == "challenge" or
-                 (resp.getheader("Server") or "").strip().lower() == "cloudflare"):
-            # (a page: a picture or a stylesheet the check refused isn't
-            # one for the browser's tab)
-            self.cf_answer(resp, conn, u, port)
-        elif want["fit"] and self.command == "GET" and resp.status == 200 and \
+        if want["fit"] and self.command == "GET" and resp.status == 200 and \
                 (resp.getheader("Content-Type") or "").lower().startswith("image/") and \
                 (resp.getheader("Content-Encoding") or "identity").lower() == "identity":
             self.picture(resp, conn, u, port, want)
@@ -1627,20 +1576,31 @@ class Handler(BaseHTTPRequestHandler):
             return
         snap = BRIDGE.ask(self.path, Config.snapshot_wait)
         if snap is None:
-            self.reply(504, "webgate: the browser didn't finish %s in %d s\n" % (u.hostname, Config.snapshot_wait)
-                       if not BRIDGE.gone() else "webgate: %s\n" % BRIDGE.why())
+            if BRIDGE.gone():
+                self.reply(504, "webgate: %s\n" % BRIDGE.why())
+            else:                       # (Cloudflare's check, or a slow page: EWeb says it didn't get through)
+                self.reply(504, "webgate: the browser didn't finish %s in %d s\n" % (u.hostname, Config.snapshot_wait),
+                           extra=(("X-Gateway-Check", "failed"),))
+            return
+        if snap.get("challenge"):
+            # Cloudflare's check, which wants a click: as a check, which EWeb
+            # knows by its cf-mitigated, with live view to click it
+            self.send_snap(snap, self.path, " (Cloudflare's check wants a click)", status=403,
+                           extra=(("cf-mitigated", "challenge"), ("X-Gateway-Check", "click")))
             return
         self.send_snap(snap, self.path)
 
-    def send_snap(self, snap, url, why=" (a snapshot)"):
+    def send_snap(self, snap, url, why=" (a snapshot)", status=200, extra=()):
         """a snapshot to the Atari, with the address it came from (its
         <base href> says the same for the page's own links)"""
         body = (snap.get("html") or "").encode("utf-8")
         packed = "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
         if packed:
             body = gzip.compress(body, 6)
-        self.note(200, len(body), why)
-        self.send_response(200)
+        self.note(status, len(body), why)
+        self.send_response(status)
+        for k, v in extra:
+            self.send_header(k, v)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         if packed:
             self.send_header("Content-Encoding", "gzip")
@@ -1649,29 +1609,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Gateway-Snapshot-URL", snap.get("url") or url)
         self.end_headers()
         self.wfile.write(body)
-
-    def cf_answer(self, resp, conn, u, port):
-        """a 403 or 503 from Cloudflare: when it is its check, the page
-        through the Pi's browser, which passes it, and the site on the
-        browser for the visit; else, or when the browser can't, the answer
-        as it came"""
-        try:
-            first = resp.read(CHECK_MAX)
-        except (OSError, http.client.HTTPException):
-            UP.drop(u.scheme, u.hostname, port)
-            self.reply(502, "webgate: %s closed the connection\n" % u.hostname)
-            return
-        check = ()
-        if len(first) < CHECK_MAX and cf_check(resp, first) and self.browser_may_open(self.path, quiet=True):
-            snap = BRIDGE.ask(self.path, Config.snapshot_wait)
-            if snap is not None and not snap.get("challenge"):
-                visiting(u.hostname, True)
-                if resp.will_close:
-                    UP.drop(u.scheme, u.hostname, port)
-                self.send_snap(snap, self.path, " (Cloudflare's check, through the browser)")
-                return
-            check = (("X-Gateway-Check", "click" if snap is not None else "failed"),)
-        self.pass_on(resp, conn, u, port, first, check)
 
     def pass_on(self, resp, conn, u, port, first=b"", extra=()):
         """the answer to the Atari as it comes, a piece at a time (first:

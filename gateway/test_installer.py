@@ -48,6 +48,7 @@ class FakePi(ag.Pi):
         self.arch = "aarch64"       # uname -m
         self.groups = set()         # groups added
         self.broken_build = False   # make fails (aerapdf's build)
+        self.stdin = []             # lines a script gives on stdin
 
     def have(self, prog):
         return prog == "python3" or (prog == "ufw" and self.ufw is not None)
@@ -63,6 +64,9 @@ class FakePi(ag.Pi):
 
     def ask(self, prompt, secret=False):
         return self.answers.pop(0) if self.answers else ""
+
+    def stdin_line(self):
+        return self.stdin.pop(0) if self.stdin else ""
 
     def sleep(self, s):
         pass
@@ -92,6 +96,8 @@ class FakePi(ag.Pi):
             ports = args[args.index("--ports") + 1].split(",")
         else:
             ports = [args[args.index("--port") + 1]]
+            if "--admin-port" in args:          # (dashgate's admin pages)
+                ports.append(args[args.index("--admin-port") + 1])
         if self.busy & set(ports):
             return
         self.active.add(name)
@@ -140,6 +146,12 @@ class FakePi(ag.Pi):
             text = self.arch + "\n"
         elif c[:2] == ["hostname", "-I"]:
             text = "192.168.1.50 fd00::10\n"
+        elif c == ["hostname"]:
+            text = "aera-gateway\n"
+        elif c[0] == "openssl":         # a certificate and its key: stand-ins
+            for flag, what in (("-keyout", "KEY"), ("-out", "CERT")):
+                with open(c[c.index(flag) + 1], "w") as f:
+                    f.write("-----BEGIN %s-----\n" % what)
         elif c[:3] == ["python3", "-m", "venv"]:
             os.makedirs(os.path.join(c[3], "bin"), exist_ok=True)
             for py in ("python", "python3"):
@@ -918,6 +930,129 @@ class ClaudeTest(Base):
         self.assertEqual(self.run_ag("remove", "radio"), 0, self.err)
         self.assertIsNone(self.unit("radiogate"))
 
+    def test_update(self):
+        """EUpdate's updategate (decided 29 Nov 2026): GitHub for an ST, on 8680"""
+        self.pi.ufw = True
+        self.assertEqual(self.run_ag("install", "eupdate", "--allow", "192.168.1.60"), 0, self.err)
+        self.assertEqual(self.execstart("updategate"), "ExecStart=/usr/bin/python3 /opt/aera-gateway/updategate.py "
+                                                       "--port 8680 --allow 192.168.1.60")
+        unit = self.unit("updategate")
+        for want in ("User=updategate", "ProtectSystem=strict", "NoNewPrivileges=yes"):
+            self.assertIn(want, unit)
+        self.assertEqual(self.pi.rules, [("192.168.1.60", "8680")])
+        self.assertIn("Port:        8680", self.out)
+        self.assertTrue(self.pi.exists("/opt/aera-gateway/updategate.py"))
+        # settings kept, one added
+        self.assertEqual(self.run_ag("install", "update", "--host", "github.example.com"), 0, self.err)
+        self.assertEqual(self.execstart("updategate"), "ExecStart=/usr/bin/python3 /opt/aera-gateway/updategate.py "
+                                                       "--port 8680 --allow 192.168.1.60 --host github.example.com")
+        self.assertEqual(self.run_ag("remove", "update"), 0, self.err)
+        self.assertIsNone(self.unit("updategate"))
+
+    def test_spotify_left_by_1_62_goes(self):
+        """a Pi on 1.61 or 1.62 with spotify: an update takes it all away
+        (Spotify removed, decided 28 Nov 2026); the others stay"""
+        self.pi.ufw = True
+        self.assertEqual(self.run_ag("install", "radio", "--allow", "192.168.1.60"), 0, self.err)
+        self.pi.write(ag.unit_path("spotgate"), "[Service]\nUser=spotgate\nExecStart=/usr/bin/python3 "
+                      "/opt/aera-gateway/spotgate.py --port 8581 --allow 192.168.1.60 --allow 192.168.1.61\n")
+        self.pi.write(ag.unit_path("spotgate-player"), "[Service]\nUser=spotgate\n"
+                      "ExecStart=/opt/spotgate/go-librespot --config_dir /var/lib/spotgate\n")
+        self.pi.write("/opt/spotgate/go-librespot", b"\x7fELF", 0o755)
+        self.pi.write("/var/lib/spotgate/state.json", "signed in", 0o600)
+        self.pi.write("/run/aera/spotify.pcm", "")
+        self.pi.users.add("spotgate")
+        self.pi.active |= {"spotgate", "spotgate-player"}
+        self.assertEqual(self.run_ag("update"), 0, self.err)
+        self.assertIsNone(self.unit("spotgate"))
+        self.assertIsNone(self.unit("spotgate-player"))
+        for gone in ("/opt/spotgate", "/var/lib/spotgate", "/run/aera"):
+            self.assertFalse(self.pi.exists(gone), gone)
+        self.assertNotIn("spotgate", self.pi.active)
+        self.assertIn(("userdel", "spotgate"), self.pi.cmds)
+        for who in ("192.168.1.60", "192.168.1.61"):
+            self.assertIn(("ufw", "delete", "allow", "from", who, "to", "any", "port", "8581", "proto", "tcp"),
+                          self.pi.cmds)
+        self.assertIn("spotgate removed", self.out)
+        self.assertIn("radiogate.py --port 8580 --allow 192.168.1.60", self.execstart("radiogate"))
+        # once only
+        self.assertEqual(self.run_ag("update"), 0, self.err)
+        self.assertNotIn("spotgate", self.out)
+
+    def test_dash_admin(self):
+        """--password: the admin pages, their password hashed, the Pi's own
+        certificate, dashadmin's job; an update keeps them; --no-admin and
+        remove take them away"""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("dashadmin", os.path.join(ag.HERE, "dashadmin.py"))
+        dashadmin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dashadmin)
+        self.pi.ufw = True
+        self.pi.programs.add("openssl")
+        self.pi.stdin = ["tea at four"]
+        self.assertEqual(self.run_ag("install", "dash", "--password"), 0, self.err)
+        self.assertEqual(self.execstart("dashgate"), "ExecStart=/usr/bin/python3 /opt/aera-gateway/dashgate.py "
+                                                     "--port 8888 --admin-port 8889")
+        unit = self.unit("dashgate")
+        for want in ("StateDirectory=dashgate", "StateDirectoryMode=0700", "User=dashgate", "NoNewPrivileges=yes"):
+            self.assertIn(want, unit)
+        stored = self.pi.read("/etc/aera-gateway/dash-admin")
+        self.assertTrue(dashadmin.check_password("tea at four", stored))
+        self.assertNotIn("tea at four", stored + self.out + self.err + unit)
+        self.assertEqual(os.stat(self.pi.path("/etc/aera-gateway/dash-admin")).st_mode & 0o777, 0o640)
+        self.assertIn(("chown", "root:dashgate", "/etc/aera-gateway/dash-admin"), self.pi.cmds)
+        ssl = [c for c in self.pi.cmds if c[0] == "openssl"]
+        self.assertEqual(len(ssl), 1)
+        self.assertIn("subjectAltName=DNS:aera-gateway,DNS:aera-gateway.local,IP:192.168.1.50,IP:fd00::10", ssl[0])
+        self.assertTrue(self.pi.exists("/var/lib/dashgate/admin.crt"))
+        self.assertIn(("chmod", "600", self.pi.path("/var/lib/dashgate/admin.key")), self.pi.cmds)
+        self.assertIn(("chown", "root:dashgate", self.pi.path("/var/lib/dashgate-admin")), self.pi.cmds)
+        path = self.pi.read("/etc/systemd/system/dashgate-admin.path")
+        self.assertIn("PathExists=/var/lib/dashgate/admin/request.json", path)
+        self.assertIn("ExecStart=/usr/bin/python3 /opt/aera-gateway/dashadmin.py run",
+                      self.pi.read("/etc/systemd/system/dashgate-admin.service"))
+        self.assertIn(("systemctl", "enable", "--now", "dashgate-admin.path"), self.pi.cmds)
+        self.assertTrue(self.pi.exists("/opt/aera-gateway/dashadmin.py"))
+        self.assertEqual(self.pi.rules, [(n, p) for p in ("8888", "8889") for n in ag.HOME_NETS])
+        self.assertIn("https://192.168.1.50:8889/", self.out)
+        # an update keeps the password, the certificate and the port
+        self.assertEqual(self.run_ag("update"), 0, self.err)
+        self.assertIn("--admin-port 8889", self.execstart("dashgate"))
+        self.assertEqual(self.pi.read("/etc/aera-gateway/dash-admin"), stored)
+        self.assertEqual(len([c for c in self.pi.cmds if c[0] == "openssl"]), 1)
+        # a new password
+        self.pi.stdin = ["scones and jam"]
+        self.assertEqual(self.run_ag("install", "dash", "--password"), 0, self.err)
+        self.assertTrue(dashadmin.check_password("scones and jam", self.pi.read("/etc/aera-gateway/dash-admin")))
+        # off again
+        self.assertEqual(self.run_ag("install", "dash", "--no-admin"), 0, self.err)
+        self.assertNotIn("--admin-port", self.execstart("dashgate"))
+        for gone in ("/etc/aera-gateway/dash-admin", "/etc/systemd/system/dashgate-admin.path",
+                     "/etc/systemd/system/dashgate-admin.service", "/var/lib/dashgate-admin"):
+            self.assertFalse(self.pi.exists(gone), gone)
+        # on, and removed
+        self.pi.stdin = ["tea at four"]
+        self.assertEqual(self.run_ag("install", "dash", "--password"), 0, self.err)
+        self.assertEqual(self.run_ag("remove", "dash"), 0, self.err)
+        for gone in ("/etc/aera-gateway/dash-admin", "/etc/systemd/system/dashgate-admin.path", "/var/lib/dashgate",
+                     "/var/lib/dashgate-admin"):
+            self.assertFalse(self.pi.exists(gone), gone)
+
+    def test_dash_admin_password_refused(self):
+        self.pi.programs.add("openssl")
+        self.pi.stdin = ["short"]
+        self.assertEqual(self.run_ag("install", "dash", "--password"), 1)
+        self.assertIn("8 characters", self.err)
+        self.assertIsNone(self.unit("dashgate"))
+        self.pi.answers = ["tea at four", "tea at five"]          # (at a terminal: asked twice)
+        self.assertEqual(self.run_ag("install", "dash", "--password"), 1)
+        self.assertIn("differ", self.err)
+        self.assertFalse(self.pi.exists("/etc/aera-gateway/dash-admin"))
+        # the port alone, with no password yet
+        self.assertEqual(self.run_ag("install", "dash", "--admin-port", "8889"), 1)
+        self.assertIn("need a password", self.err)
+        self.assertEqual(self.run_ag("install", "dash", "--password", "--no-admin"), 2)
+
     def test_dash(self):
         self.pi.ufw = True
         self.assertEqual(self.run_ag("install", "dashboard"), 0, self.err)
@@ -950,7 +1085,7 @@ class ClaudeTest(Base):
         # the dashboard: for the Mac or PC, so the home network, not the Atari's --allow
         self.assertEqual(self.execstart("dashgate"), "ExecStart=/usr/bin/python3 /opt/aera-gateway/dashgate.py "
                                                      "--port 8888")
-        self.assertIn("Installed: mail, dav, ftp, web, %stranslate, radio, dash, claude" %
+        self.assertIn("Installed: mail, dav, ftp, web, %stranslate, radio, update, dash, claude" %
                       ("pdf, " if os.path.isdir(os.path.join(ag.Pdf.PDF_SRC, "epdf")) else ""), self.out)
         # again, without --mail or --allow: everything kept as it is
         self.assertEqual(self.run_ag("install", "all", "--from", self.src), 0, self.err)
@@ -962,7 +1097,7 @@ class ClaudeTest(Base):
         # install all leaves translate out on a Pi too small for its engine, and installs the others
         self.pi.write("/proc/meminfo", "MemTotal:        1948304 kB\n")
         self.assertEqual(self.run_ag("install", "all", "--allow", "192.168.1.60", "--from", self.src), 0, self.err)
-        self.assertIn("Installed: dav, ftp, web, %sradio, dash, claude" %
+        self.assertIn("Installed: dav, ftp, web, %sradio, update, dash, claude" %
                       ("pdf, " if os.path.isdir(os.path.join(ag.Pdf.PDF_SRC, "epdf")) else ""), self.out)
         self.assertIn("translate (its engine needs a Pi with 4 GB of memory or more; this one has 1902 MB)", self.out)
         self.assertIsNone(self.unit("translategate"))

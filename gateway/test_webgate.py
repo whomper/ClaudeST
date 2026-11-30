@@ -1377,16 +1377,20 @@ class CheckSite(BaseHTTPRequestHandler):
 
 
 class CheckTest(unittest.TestCase):
-    """--browser and Cloudflare's check: the page through the browser, the
-    site's next pages there too for the visit, nothing of its pass moved
-    out of it; a check that wants a click, or that the browser didn't pass
-    in time, as it came and said so"""
+    """--browser and Cloudflare's check (decided 29 Nov 2026: the Gateway's
+    browser only when EWeb asks for it, with X-Gateway-Snapshot: 1, its
+    View > Through the Gateway's browser ticked). Without it: the check
+    as it came, cf-mitigated kept, and never the browser, the next page
+    of the site too. With it: the snapshot; a check that wants a click as
+    a 403 with cf-mitigated: challenge and X-Gateway-Check: click; a
+    browser too slow as a 504 with X-Gateway-Check: failed. Nothing of the
+    browser's pass moved out of it"""
 
     @classmethod
     def setUpClass(cls):
         webgate.Config.browser = True
         webgate.Config.allow_local = True
-        webgate.Config.snapshot_wait = 5
+        webgate.Config.snapshot_wait = 3
         cls.site = ThreadingHTTPServer(("127.0.0.1", 0), CheckSite)
         cls.ext = ThreadingHTTPServer(("127.0.0.1", 0), webgate.ExtHandler)
         cls.gw = ThreadingHTTPServer(("127.0.0.1", 0), webgate.Handler)
@@ -1405,7 +1409,6 @@ class CheckTest(unittest.TestCase):
         webgate.Config.snapshot_wait = 60
 
     def setUp(self):
-        webgate.VISITS.clear()
         CheckSite.seen.clear()
 
     def extension(self, snap=None):
@@ -1422,72 +1425,70 @@ class CheckTest(unittest.TestCase):
         c.close()
         return w
 
-    def ask(self, path, ext=None, accept="text/html,application/xhtml+xml,*/*;q=0.8"):
+    def ask(self, path, ext=None, accept="text/html,application/xhtml+xml,*/*;q=0.8", ticked=False):
         t = None
         if ext is not None:
             t = threading.Thread(target=lambda: self.extension(ext))
             t.start()
         c = http.client.HTTPConnection("127.0.0.1", self.gw.server_address[1], timeout=30)
         self.addCleanup(c.close)
-        c.request("GET", self.base + path, headers={"User-Agent": "EWeb/0.33 (Atari Falcon030)", "Cookie": "mine=1",
-                                                    "Accept": accept})
+        h = {"User-Agent": "EWeb/0.33 (Atari Falcon030)", "Cookie": "mine=1", "Accept": accept}
+        if ticked:
+            h["X-Gateway-Snapshot"] = "1"
+        c.request("GET", self.base + path, headers=h)
         r = c.getresponse()
         data = r.read()
         if t is not None:
             t.join()
         return r, data
 
-    def test_through_the_browser_then_on_it_for_the_visit(self):
-        r, data = self.ask("/forum", ext={})
+    def test_without_the_tick_the_check_as_it_came(self):
+        """the case seen on a forum: the browser never opened by itself"""
+        for path, status in (("/forum", 403), ("/next", 403)):
+            r, data = self.ask(path)
+            self.assertEqual(r.status, status, path)
+            self.assertEqual(r.getheader("cf-mitigated"), "challenge", path)
+            self.assertIsNone(r.getheader("X-Gateway-Check"), path)
+            self.assertIsNone(r.getheader("X-Gateway-Snapshot-URL"), path)
+            self.assertEqual(data, CF_CHECK, path)
+            self.assertIsNone(webgate.BRIDGE.wanted, path)
+        self.assertEqual([p for p, _, _ in CheckSite.seen], ["/forum", "/next"])
+
+    def test_without_the_tick_an_older_check_as_it_came(self):
+        r, data = self.ask("/old")
+        self.assertEqual(r.status, 503)
+        self.assertIsNone(webgate.BRIDGE.wanted)
+
+    def test_ticked_through_the_browser(self):
+        r, data = self.ask("/forum", ext={}, ticked=True)
         self.assertEqual(r.status, 200)
         self.assertEqual(r.getheader("X-Gateway-Snapshot-URL"), self.base + "/forum")
         self.assertIn(b"via the browser: " + self.base.encode() + b"/forum", data)
-        # the site's next page: straight to the browser, not to the site
-        # first; what webgate sent the site was EWeb's own, as it came
-        r, data = self.ask("/next", ext={})
-        self.assertEqual(r.status, 200)
-        self.assertIn(b"via the browser: " + self.base.encode() + b"/next", data)
-        self.assertEqual(CheckSite.seen, [("/forum", "mine=1", "EWeb/0.33 (Atari Falcon030)")])
+        self.assertEqual(CheckSite.seen, [])            # (webgate didn't ask the site: the browser did)
 
-    def test_visit_ends_after_25_minutes(self):
-        self.ask("/forum", ext={})
-        host = urlsplit_host(self.base)
-        self.assertTrue(webgate.visiting(host))
-        webgate.VISITS[host] -= webgate.VISIT_KEEP + 1
-        self.assertFalse(webgate.visiting(host))
-        self.assertNotIn(host, webgate.VISITS)
-
-    def test_a_visit_the_browser_cant_go_on_with(self):
-        """the check again in the browser: the visit ends, and the page is
-        asked for as usual (the check, then the browser again)"""
-        self.ask("/forum", ext={})
-        turns = threading.Thread(target=lambda: (self.extension({"url": "x", "html": "x", "challenge": True}),
-                                                 self.extension()))
-        turns.start()
+    def test_ticked_then_not_no_visit_on_the_browser(self):
+        """a page through the browser, then the site's next page without
+        the tick: to the site, as it came"""
+        self.ask("/forum", ext={}, ticked=True)
         r, data = self.ask("/next")
-        turns.join()
-        self.assertEqual(r.status, 200)
-        self.assertIn(b"via the browser", data)
-        self.assertEqual(CheckSite.seen[-1][0], "/next")
+        self.assertEqual(r.status, 403)
+        self.assertEqual(r.getheader("cf-mitigated"), "challenge")
+        self.assertIsNone(webgate.BRIDGE.wanted)
+        self.assertEqual(CheckSite.seen, [("/next", "mine=1", "EWeb/0.33 (Atari Falcon030)")])
 
-    def test_wants_a_click(self):
-        r, data = self.ask("/forum", ext={"url": "x", "html": "<title>Just a moment...</title>", "challenge": True})
+    def test_ticked_wants_a_click(self):
+        r, data = self.ask("/forum", ext={"url": "x", "html": "<title>Just a moment...</title>", "challenge": True},
+                           ticked=True)
         self.assertEqual(r.status, 403)
         self.assertEqual(r.getheader("X-Gateway-Check"), "click")
         self.assertEqual(r.getheader("cf-mitigated"), "challenge")
-        self.assertEqual(data, CF_CHECK)
-        self.assertEqual(webgate.VISITS, {})
+        self.assertEqual(data, b"<title>Just a moment...</title>")
 
-    def test_browser_too_slow(self):
-        r, data = self.ask("/forum", ext=False)
-        self.assertEqual(r.status, 403)
+    def test_ticked_browser_too_slow(self):
+        r, data = self.ask("/forum", ext=False, ticked=True)
+        self.assertEqual(r.status, 504)
         self.assertEqual(r.getheader("X-Gateway-Check"), "failed")
-        self.assertEqual(data, CF_CHECK)
-
-    def test_an_older_check_by_its_page(self):
-        r, data = self.ask("/old", ext={})
-        self.assertEqual(r.status, 200)
-        self.assertIn(b"via the browser", data)
+        self.assertTrue(data.startswith(b"webgate: the browser didn't finish"), data)
 
     def test_a_plain_refusal_as_it_came(self):
         r, data = self.ask("/refused")
@@ -1497,26 +1498,23 @@ class CheckTest(unittest.TestCase):
         self.assertIsNone(webgate.BRIDGE.wanted)
 
     def test_a_picture_as_it_came(self):
-        """not a page: no browser for it, during the visit too (its pass
-        stays in the browser)"""
         r, data = self.ask("/smiley.gif", accept="image/jpeg,image/png,image/gif;q=0.9")
         self.assertEqual(r.status, 403)
         self.assertIsNone(r.getheader("X-Gateway-Check"))
         self.assertIsNone(webgate.BRIDGE.wanted)
-        self.ask("/forum", ext={})
-        r, data = self.ask("/smiley.gif", accept="image/jpeg,image/png,image/gif;q=0.9")
-        self.assertEqual(r.status, 403)
         self.assertEqual(CheckSite.seen[-1], ("/smiley.gif", "mine=1", "EWeb/0.33 (Atari Falcon030)"))
 
     def test_without_the_browser_as_it_came(self):
         webgate.Config.browser = False
         try:
             r, data = self.ask("/forum")
+            r2, data2 = self.ask("/forum", ticked=True)
         finally:
             webgate.Config.browser = True
         self.assertEqual(r.status, 403)
         self.assertIsNone(r.getheader("X-Gateway-Check"))
         self.assertEqual(data, CF_CHECK)
+        self.assertEqual(r2.status, 501)
 
 
 def urlsplit_host(url):

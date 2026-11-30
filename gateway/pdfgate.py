@@ -22,7 +22,10 @@ back the converted PDF, the same file EConvert would have written
   with one line "pdfgate: why". The options are all optional (name: the
   PDF's own name, as the result records it; "in.pdf"); anything else is
   refused (400). thumbs=1 (the only value) gives each page a preview, a
-  /Thumb (EPDF 2.33; decided 15 Nov 2026: off unless asked). pages is none,
+  /Thumb (EPDF 2.33; decided 15 Nov 2026: off unless asked). keep=1 (the
+  only value) keeps each page's original in the result, /AERA /Original,
+  so the result is about the original's size bigger (EPDF 2.50; decided
+  29 Nov 2026: Keep the original pages, off unless asked). pages is none,
   mono, colour or colouronly (EPDF 2.8,
   decided 10 Nov 2026: only the pages with colour get /Colour, the others
   keep their /Mono; needs EPDF 2.8's aerapdf or later). pens=HEX (6 lower-case
@@ -100,6 +103,7 @@ OPTIONS = {
     "name": (None, None),               # the PDF's own name, kept in the result's AERA entry
     "translate": ("--translate", None),     # a language, ISO 639-1
     "thumbs": ("--thumbs", ("1",)),         # each page's preview (EPDF 2.33; decided 15 Nov 2026)
+    "keep": ("--keep-original", ("1",)),    # each page's original kept, /AERA /Original (EPDF 2.50; 29 Nov 2026)
     # Faster display (EPDF 2.41; decided 17 Nov 2026): the Atari's screen's
     # pens by hardware register (2 to 256, 6 hex digits each), EPDF's text
     # column in pixels and a pixel's height to its width x 16; each picture
@@ -147,7 +151,7 @@ def flags(query):
         if k == "double":
             if v == "0":
                 out.append("--normal-pages")
-        elif k == "thumbs":
+        elif k in ("thumbs", "keep"):
             out.append(flag)
         else:
             out += [flag, v]

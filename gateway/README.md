@@ -35,7 +35,7 @@ of them.
 | `translate` | EMail, EWeb, EPDF | `translategate.py`        | 8480                                     |
 | `radio`  | EPlay               | `radiogate.py`             | 8580                                     |
 | `claude` | ClaudeST            | ClaudeST's bridge          | 2323                                     |
-| `dash`   | a browser at home   | `dashgate.py`              | 8888                                     |
+| `dash`   | a browser at home   | `dashgate.py`, `dashadmin.py` | 8888, and 8889 for its admin pages    |
 
 What each one speaks (requests, answers, refusals, limits) is in
 [docs/SERVICES.md](../docs/SERVICES.md).
@@ -306,14 +306,14 @@ tall, so EWeb scrolls through it without asking the Pi again; only a
 click, or scrolling past the third screen, brings a new one. The
 browser's profile, with any logins, stays in `/var/lib/webgate/browser`.
 
-Sites behind Cloudflare's check ("Just a moment...") pass with it too:
-when a site answers EWeb with the check, a script for the big browsers,
-webgate opens the page in the Gateway's browser, which passes the check, and
-EWeb gets the page it goes on to. The site's next pages go through the
-browser too, for the rest of the visit (until none has been asked for
-in 25 minutes). The pass stays in the browser: webgate never sends its
-cookies or passes itself off as the browser, so a picture the check
-refuses stays out. A check that wants a click is ticked in live view.
+Sites behind Cloudflare's check ("Just a moment...") pass with it too,
+when EWeb's View > Through the Gateway's browser is ticked: the browser
+passes the check and EWeb gets the page it goes on to. Unticked, the
+Gateway's browser is never used (decided 29 Nov 2026): the check comes to
+EWeb as it came, and EWeb says how to go through the browser. The pass
+stays in the browser: webgate never sends its cookies or passes itself
+off as the browser, so a picture the check refuses stays out. A check
+that wants a click is ticked in live view.
 
 It needs a Pi with 2 GB of memory or more (Chromium takes about 400 MB
 with one page) and installs Chromium, Xvfb and xdotool (about 600 MB).
@@ -475,7 +475,18 @@ a password or a key) and the Pi's memory, disk, load and temperature. It
 refreshes itself. The gateways tell it who connected through aeragate;
 the counts start again when it starts. The home network may see it, or
 only the computers named with `--allow`. `install all` includes it, for
-the home network. Details: [docs/SERVICES.md](../docs/SERVICES.md#dash-the-dashboard).
+the home network.
+
+```
+sudo aera-gateway install dash --password
+```
+
+adds its admin pages, at `https://GATEWAY_IP:8889/` behind that password:
+each service's statistics, settings and log, its settings changed (who may
+connect, servers at home, every request logged) and a Restart button. The
+changes go through `aera-gateway` itself, so a service that doesn't answer
+afterwards gets its settings before back; ports aren't changed there. The
+browser asks you to trust the Pi's own certificate the first time. Details: [docs/SERVICES.md](../docs/SERVICES.md#dash-the-dashboard).
 
 ## claude: ClaudeST's bridge
 
