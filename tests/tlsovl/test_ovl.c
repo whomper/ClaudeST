@@ -402,6 +402,105 @@ static void aligned(const char *path)
 	check(1, "ovl_free(NULL) does nothing");
 }
 
+/* ---- ovl_imports: overlays made here with an imports' part (mkovl.py's) */
+
+static char prog_a[4], prog_b[4];		/* the program's two imports */
+static const void *const imp_list[] = { prog_a, prog_b };
+#define IMP_CRC 0x12345678UL
+
+static void put32(unsigned char *q, uint32_t v)
+{
+	q[0] = (unsigned char)(v >> 24);
+	q[1] = (unsigned char)(v >> 16);
+	q[2] = (unsigned char)(v >> 8);
+	q[3] = (unsigned char)v;
+}
+
+/* a 64-byte text (its long at 0: 16, at 8 a distance as the linker
+   leaves it), no fixups, then the imports' part: tag, crc, count and the
+   places given (cut: that many bytes short) */
+static void imp_file(const char *path, const char *tag, uint32_t crc, uint32_t count,
+		     const unsigned char *places, int nplaces, int cut)
+{
+	unsigned char f[256];
+	long n = 0;
+	FILE *o;
+
+	memset(f, 0, sizeof f);
+	f[0] = 0x60;
+	f[1] = 0x1A;
+	put32(f + 2, 64);			/* text */
+	n = 28;
+	put32(f + n, 16);			/* text's long at 0: 16 */
+	put32(f + n + 8, (uint32_t)-8);	/* at 8: a distance as the linker leaves it (A - P: 0 - 8) */
+	n += 64;
+	put32(f + n, 0);			/* the fixups: a first offset of 0, none */
+	n += 4;
+	memcpy(f + n, tag, 4);
+	put32(f + n + 4, crc);
+	put32(f + n + 8, count);
+	n += 12;
+	memcpy(f + n, places, (size_t)(nplaces * 8));
+	n += nplaces * 8 - cut;
+	o = fopen(path, "wb");
+	fwrite(f, 1, (size_t)n, o);
+	fclose(o);
+}
+
+static void imports(void)
+{
+	/* place 4: prog_b's address; place 8: the distance to prog_a */
+	static const unsigned char two[] = { 0, 0, 0, 4, 0, 1, 0, 0, 0, 0, 0, 8, 0, 0, 0, 1 };
+	static const unsigned char odd[] = { 0, 0, 0, 5, 0, 1, 0, 0 };
+	static const unsigned char far[] = { 0, 0, 0, 62, 0, 1, 0, 0 };
+	static const unsigned char big[] = { 0, 0, 0, 4, 0, 2, 0, 0 };
+	OVL_IMPORTS im;
+	long taken;
+	char err[120];
+	unsigned char *m;
+
+	imp_file("build/himp.ovl", "TSTI", IMP_CRC, 2, two, 2, 0);
+	ovl_imports_start(&im, "TSTI", imp_list, 2, IMP_CRC);
+	m = ovl_load_tail("build/himp.ovl", &taken, err, sizeof err, ovl_imports, &im, 0);
+	check(m && im.result == OVL_IMP_OK, m ? "an overlay with two imports loaded" : err);
+	if (m) {
+		uint32_t b = (uint32_t)(uintptr_t)m;
+
+		check(be32(m + 4) == (uint32_t)(uintptr_t)prog_b, "an address import: the program's address");
+		check(be32(m + 8) == (uint32_t)((uintptr_t)prog_a - b - 8), "a PC-relative import: the distance from its place");
+		check(be32(m + 0) == 16, "a long no fixup names left as it was");
+		free(m);
+	}
+	imp_file("build/himp.ovl", "TSTI", IMP_CRC ^ 1, 2, two, 2, 0);
+	ovl_imports_start(&im, "TSTI", imp_list, 2, IMP_CRC);
+	m = ovl_load_tail("build/himp.ovl", &taken, err, sizeof err, ovl_imports, &im, 0);
+	check(!m && im.result == OVL_IMP_OTHER, "another build's CRC: another version");
+	imp_file("build/himp.ovl", "EWJI", IMP_CRC, 2, two, 2, 0);
+	ovl_imports_start(&im, "TSTI", imp_list, 2, IMP_CRC);
+	m = ovl_load_tail("build/himp.ovl", &taken, err, sizeof err, ovl_imports, &im, 0);
+	check(!m && im.result == OVL_IMP_OTHER, "another program's tag: another version");
+	imp_file("build/himp.ovl", "TSTI", IMP_CRC, 3, two, 2, 0);
+	ovl_imports_start(&im, "TSTI", imp_list, 2, IMP_CRC);
+	m = ovl_load_tail("build/himp.ovl", &taken, err, sizeof err, ovl_imports, &im, 0);
+	check(!m && im.result == OVL_IMP_DAMAGED && strstr(err, "damaged"), "a count past the places: damaged");
+	imp_file("build/himp.ovl", "TSTI", IMP_CRC, 2, two, 2, 3);
+	ovl_imports_start(&im, "TSTI", imp_list, 2, IMP_CRC);
+	m = ovl_load_tail("build/himp.ovl", &taken, err, sizeof err, ovl_imports, &im, 0);
+	check(!m && im.result == OVL_IMP_DAMAGED, "a place cut short: damaged");
+	imp_file("build/himp.ovl", "TSTI", IMP_CRC, 1, odd, 1, 0);
+	ovl_imports_start(&im, "TSTI", imp_list, 2, IMP_CRC);
+	m = ovl_load_tail("build/himp.ovl", &taken, err, sizeof err, ovl_imports, &im, 0);
+	check(!m && im.result == OVL_IMP_DAMAGED, "an odd place: damaged");
+	imp_file("build/himp.ovl", "TSTI", IMP_CRC, 1, far, 1, 0);
+	ovl_imports_start(&im, "TSTI", imp_list, 2, IMP_CRC);
+	m = ovl_load_tail("build/himp.ovl", &taken, err, sizeof err, ovl_imports, &im, 0);
+	check(!m && im.result == OVL_IMP_DAMAGED, "a place past the image: damaged");
+	imp_file("build/himp.ovl", "TSTI", IMP_CRC, 1, big, 1, 0);
+	ovl_imports_start(&im, "TSTI", imp_list, 2, IMP_CRC);
+	m = ovl_load_tail("build/himp.ovl", &taken, err, sizeof err, ovl_imports, &im, 0);
+	check(!m && im.result == OVL_IMP_DAMAGED, "an import the program hasn't: damaged");
+}
+
 int main(int argc, char **argv)
 {
 	if (argc != 2) {
@@ -414,6 +513,7 @@ int main(int argc, char **argv)
 	into(argv[1]);
 	tails();
 	aligned(argv[1]);
+	imports();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
 }
