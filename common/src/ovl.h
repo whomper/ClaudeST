@@ -47,6 +47,30 @@ long ovl_need(const char *path);
 typedef int (*OVL_TAIL)(void *ud, unsigned char *base, const unsigned char *p, long n);
 void *ovl_load_tail(const char *path, long *taken, char *err, int errlen, OVL_TAIL tail, void *ud, int *later);
 
+/* An overlay that calls its program (tools/mkovl.py): after its fixups,
+   its imports' part, a tag (4 bytes), the CRC of the imports' names, how
+   many places, and for each place its offset (a long), the import's
+   number (a word) and its kind (a word: 0 the place holds the address, 1
+   the distance to it from the place). ovl_imports is an OVL_TAIL for
+   ovl_load_tail: each place gets the program's address from list, mkovl.py's
+   IMPORTS.C in its order (n of them, its crc), as the pieces come. A tag or
+   CRC that isn't the program's makes it OVL_IMP_OTHER (another version), a
+   count or place that can't be OVL_IMP_DAMAGED; ovl_load_tail then fails
+   ("damaged" in err: the caller says "from another version" for OTHER).
+   EWeb's EWEBJS.OVL and EWEBTW.OVL are this format (tags "EWJI", "EWTI") */
+enum { OVL_IMP_OK, OVL_IMP_OTHER, OVL_IMP_DAMAGED };
+typedef struct {
+	unsigned long tag, n, crc;
+	const void *const *list;
+	int result;			/* OVL_IMP_* once the load is over */
+	/* between pieces */
+	unsigned char part[12];
+	int got, started;
+	unsigned long count, done;
+} OVL_IMPORTS;
+void ovl_imports_start(OVL_IMPORTS *im, const char *tag, const void *const *list, unsigned long n, unsigned long crc);
+int ovl_imports(void *ud, unsigned char *base, const unsigned char *p, long n);
+
 /* the CPU's caches cleared, before the code just loaded runs: a 68030's
    instruction and data caches, a 68040's or 68060's with CPUSHA, and a
    68060's branch cache (CACR's CABC), which CPUSHA leaves alone (in
