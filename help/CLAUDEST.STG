@@ -177,6 +177,8 @@
     conversation, so what you type next starts a new chat.
   - @{B}Scrolling:@{b} the scroll bar, Up and Down, Shift+Up/Down by
     page, Clr/Home and Shift+Clr/Home for the top and bottom.
+    A long reply scrolls only until its first line is at the top, then
+    fills in below, so you read it from its start.
 
   See also: @{"The status area" link "The status area"}
 @endnode

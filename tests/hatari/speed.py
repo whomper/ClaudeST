@@ -119,14 +119,13 @@ def main():
         r.act("About closed, uncovered", speed.WINDOW, lambda: r.key("Return"))
         r.act("a reply streamed (each piece)", STREAM, lambda: (r.key("BackSpace", "Return"), time.sleep(12)))
         # the reply as it was drawn, piece by piece, is the reply drawn whole
-        # (to the top and back: the pane drawn again)
+        # (a page up and back: the pane drawn again where the reply stopped
+        # it, its "Claude" line at the top; 1 Dec 2026)
         drawn = shutil.copy(r.shot("streamed"), os.path.join(work, "streamed.png"))
-        r.key("Home")
+        r.key("shift+Up")
         r.still()
-        r.xdo("keydown", "shift")      # held until the pane is drawn (r.key lets go outside r.act)
-        r.key("Home")
+        r.key("shift+Down")
         r.still()
-        r.xdo("keyup", "shift")
         fails = not same(drawn, r.shot("streamed-whole"), "the reply as it streamed is the reply drawn whole")
         fails += not same(shot(r, 3), shot(r, 5), "five lines up and down again: the pane as it arrived")
         # the list scrolled a row at a time: the rows that stay moved on the

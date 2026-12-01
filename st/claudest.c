@@ -182,6 +182,8 @@ typedef struct {
 static LINE *lines;
 static short nlines, maxlines;
 static short top_line;
+static long reply_off = -1;	/* the streaming reply's "Claude" line in tb, else -1 */
+static long hdr_off;		/* begin_message's last header in tb */
 static short last_slider_pos = -1, last_slider_size = -1;
 static short slider_due;	/* the slider is set in a pass that draws nothing else */
 
@@ -706,11 +708,24 @@ static void trim_buffer(void)
 	forget_shown();
 	memmove(tb, tb + cut, tlen - cut);
 	tlen -= cut;
+	reply_off = reply_off >= cut ? reply_off - cut : -1;
 	rewrap_all();
 	top_line = nlines;
 	clamp_top();
 	text_dirty_row = 0;
 	dirty |= D_TEXT;
+}
+
+/* the line the streaming reply starts on, else -1 */
+static short reply_line(void)
+{
+	short li = nlines;
+	if (reply_off < 0)
+		return -1;
+	while (li > 0)
+		if (lines[--li].off <= reply_off)
+			return li;
+	return -1;
 }
 
 static void append(const char *s, short n)
@@ -723,8 +738,13 @@ static void append(const char *s, short n)
 	tlen += n;
 	li = wrap_tail();
 	if (follow) {
-		short old = top_line;
+		short old = top_line, rl = reply_line();
 		top_line = nlines - rows;
+		/* a streaming reply scrolls only until its first line is at the
+		   top: the rest fills in below, read from its start (1 Dec 2026),
+		   never scrolled back from where you are */
+		if (rl >= 0 && top_line > rl)
+			top_line = rl > old ? rl : old;
 		clamp_top();
 		if (top_line > old) {
 			/* rows already marked dirty moved up with the scroll */
@@ -743,6 +763,7 @@ static void clear_text(void)
 	tlen = 0;
 	nlines = 0;
 	top_line = 0;
+	reply_off = -1;
 	text_dirty_row = 0;
 	dirty |= D_TEXT;
 }
@@ -757,6 +778,7 @@ static void begin_message(char role)
 	}
 	if (role == 'X')	/* a page (Account): its own headings, no label */
 		return;
+	hdr_off = tlen;
 	hdr[0] = MK_HEADER;
 	hdr[1] = role;
 	hdr[2] = '\n';
@@ -2615,6 +2637,8 @@ static void handle_line(char *s)
 	case 'M':			/* M <role> : begin message */
 		ph_role = n > 1 && f[1][0] ? f[1][0] : 'A';
 		begin_message(ph_role);
+		/* a reply you are waiting for, not a chat being opened */
+		reply_off = ph_role == 'A' && phase != PH_NONE ? hdr_off : -1;
 		break;
 	case 'P':			/* P <text> : append text */
 		if (n > 1) {

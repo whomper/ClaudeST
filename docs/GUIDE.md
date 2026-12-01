@@ -278,6 +278,8 @@ Replies still come in while it is iconified.
   conversation pane, so what you type next starts a new chat.
 - **Scrolling:** the scroll bar, `↑` `↓`, `Shift+↑/↓` by page, and
   `Clr/Home` / `Shift+Clr/Home` for the top and bottom.
+  A long reply scrolls only until its first line is at the top, then
+  fills in below, so you read it from its start.
 - **While Claude answers,** **New chat**, **Search chats**,
   **Attach file…** and **Account…** are greyed, and their keys do
   nothing, until the reply is in. **Reconnect** stays, the way out of a
