@@ -2488,6 +2488,14 @@ static void answered(void)
 		notify_send("Claude answered", chat_title[0] ? chat_title : "A new chat", "Show", 1);
 }
 
+/* the chat or session opened last, while what the bridge is still sending
+   of the one before goes by unshown (2 Dec 2026: another chat clicked
+   while one came in changed the title, and the first chat's text went on
+   coming): its lines are dropped until the bridge names this one (C), or
+   the old one's end (S, the last line of every command; Y 0, the end of a
+   reply it stopped following, and the start of an error's message) */
+static char want_id[40];
+
 static void handle_line(char *s)
 {
 	char *f[4];
@@ -2502,6 +2510,16 @@ static void handle_line(char *s)
 	ping_at = 0;		/* the gateway is there */
 	if (f[0][1] != 0)
 		return;		/* all bridge commands are one letter */
+
+	if (want_id[0]) {	/* the chat before: its text unshown */
+		if (c == 'C' && n > 1 && !strcmp(f[1], want_id)) {
+			want_id[0] = 0;
+		} else if (c == 'S' || (c == 'Y' && n > 1 && f[1][0] == '0')) {
+			want_id[0] = 0;
+		} else if (strchr("CRMPHgcBZ", c)) {
+			return;
+		}
+	}
 
 	switch (c) {
 	case 'S':			/* S <status> : the connection to claude.ai */
@@ -3655,6 +3673,7 @@ static void open_item(short i)
 	}
 	if (!strcmp(kind, "CHAT") || !strcmp(kind, "CODE")) {
 		strlcpy_(cur_id, it->id, sizeof(cur_id));
+		strlcpy_(want_id, it->id, sizeof(want_id));
 		strlcpy_(chat_title, it->label, sizeof(chat_title));
 		clear_text();
 		begin_message('I');
