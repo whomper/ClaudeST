@@ -1309,6 +1309,92 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(r.getheader("X-Gateway-Snapshot-URL"), "https://example.com/app#after")
         self.assertIn("made by script \u05e9", gzip.decompress(data).decode("utf-8"))
 
+    def test_ewebs_cookies_go_to_the_browser(self):
+        """a snapshot request's cookies go to the browser with its address,
+        Cloudflare's own left out (decided 2 Dec 2026)"""
+        seen = []
+        t = threading.Thread(target=lambda: seen.append(self.extension()))
+        t.start()
+        r, _ = self.ask("https://example.com/forum", {
+            "X-Gateway-Snapshot": "1",
+            "Cookie": "member=7; cf_clearance=abc; pass=x=y; __cf_bm=1; __cflb=2; cf_chl_rc_m=3; ;bare"})
+        t.join()
+        self.assertEqual(r.status, 200)
+        self.assertEqual(seen[0]["cookies"], [{"name": "member", "value": "7"},
+                                              {"name": "pass", "value": "x=y"}])
+
+    def test_no_cookie_no_cookies(self):
+        seen = []
+        t = threading.Thread(target=lambda: seen.append(self.extension()))
+        t.start()
+        r, _ = self.ask("https://example.com/plain", {"X-Gateway-Snapshot": "1",
+                                                       "Cookie": "cf_clearance=abc"})
+        t.join()
+        self.assertEqual(r.status, 200)
+        self.assertNotIn("cookies", seen[0])
+
+    def post(self, url, body, headers):
+        c = http.client.HTTPConnection("127.0.0.1", self.gw.server_address[1], timeout=30)
+        self.addCleanup(c.close)
+        c.request("POST", url, body=body, headers=headers)
+        r = c.getresponse()
+        return r, r.read()
+
+    def test_a_form_through_the_browser(self):
+        """a form (urlencoded) goes to the browser with its fields, in
+        order and repeats kept, and the page it is on; nothing of it is
+        logged (decided 2 Dec 2026)"""
+        seen, said = [], []
+        t = threading.Thread(target=lambda: seen.append(self.extension()))
+        t.start()
+        with unittest.mock.patch.object(webgate.Config, "verbose", True), \
+                unittest.mock.patch.object(webgate.aeragate, "say", said.append):
+            r, _ = self.post("https://example.com/login?next=%2Fforum",
+                             "user=a&pass=tea+at+four&tag=x%26y&tag=%C3%A9&empty=",
+                             {"X-Gateway-Snapshot": "1", "Referer": "https://example.com/forum/",
+                              "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+                              "Cookie": "member=7; cf_clearance=abc"})
+        t.join()
+        self.assertEqual(r.status, 200)
+        w = seen[0]
+        self.assertEqual(w["url"], "https://example.com/login?next=%2Fforum")
+        self.assertEqual(w["from"], "https://example.com/forum/")
+        self.assertEqual(w["form"], [{"name": "user", "value": "a"}, {"name": "pass", "value": "tea at four"},
+                                     {"name": "tag", "value": "x&y"}, {"name": "tag", "value": "\u00e9"},
+                                     {"name": "empty", "value": ""}])
+        self.assertEqual(w["cookies"], [{"name": "member", "value": "7"}])
+        log = "\n".join(said)
+        self.assertIn("a form, through the browser", log)
+        for secret in ("tea", "four", "user", "login", "forum", "member", "7;"):
+            self.assertNotIn(secret, log)
+
+    def test_other_posts_go_the_plain_way(self):
+        """multipart, or a form without the page it is on: not to the
+        browser (here nothing listens on port 1: the plain way's 502)"""
+        for kind, referer in (("multipart/form-data; boundary=x", "http://127.0.0.1:1/"),
+                              ("application/x-www-form-urlencoded", None)):
+            h = {"X-Gateway-Snapshot": "1", "Content-Type": kind}
+            if referer:
+                h["Referer"] = referer
+            r, _ = self.post("http://127.0.0.1:1/send", "a=1", h)
+            self.assertIsNone(r.getheader("X-Gateway-Snapshot-URL"))
+            self.assertEqual(r.status, 502)
+            self.assertIsNone(webgate.BRIDGE.wanted)
+
+    def test_a_form_from_home_refused(self):
+        """7.3: the page a form is on is a page the browser opens, so the
+        home network is refused there too"""
+        webgate.Config.allow_local = False
+        try:
+            r, data = self.post("https://203.0.113.9/login", "a=1",
+                                {"X-Gateway-Snapshot": "1", "Referer": "http://192.168.1.1/",
+                                 "Content-Type": "application/x-www-form-urlencoded"})
+        finally:
+            webgate.Config.allow_local = True
+        self.assertEqual(r.status, 403)
+        self.assertTrue(data.startswith(b"webgate: won't connect to the local network (192.168.1.1)"))
+        self.assertIsNone(webgate.BRIDGE.wanted)
+
     def test_browser_too_slow(self):
         t = threading.Thread(target=lambda: self.extension(answer=False))
         t.start()
