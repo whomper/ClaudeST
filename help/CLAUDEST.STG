@@ -497,9 +497,9 @@
 @{U}Settings (CLAUDEST.INF)@{u}
 
   @{B}Options > Settings...@{b} (Control+,) is the family's Settings
-  dialog: its pages are listed at the left, and it opens on Secure.
+  dialog: its pages are listed at the left, and it opens on Gateway.
 
-    Secure    Through the Gateway: its address and port (ClaudeST
+    Gateway   Through the Gateway: its address and port (ClaudeST
               reaches it through STinG); an address that isn't one,
               or a port outside 1 to 65535, is refused with an alert;
               Use the system file selector: artifacts saved
@@ -522,7 +522,7 @@
     PORT=2323               the Gateway's port
     FONT=System font,8      Options > Font: the font's name (System
                             font, or a GDOS font's) and size
-    SYSFSEL=0               Settings > Secure: 1 saves artifacts
+    SYSFSEL=0               Settings > Gateway: 1 saves artifacts
                             through the AES's own file selector
     LOG=0                   Options > Write a log: 1 writes CLAUDEST.LOG
                             as ClaudeST quits (0, the default: nothing)

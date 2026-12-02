@@ -52,6 +52,35 @@ def same(a, b, what):
     return ok
 
 
+def left_nothing(before, after, what):
+    """a Settings page switch: BEFORE the fuller page, AFTER the next one.
+    The pages' area is where they differ right of the list (whose bar moved),
+    from the page's heading to BEFORE's last row; its lower half, below
+    Advanced's three rows and over Gateway's last ones, shows one colour in
+    AFTER, the ground"""
+    from PIL import Image, ImageChops
+    a, b = Image.open(before).convert("RGB"), Image.open(after).convert("RGB")
+    box = ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v else 0)
+    cols = [x for x in range(box.width) if box.crop((x, 0, x + 1, box.height)).getbbox()]
+    runs, start = [], None                  # the runs of changed columns: the list's bar, the page
+    for i, x in enumerate(cols):
+        if start is None:
+            start = x
+        if i + 1 == len(cols) or cols[i + 1] > x + 8:
+            runs.append((start, x))
+            start = None
+    if len(runs) < 2:
+        print("FAIL  %s (no page switch seen)" % what, flush=True)
+        return False
+    x0, x1 = runs[-1]
+    _, y0, _, y1 = box.crop((x0, 0, x1 + 1, box.height)).getbbox()
+    low = b.crop((x0, y0 + (y1 - y0) // 2, x1 + 1, y1))
+    colours = low.getcolors(1 << 16)
+    ok = len(colours) == 1
+    print(("ok    " if ok else "FAIL  ") + "%s (%d colours below its rows)" % (what, len(colours)), flush=True)
+    return ok
+
+
 def differ(a, b, what):
     """pictures a and b not alike: something was drawn"""
     diff = subprocess.run(["compare", "-metric", "AE", a, b, "null:"], capture_output=True, text=True).stderr.split()
@@ -114,7 +143,25 @@ def main():
         r.act("letters typed", speed.KEY, lambda: r.type("abcdefgh"))
         r.act("Settings opened (^,)", speed.DIALOG, lambda: r.key("ctrl+comma"))
         # Undo: Esc empties the field with the cursor (the guidelines, 3.5)
+        # the fullest page (Gateway) to Advanced: nothing of Gateway's rows
+        # below Advanced's may show (the guidelines, 2 Dec 2026), and no page
+        # reaches into the row of air above Cancel and OK
+        fails = 0
+        g = dict(l.split("=") for l in r.xdo("getwindowgeometry", "--shell", r.win()).split())
+        r.xdo("mousemove", str(int(g["X"]) + 4), str(int(g["Y"]) + 4))     # the pointer off the page
+        time.sleep(0.4)
+        r.still()
+        gateway = shutil.copy(r.shot("settings-gateway"), os.path.join(work, "settings-gateway.png"))
+        r.key("Tab", "Tab", "Tab", "Down")      # Address, Port, the tick, the list: the next page
+        r.still()
+        advanced = shutil.copy(r.shot("settings-advanced"), os.path.join(work, "settings-advanced.png"))
+        fails += not left_nothing(gateway, advanced, "Settings, Gateway to Advanced: nothing of Gateway left")
         r.act("Settings closed (Undo), uncovered", speed.WINDOW, lambda: r.key("Undo"))
+        crowded = [l for l in r.console().splitlines() if l.startswith("SETCROWDED ")]
+        ok = bool(crowded) and crowded[-1] == "SETCROWDED 0"
+        fails += not ok
+        print(("ok    " if ok else "FAIL  ") + "Settings: no setting in the row above Cancel and OK (%s)"
+              % (crowded[-1] if crowded else "not reported"), flush=True)
         r.act("About opened", speed.DIALOG, lambda: r.menu(40, 27))
         r.act("About closed, uncovered", speed.WINDOW, lambda: r.key("Return"))
         r.act("a reply streamed (each piece)", STREAM, lambda: (r.key("BackSpace", "Return"), time.sleep(12)))
@@ -126,7 +173,7 @@ def main():
         r.still()
         r.key("shift+Down")
         r.still()
-        fails = not same(drawn, r.shot("streamed-whole"), "the reply as it streamed is the reply drawn whole")
+        fails += not same(drawn, r.shot("streamed-whole"), "the reply as it streamed is the reply drawn whole")
         fails += not same(shot(r, 3), shot(r, 5), "five lines up and down again: the pane as it arrived")
         # the list scrolled a row at a time: the rows that stay moved on the
         # screen, those that come in drawn (26 Oct 2026: each arrow had

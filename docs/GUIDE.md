@@ -595,9 +595,9 @@ sets the Gateway address.
 ## Settings (CLAUDEST.INF)
 
 **Options ▸ Settings…** (`Ctrl+,`) is the family's Settings dialog: its pages
-are listed at the left (Secure and Advanced), and it opens on **Secure**.
+are listed at the left (Gateway and Advanced), and it opens on **Gateway**.
 
-- **Secure:** *Through the Gateway*, its address and port (ClaudeST reaches it
+- **Gateway:** *Through the Gateway*, its address and port (ClaudeST reaches it
   through STinG). An address that isn't one, or a port outside 1 to 65535, is
   refused with an alert that says what to type. *Use the system file
   selector*, off until you tick it, saves artifacts through the AES's own
@@ -627,7 +627,7 @@ ignored and left out the next time ClaudeST saves.
 |------|--------|
 | `HOST=192.168.1.50`, `PORT=2323` | Options ▸ Settings, `/connect` |
 | `FONT=System font,8` | Options ▸ Font: the font's name (`System font`, or a GDOS font's, as `Courier 10 Pitch`) and size (8 or 16 for the system font's two sizes). Before 2.5 it was the font's GDOS id (`FONT=1,8`): read once, then written by name |
-| `SYSFSEL=0` | Settings ▸ Secure: 1 saves artifacts through the AES's own file selector; 0, the default, through ClaudeST's dialog |
+| `SYSFSEL=0` | Settings ▸ Gateway: 1 saves artifacts through the AES's own file selector; 0, the default, through ClaudeST's dialog |
 | `LOG=0` | Options ▸ Write a log, or Settings: 1 writes `CLAUDEST.LOG` as ClaudeST quits; 0, the default, writes nothing |
 | `PANES=240` | dragging the divider: the chat list's width in pixels (0, the default: ClaudeST's choice). Before 2.11 this was `SIDEBAR=`, read once and written as `PANES=` |
 | `WINDOW=40,40,560,380` | moving or sizing the window: its place and size, kept when ClaudeST quits (only when it moved). A place that isn't on the screen at the start, or none, opens the window on the whole desk |

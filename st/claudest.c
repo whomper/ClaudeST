@@ -108,7 +108,7 @@ static short gdos_fonts = -1;		/* GDOS fonts loaded; -1 not yet */
    at the quit, only when on; off until the user ticks it (the guidelines,
    6.5: no log without its switch; 14 Nov 2026) */
 static short log_on;
-static short sysfsel;	/* Settings > Secure: "Use the system file selector" (5.12) */
+static short sysfsel;	/* Settings > Gateway: "Use the system file selector" (5.12) */
 /* how the current font gets Hebrew: */
 #define HM_MAP     0			/* the Atari character set's (system and bitmap fonts) */
 #define HM_UNICODE 1			/* a vector font's own, found by Unicode (NVDI 5) */
@@ -3253,7 +3253,7 @@ static short config_text(void)
 	p = inf_put(p, "text font: its name (System font, or a GDOS font's), size in points (system font: 0, 8 small, 16 large)",
 		    "FONT", v);
 	p = inf_put_num(p, "write CLAUDEST.LOG at the quit: 1 on, 0 off (Options > Write a log)", "LOG", log_on);
-	p = inf_put_num(p, "Save artifact as: 1 the system file selector, 0 ClaudeST's own (Settings > Secure)", "SYSFSEL",
+	p = inf_put_num(p, "Save artifact as: 1 the system file selector, 0 ClaudeST's own (Settings > Gateway)", "SYSFSEL",
 			sysfsel);
 	p = inf_put_num(p, "the chat list's width in pixels, 0 = ClaudeST's choice (drag its edge)", "PANES", sb_user);
 	if (place_w) {
@@ -4855,7 +4855,7 @@ static void context_menu(short i, short x, short y)
  * in the folder last saved to (the current one at the first save) with the
  * name the bridge suggested, the Type pop-up its extension's files or all;
  * the dialog makes the name whole and asks before replacing a file. With
- * "Use the system file selector" ticked (Settings > Secure), the AES's own
+ * "Use the system file selector" ticked (Settings > Gateway), the AES's own
  * with the same name and question. Then ask the bridge for the data */
 static char save_dir[FP_PATH], save_recent[FP_RECENT][FP_PATH];
 
@@ -5552,8 +5552,9 @@ static void move_cursor(short d)
 /* Options > Settings... (^,): the family's dialog (common/ui/settings.c;
  * the guidelines, 6.1): the list of pages at the left, Cancel and OK at
  * the bottom right, the keyboard's reach (D25). Pages in the family's
- * order: Secure (the Gateway's address and port, 7.3's words), Advanced
- * (the log); it opens on Secure, the page the guide's set-up step names,
+ * order: Gateway (its address and port, 7.3's words; "Secure" until the
+ * family's change of 2 Dec 2026), Advanced (the log); it opens on Gateway,
+ * the page the guide's set-up step names,
  * which also has "Use the system file selector" (5.12: the first page, as
  * ClaudeST has no General).
  * (Look, with "Hebrew in fonts", went in 2.11: 17 Nov 2026) */
@@ -5561,7 +5562,7 @@ static char sd_addr[16], sd_port[6];
 static short sd_log, sd_sysfsel;
 static short sd_addr_obj, sd_port_obj;
 
-static void sd_secure(SETTINGS *s, short x, short y, void *user)
+static void sd_gateway(SETTINGS *s, short x, short y, void *user)
 {
 	(void)y; (void)user;
 	set_text(s, x, set_y(s, 0), "Through the Gateway:");
@@ -5569,11 +5570,11 @@ static void sd_secure(SETTINGS *s, short x, short y, void *user)
 	sd_addr_obj = set_field(s, x + 12, set_y(s, 1), sd_addr, 15, 'X');
 	set_text(s, x + 3, set_y(s, 2), "Port");
 	sd_port_obj = set_field(s, x + 12, set_y(s, 2), sd_port, 5, '9');
-	set_text(s, x + 3, set_y(s, 4), "The Gateway's IP address, and its");
-	set_text(s, x + 3, set_y(s, 5), "port (2323 unless changed there).");
-	set_tick(s, x, set_y(s, 7), "Use the system file selector", &sd_sysfsel);
-	set_text(s, x + 3, set_y(s, 8), "Save artifact as through the");
-	set_text(s, x + 3, set_y(s, 9), "AES's own, not ClaudeST's.");
+	set_text(s, x + 3, set_y(s, 3), "The Gateway's IP address, and its");
+	set_text(s, x + 3, set_y(s, 4), "port (2323 unless changed there).");
+	set_tick(s, x, set_y(s, 6), "Use the system file selector", &sd_sysfsel);
+	set_text(s, x + 3, set_y(s, 7), "Save artifact as through the");
+	set_text(s, x + 3, set_y(s, 8), "AES's own, not ClaudeST's.");
 }
 
 static void sd_advanced(SETTINGS *s, short x, short y, void *user)
@@ -5617,7 +5618,7 @@ static void settings_uncovered(short x, short y, short w, short h)
 static void settings_open(void)
 {
 	static const SET_PAGE pages[] = {
-		{ "Secure", sd_secure }, { "Advanced", sd_advanced }
+		{ "Gateway", sd_gateway }, { "Advanced", sd_advanced }
 	};
 	SET_DEF d;
 	short ok;
@@ -5632,11 +5633,21 @@ static void settings_open(void)
 	d.title = "Settings";
 	d.pages = pages;
 	d.npages = 2;
-	d.height = 16;
+	/* the Gateway page's nine rows (with their gaps), a row of air above
+	   Cancel and OK (the guidelines, 2 Dec 2026: settings_crowded 0, the
+	   speed rig's check) */
+	d.height = 20;
 	d.first = 0;
 	d.check = sd_check;
 	settings_uncover = settings_uncovered;
 	ok = settings_dialog(&d);
+#ifdef AES_PROFILE
+	{
+		char b[24];
+		snprintf(b, sizeof(b), "SETCROWDED %d\n", settings_crowded);
+		nf_debug(b);
+	}
+#endif
 	if (!ok)
 		return;
 	{
