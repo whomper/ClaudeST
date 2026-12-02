@@ -1,0 +1,990 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 AERA | Erez Yaary
+"""library - the Library, the family's Document Repository on the Pi
+(decided 1 Dec 2026; its protocol is EPDF's docs/LIBRARY.md, reviewed by
+EFTP, eftpgate's owner), served by eftpgate as a site of its own: USER
+library.
+
+The Library is a folder tree on the Pi (eftpgate --library ROOT). Each
+document is one PDF in it, its master. The Atari is sent an optimised copy,
+a variant, made from the master by aerapdf for the options the Atari names
+(pdfgate's, the same checks), and kept in ROOT/.aera/variants/. The index
+is STATE/library.db: SQLite with FTS5 (Python's own), each document's id
+(the same through renames and moves), path, size, time, version (one up at
+every store), pages, title and kind, and each page's text for searching.
+ROOT/.aera/ is the Pi's own: never listed, never written by the Atari but
+for its edit's files.
+
+This module is the Library and its backend; eftpgate.py is the FTP side
+(its SITE commands, 112 progress lines and the Library's rules for RETR,
+STOR, DELE and RNFR). Standard Python 3 only; aerapdf, pdftext and pdfedit
+built from pdf/ (EPDF's sources).
+"""
+
+import hashlib
+import json
+import os
+import posixpath
+import re
+import secrets
+import shutil
+import sqlite3
+import subprocess
+import threading
+import time
+
+KINDS = ("master", "master-pages", "optimised")
+AERA = ".aera"                  # ROOT/.aera: the Pi's own
+CR_LF = re.compile(r"[\r\n]")
+TOKEN = re.compile(r"[0-9a-f]{16}")
+EDIT_FILE = re.compile(r"/\.aera/edit/([0-9a-f]{16})-([1-9][0-9]{0,2})\.pdf")
+RESCAN = 300                    # seconds between checks of the tree against the index
+LOGIN_RESCAN = 60               # a login checks the tree when the last check is older than this
+LOGIN_WAIT = 10                 # seconds a login waits for that check, at most
+VARIANT_OPTIONS = ("pages", "pictures", "page_width", "picture_width", "double", "pens", "column", "aspect",
+                   "thumbs", "keep")
+
+
+class LibError(Exception):
+    """a reply for the Atari: code and words"""
+
+    def __init__(self, code, text):
+        super().__init__(text)
+        self.code = code
+        self.text = text
+
+
+def norm(vpath):
+    """a virtual path, absolute and normal ("//x" and "x" are "/x": POSIX's
+    normpath keeps a leading "//")"""
+    return posixpath.normpath("/" + vpath.lstrip("/"))
+
+
+def is_pdf(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read(1024).lstrip(b"\x00\t\n\r ").startswith(b"%PDF-")
+    except OSError:
+        return False
+
+
+def kind_by_bytes(path):
+    """master, master-pages or optimised, by the catalog's /AERA entry
+    (EPDF's converted PDF: docs/CONVERTED-PDF.md), when pdftext doesn't say"""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return "master"
+    if b"/AERA" not in data:
+        return "master"
+    return "master-pages" if b"/Original" in data else "optimised"
+
+
+def fts_query(words):
+    """the Atari's words as an FTS5 query: each word a phrase of its own,
+    all of them wanted (no operator of FTS5's from what was typed)"""
+    toks = [w for w in re.findall(r"\w+", words, re.UNICODE)][:16]
+    return " ".join('"%s"' % t.replace('"', '""') for t in toks)
+
+
+class Tools:
+    """the programs the Library runs: aerapdf (variants), pdftext (the
+    index's text), pdfedit (SITE EDIT)"""
+
+    def __init__(self, aerapdf, pdftext, pdfedit, fonts):
+        self.aerapdf, self.pdftext, self.pdfedit, self.fonts = aerapdf, pdftext, pdfedit, fonts
+
+    def index(self, path):
+        """(pages, kind, title, [each page's text]) of a PDF, or None"""
+        try:
+            r = subprocess.run([self.pdftext, "--index", path], stdin=subprocess.DEVNULL, capture_output=True,
+                               timeout=600)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        out = r.stdout.decode("utf-8", "replace")
+        head, _, rest = out.partition("\n")
+        m = re.match(r"pages (\d+) kind (master|master-pages|optimised)(?: title ?(.*))?$", head)
+        if r.returncode == 0 and m:
+            texts = rest.split("\f")[1:] if "\f" in rest else []
+            return int(m.group(1)), m.group(2), (m.group(3) or "").strip(), texts
+        return self.index_by_page(path)        # (a pdftext without --index takes it for a file's name)
+
+    def index_by_page(self, path, most=5000):
+        """the same from a pdftext without --index (EPDF 2.51's): one run a
+        page, until the reader says the page isn't there"""
+        texts = []
+        for n in range(1, most + 1):
+            try:
+                r = subprocess.run([self.pdftext, path, str(n)], stdin=subprocess.DEVNULL, capture_output=True,
+                                   timeout=120)
+            except (OSError, subprocess.SubprocessError):
+                return None
+            if r.returncode != 0 or b"not read" in r.stderr:     # (past the last page: "page N not read")
+                if n == 1:
+                    return None
+                break
+            texts.append(r.stdout.decode("utf-8", "replace"))
+        return len(texts), kind_by_bytes(path), "", texts
+
+
+class Library:
+    """the tree, the index and the variants, shared by every session"""
+
+    def __init__(self, root, state, tools, password=None, other="keep", cache_mb=1024, pdfgate=None):
+        self.root = os.path.realpath(root)
+        self.tools = tools
+        self.password = password        # its hash (dashadmin's), or None: any password
+        self.other = other              # a STOR that isn't a PDF: "refuse" (553) or "keep" (a plain file)
+        self.cache_bytes = cache_mb << 20
+        self.flags = pdfgate.flags if pdfgate else None
+        self.limits = pdfgate.limits if pdfgate else None   # (aerapdf's memory and time, as pdfgate gives them)
+        self.lock = threading.RLock()
+        for d in ("variants", "incoming", "trash", "edit"):
+            os.makedirs(os.path.join(self.root, AERA, d), exist_ok=True)
+        self.db = sqlite3.connect(os.path.join(state, "library.db"), check_same_thread=False)
+        with self.lock:
+            self.db.executescript("""
+                CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL,
+                    size INTEGER, mtime REAL, version INTEGER NOT NULL DEFAULT 1, pages INTEGER,
+                    title TEXT DEFAULT '', kind TEXT DEFAULT 'master', plain INTEGER DEFAULT 0,
+                    indexed INTEGER DEFAULT 0);
+                CREATE VIRTUAL TABLE IF NOT EXISTS text USING fts5(title, body, doc UNINDEXED, page UNINDEXED);
+            """)
+            self.db.commit()
+        self.changed = threading.Event()
+        self.scanned = 0.0
+        self.scanning = threading.Lock()
+
+    # ---- the tree
+    def real(self, vpath):
+        """a virtual path (/Manuals/x.pdf) -> the file in ROOT; refused when
+        it leaves ROOT, by .. or a link (550)"""
+        vpath = norm(vpath)
+        if CR_LF.search(vpath):
+            raise LibError(553, "a name with a line end")
+        full = os.path.join(self.root, vpath.lstrip("/"))
+        real = os.path.realpath(full)
+        if real != self.root and not real.startswith(self.root + os.sep):
+            raise LibError(550, "outside the Library")
+        return real
+
+    def hidden(self, vpath):
+        parts = [p for p in norm(vpath).split("/") if p]
+        return bool(parts) and parts[0] == AERA
+
+    def vpath(self, real):
+        return "/" + os.path.relpath(real, self.root).replace(os.sep, "/")
+
+    def walk(self):
+        """(vpath, size, mtime, pdf) of every document file in the tree"""
+        for d, dirs, files in os.walk(self.root):
+            if d == self.root:
+                dirs[:] = [x for x in dirs if x != AERA]
+            dirs[:] = [x for x in dirs if not CR_LF.search(x) and not os.path.islink(os.path.join(d, x))]
+            for f in files:
+                p = os.path.join(d, f)
+                if CR_LF.search(f) or os.path.islink(p):
+                    continue
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                pdf = f.lower().endswith(".pdf") or is_pdf(p)
+                if pdf or self.other == "keep":
+                    yield self.vpath(p), st.st_size, st.st_mtime, pdf
+
+    def scan(self):
+        """the tree against the index, by size and time: new and changed
+        files found (copied on by other means), those gone forgotten. The
+        walk, the slow part on an SD card, holds no lock, so sessions go on;
+        what it found is checked again under the lock, so a store, move or
+        delete made meanwhile stands"""
+        if not self.scanning.acquire(blocking=False):
+            return                      # (one scan at a time; the one running will do)
+        try:
+            found = {vp: (size, mtime, pdf) for vp, size, mtime, pdf in self.walk()}
+            with self.lock:
+                known = {r[0]: r[1:] for r in self.db.execute("SELECT path, id, size, mtime FROM docs")}
+                for vp, (size, mtime, pdf) in found.items():
+                    k = known.get(vp)
+                    if k is not None and (k[1], k[2]) == (size, mtime):
+                        continue
+                    try:                # (as it is now, not as the walk saw it)
+                        st = os.stat(self.on_disk(vp))
+                    except OSError:
+                        continue
+                    size, mtime = st.st_size, st.st_mtime
+                    if k is None:
+                        self.db.execute("INSERT INTO docs (path, size, mtime, plain) VALUES (?, ?, ?, ?)",
+                                        (vp, size, mtime, 0 if pdf else 1))
+                    elif (k[1], k[2]) != (size, mtime):
+                        self.db.execute("UPDATE docs SET size = ?, mtime = ?, version = version + 1, "
+                                        "indexed = 0 WHERE id = ?", (size, mtime, k[0]))
+                        self.drop_variants(k[0])
+                for vp, k in known.items():
+                    if vp not in found and not os.path.lexists(self.on_disk(vp)):
+                        self.forget(k[0])
+                self.db.commit()
+                self.scanned = time.time()
+        finally:
+            self.scanning.release()
+        self.changed.set()
+
+    def on_disk(self, vpath):
+        """an indexed path's file in ROOT (the index holds only checked paths)"""
+        return os.path.join(self.root, vpath.lstrip("/"))
+
+    def scan_if_due(self):
+        if time.time() - self.scanned > RESCAN:
+            self.scan()
+
+    def scan_at_login(self):
+        """at login, the tree checked unless it was a moment ago,
+        waited for at most LOGIN_WAIT seconds: a big tree goes on in the
+        background, and the login isn't kept waiting"""
+        def run():
+            try:
+                if time.time() - self.scanned > LOGIN_RESCAN:
+                    self.scan()
+            except (sqlite3.Error, OSError):
+                pass
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        t.join(LOGIN_WAIT)
+
+    def forget(self, doc):
+        self.db.execute("DELETE FROM docs WHERE id = ?", (doc,))
+        self.db.execute("DELETE FROM text WHERE doc = ?", (doc,))
+        self.drop_variants(doc)
+
+    def count(self):
+        with self.lock:
+            return self.db.execute("SELECT count(*) FROM docs").fetchone()[0]
+
+    def doc(self, vpath=None, doc_id=None):
+        """the index's row for a path or an id: a dict, or None"""
+        with self.lock:
+            if doc_id is not None:
+                r = self.db.execute("SELECT id, path, size, mtime, version, pages, title, kind, plain FROM docs "
+                                    "WHERE id = ?", (doc_id,)).fetchone()
+            else:
+                r = self.db.execute("SELECT id, path, size, mtime, version, pages, title, kind, plain FROM docs "
+                                    "WHERE path = ?", (norm(vpath),)).fetchone()
+        if r is None:
+            return None
+        return dict(zip(("id", "path", "size", "mtime", "version", "pages", "title", "kind", "plain"), r))
+
+    # ---- the index's text
+    def index_one(self, doc):
+        """one document's pages, kind, title and text into the index"""
+        d = self.doc(doc_id=doc)
+        if d is None or d["plain"]:
+            return
+        real = os.path.join(self.root, d["path"].lstrip("/"))
+        got = self.tools.index(real)
+        if got is None:
+            pages, kind, title, texts = None, kind_by_bytes(real), "", []
+        else:
+            pages, kind, title, texts = got
+        with self.lock:
+            now = self.doc(doc_id=doc)
+            if now is None or now["version"] != d["version"]:
+                return                  # (it changed meanwhile: the next pass)
+            self.db.execute("DELETE FROM text WHERE doc = ?", (doc,))
+            self.db.execute("INSERT INTO text (title, body, doc, page) VALUES (?, ?, ?, 0)",
+                            (title or posixpath.basename(d["path"]), "", doc))
+            self.db.executemany("INSERT INTO text (title, body, doc, page) VALUES ('', ?, ?, ?)",
+                                [(t, doc, i + 1) for i, t in enumerate(texts) if t.strip()])
+            self.db.execute("UPDATE docs SET pages = ?, kind = ?, title = ?, indexed = 1 WHERE id = ?",
+                            (pages, kind, title, doc))
+            self.db.commit()
+
+    def index_waiting(self, stop=None):
+        while stop is None or not stop.is_set():
+            with self.lock:
+                r = self.db.execute("SELECT id FROM docs WHERE indexed = 0 AND plain = 0 LIMIT 1").fetchone()
+            if r is None:
+                return
+            self.index_one(r[0])
+
+    def indexer(self, stop):
+        """the background: the tree checked every few minutes, and what's
+        new read into the index"""
+        while not stop.is_set():
+            try:
+                self.scan_if_due()
+                self.index_waiting(stop)
+            except (sqlite3.Error, OSError):
+                pass
+            self.changed.wait(30)
+            self.changed.clear()
+
+    # ---- searching
+    def search(self, folder, words, start, count):
+        """(total, [(id, version, pages, best page, path)]), best first, in
+        folder and the folders under it"""
+        q = fts_query(words)
+        if not q:
+            return 0, []
+        folder = norm(folder)
+        prefix = "/" if folder == "/" else folder + "/"
+        with self.lock:
+            # (ranked here, not by SQL: bm25() can't be grouped or joined,
+            # and bullseye's SQLite 3.34 has no MATERIALIZED to help it)
+            paths = {i: p for i, p in self.db.execute("SELECT id, path FROM docs")}
+            rank, page = {}, {}         # doc -> its best rank; doc -> (rank, the page of its best page's rank)
+            for doc, pg, r in self.db.execute("SELECT doc, page, bm25(text) FROM text WHERE text MATCH ?", (q,)):
+                p = paths.get(doc)
+                if p is None or not p.startswith(prefix):
+                    continue
+                rank[doc] = min(r, rank.get(doc, r))
+                if pg and (doc not in page or r < page[doc][0]):
+                    page[doc] = (r, pg)
+            ranked = sorted(rank, key=rank.get)
+            out = []
+            for doc in ranked[start:start + count]:
+                d = self.doc(doc_id=doc)
+                out.append((d["id"], d["version"], d["pages"] or 0, page.get(doc, (0, 1))[1], d["path"]))
+        return len(ranked), out
+
+    # ---- storing
+    def stored(self, vpath, real):
+        """a file put in place by the Library: (id, version, kind)"""
+        doc, ver = self.record(vpath, real)
+        return doc, ver, self.finish(doc, real)
+
+    def record(self, vpath, real):
+        """a file put in place: its row, the version one up, its variants
+        gone; (id, version). Quick: under the Library's lock"""
+        st = os.stat(real)
+        pdf = is_pdf(real)
+        with self.lock:
+            d = self.doc(vpath)
+            if d is None:
+                cur = self.db.execute("INSERT INTO docs (path, size, mtime, plain) VALUES (?, ?, ?, ?)",
+                                      (vpath, st.st_size, st.st_mtime, 0 if pdf else 1))
+                doc, ver = cur.lastrowid, 1
+            else:
+                doc, ver = d["id"], d["version"] + 1
+                self.db.execute("UPDATE docs SET size = ?, mtime = ?, version = ?, indexed = 0, plain = ? "
+                                "WHERE id = ?", (st.st_size, st.st_mtime, ver, 0 if pdf else 1, doc))
+                self.drop_variants(doc)
+            self.db.commit()
+        return doc, ver
+
+    def finish(self, doc, real):
+        """its text and kind read into the index (pdftext: not under the
+        lock); the kind"""
+        if not is_pdf(real):
+            return "plain"
+        self.index_one(doc)
+        d = self.doc(doc_id=doc)
+        return d["kind"] if d else kind_by_bytes(real)
+
+    def moved(self, a, b):
+        """a document or a folder renamed or moved: the same ids"""
+        with self.lock:
+            self.db.execute("UPDATE docs SET path = ? WHERE path = ?", (b, a))
+            pre = a.rstrip("/") + "/"
+            for doc, p in self.db.execute("SELECT id, path FROM docs WHERE substr(path, 1, ?) = ?",
+                                          (len(pre), pre)).fetchall():
+                self.db.execute("UPDATE docs SET path = ? WHERE id = ?", (b.rstrip("/") + "/" + p[len(pre):], doc))
+            self.db.commit()
+
+    def trashed(self, vpath):
+        """a document or a folder moved to the trash: forgotten by the index"""
+        with self.lock:
+            pre = vpath.rstrip("/") + "/"
+            for (doc,) in self.db.execute("SELECT id FROM docs WHERE path = ? OR substr(path, 1, ?) = ?",
+                                          (vpath, len(pre), pre)).fetchall():
+                self.forget(doc)
+            self.db.commit()
+
+    def trash_name(self, name):
+        """a name in the trash that no other has"""
+        base = os.path.join(self.root, AERA, "trash")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        while True:
+            p = os.path.join(base, "%s %s %s" % (stamp, secrets.token_hex(3), name))
+            if not os.path.exists(p):
+                return p
+
+    # ---- variants
+    def variant_key(self, opts):
+        return hashlib.sha256(json.dumps(sorted(opts.items())).encode()).hexdigest()[:16]
+
+    def variant_path(self, d, opts):
+        return os.path.join(self.root, AERA, "variants", "%d-%d-%s.pdf" % (d["id"], d["version"],
+                                                                            self.variant_key(opts)))
+
+    def drop_variants(self, doc):
+        base = os.path.join(self.root, AERA, "variants")
+        try:
+            names = os.listdir(base)
+        except OSError:
+            return
+        for n in names:
+            if n.startswith("%d-" % doc):
+                try:
+                    os.remove(os.path.join(base, n))
+                except OSError:
+                    pass
+
+    def trim_cache(self, keep=None):
+        """the oldest variants removed while the cache passes its size"""
+        base = os.path.join(self.root, AERA, "variants")
+        files = []
+        for n in os.listdir(base):
+            p = os.path.join(base, n)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            files.append((st.st_atime, st.st_size, p))
+        total = sum(f[1] for f in files)
+        for _, size, p in sorted(files):
+            if total <= self.cache_bytes:
+                break
+            if p == keep:
+                continue
+            try:
+                os.remove(p)
+                total -= size
+            except OSError:
+                pass
+
+    def make_variant(self, d, opts, progress, seconds=600):
+        """the variant of d for opts: its file, made if it isn't in the
+        cache. progress(done, total) at most every half second, and a call
+        at least every 30 seconds (the 112 lines)"""
+        real = os.path.join(self.root, d["path"].lstrip("/"))
+        if d["kind"] == "optimised" or d["plain"]:
+            return real                 # (its own master: sent as it is)
+        out = self.variant_path(d, opts)
+        if os.path.exists(out):
+            os.utime(out)               # (used: the last the cache removes)
+            return out
+        got, why = self.flags("&".join("%s=%s" % kv for kv in sorted(opts.items())))
+        if got is None:
+            raise LibError(501, "the variant: %s" % why)
+        args = got[0]                   # (pdfgate's flags: (aerapdf's flags, the name))
+        tmp = out + ".part-" + secrets.token_hex(4)
+        cmd = [self.tools.aerapdf, "--progress", "--fonts", self.tools.fonts] + args + [real, tmp]
+        try:
+            p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.PIPE)
+        except OSError:
+            raise LibError(451, "no aerapdf on the Gateway")
+        if self.limits:
+            try:
+                self.limits(p.pid)
+            except OSError:
+                p.kill()
+                p.wait()
+                raise LibError(451, "no limits for aerapdf")
+        said, last = "", [time.monotonic()]
+        pages = d["pages"] or 0
+        stop = threading.Event()
+
+        def beat():                     # a 112 at least every 30 seconds, whatever aerapdf says
+            while not stop.wait(20):
+                if time.monotonic() - last[0] >= 20:
+                    last[0] = time.monotonic()
+                    progress(None, None)
+        t = threading.Thread(target=beat, daemon=True)
+        t.start()
+        timer = threading.Timer(seconds, p.kill)
+        timer.start()
+        try:
+            for line in p.stderr:
+                line = line.decode("utf-8", "replace").strip()
+                m = re.fullmatch(r"progress (\d+) (\d+)", line)
+                if m:
+                    now = time.monotonic()
+                    if now - last[0] >= 0.5:
+                        last[0] = now
+                        done, total = int(m.group(1)), int(m.group(2))
+                        if pages and total == 1000:
+                            done, total = done * pages // 1000, pages
+                        progress(done, total)
+                elif line:
+                    said = line
+            p.wait()
+        finally:
+            stop.set()
+            timer.cancel()
+        if p.returncode != 0 or not os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise LibError(451, "aerapdf: %s" % (said[:200] or "it stopped"))
+        os.replace(tmp, out)
+        self.trim_cache(keep=out)
+        return out
+
+
+class LibraryBackend:
+    """one session's view of the Library: paths in ROOT only, .aera hidden"""
+
+    text_newlines = False
+
+    def __init__(self, lib):
+        self.lib = lib
+
+    def describe(self):
+        return "the Library"
+
+    def home(self):
+        return "/"
+
+    def check(self, vpath, write=False, edit_token=None):
+        if self.lib.hidden(vpath):
+            m = EDIT_FILE.fullmatch(norm(vpath))
+            if not (write and m and edit_token and m.group(1) == edit_token):
+                raise LibError(550, "that's the Library's own")
+        return self.lib.real(vpath)
+
+    def isdir(self, vpath):
+        try:
+            return os.path.isdir(self.check(vpath))
+        except LibError:
+            return False
+
+    def listdir(self, vpath):
+        real = self.check(vpath)
+        out = []
+        for n in os.listdir(real):
+            if CR_LF.search(n) or (real == self.lib.root and n == AERA):
+                continue
+            p = os.path.join(real, n)
+            if os.path.islink(p):
+                rp = os.path.realpath(p)
+                if rp != self.lib.root and not rp.startswith(self.lib.root + os.sep):
+                    continue
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            out.append((n, st))
+        return out
+
+    def size(self, vpath):
+        return os.stat(self.check(vpath)).st_size
+
+    def mtime(self, vpath):
+        return os.stat(self.check(vpath)).st_mtime
+
+    def noop(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def fmt_time(t):
+    return time.strftime("%Y%m%d%H%M%S", time.gmtime(t))
+
+
+class LibraryCommands:
+    """the Library's FTP commands, for eftpgate's Session once it has logged
+    in to the Library (lib_CMD in place of do_CMD); every relayed login keeps
+    eftpgate's own. The session gives reply(), data(), path(), note(),
+    self.back (a LibraryBackend), self.rest and self.rnfr"""
+
+    def lib_setup(self, lib):
+        self.lib = lib
+        self.variant = {}               # the session's variant: {} is "original", the masters
+        self.prepared = {}              # vpath -> (id, version, file) made for this variant
+        self.order = ("name", False)    # SITE SORT: the field, descending
+        self.base = None                # SITE BASE: None, "ANY" or a version (0: new)
+        self.edit_token = None
+
+    def lib_cleanup(self):
+        if getattr(self, "edit_token", None):
+            self.lib_drop_edit(self.edit_token)
+
+    def lib_drop_edit(self, token):
+        base = os.path.join(self.lib.root, AERA, "edit")
+        for n in os.listdir(base):
+            if n.startswith(token + "-"):
+                try:
+                    os.remove(os.path.join(base, n))
+                except OSError:
+                    pass
+
+    # ---- what the Library has
+    def lib_FEAT(self, arg):
+        # (no MFMT: a file's time is the Pi's, set at each store)
+        self.reply(211, "Features:\n MLSD\n MLST type*;size*;modify*;AERA.id*;AERA.ver*;AERA.pages*;\n SIZE\n MDTM\n"
+                        " REST STREAM\n UTF8\n EPSV\n PASV\nEnd")
+
+    def lib_MFMT(self, arg):
+        raise LibError(502, "the Library sets a file's time itself")
+
+    def lib_SYST(self, arg):
+        self.reply(215, "UNIX Type: L8 (eftpgate, the Library)")
+
+    # ---- listings
+    def lib_entries(self, vpath):
+        out = []
+        for n, st in self.back.listdir(vpath):
+            isdir = os.path.isdir(os.path.join(self.lib.real(vpath), n))
+            facts = ["type=%s" % ("dir" if isdir else "file")]
+            if not isdir:
+                facts.append("size=%d" % st.st_size)
+            facts.append("modify=" + fmt_time(st.st_mtime))
+            if not isdir:
+                d = self.lib.doc(posixpath.join(norm(vpath), n))
+                if d and not d["plain"]:      # (a plain file: listed as any file, no AERA facts)
+                    facts += ["AERA.id=%d" % d["id"], "AERA.ver=%d" % d["version"]]
+                    if d["pages"]:
+                        facts.append("AERA.pages=%d" % d["pages"])
+            out.append((isdir, n, st, ";".join(facts) + "; " + n))
+        field, desc = self.order
+        key = {"name": lambda e: e[1].casefold(), "modify": lambda e: e[2].st_mtime,
+               "size": lambda e: e[2].st_size}[field]
+        dirs = sorted((e for e in out if e[0]), key=lambda e: e[1].casefold())
+        files = sorted((e for e in out if not e[0]), key=key, reverse=desc)
+        return dirs + files
+
+    def lib_listing(self, arg, line):
+        args = [a for a in arg.split() if not a.startswith("-")]
+        vp = self.path(args[0] if args else ".")
+        self.lib.scan_if_due()
+        self.send_lines([line(e) for e in self.lib_entries(vp)])
+
+    def lib_MLSD(self, arg):
+        self.lib_listing(arg, lambda e: e[3])
+
+    def lib_NLST(self, arg):
+        self.lib_listing(arg, lambda e: e[1])
+
+    def lib_LIST(self, arg):
+        self.lib_listing(arg, lambda e: "%s 1 owner group %12d %s %s" % (
+            "drwxr-xr-x" if e[0] else "-rw-r--r--", 0 if e[0] else e[2].st_size,
+            time.strftime("%b %d %H:%M", time.gmtime(e[2].st_mtime)), e[1]))
+
+    def lib_MLST(self, arg):
+        vp = self.path(arg)
+        parent, name = posixpath.split(vp)
+        for e in self.lib_entries(parent or "/"):
+            if e[1] == name:
+                self.reply(250, "Listing %s\n %s\nEnd" % (vp, e[3]))
+                return
+        raise LibError(550, "not there")
+
+    # ---- folders, moves, the trash
+    def lib_MKD(self, arg):
+        vp = self.path(arg)
+        os.mkdir(self.back.check(vp))
+        self.reply(257, '"%s" made' % vp.replace('"', '""'))
+
+    def lib_RMD(self, arg):
+        vp = self.path(arg)
+        real = self.back.check(vp)
+        if real == self.lib.root:
+            raise LibError(550, "not the Library itself")
+        if not os.path.isdir(real):
+            raise LibError(550, "no such folder")
+        if os.listdir(real):
+            shutil.move(real, self.lib.trash_name(os.path.basename(real)))     # (a folder that isn't empty)
+        else:
+            os.rmdir(real)
+        self.lib.trashed(vp)
+        self.reply(250, "folder deleted")
+
+    def lib_DELE(self, arg):
+        vp = self.path(arg)
+        real = self.back.check(vp)
+        if not os.path.isfile(real):
+            raise LibError(550, "no such document")
+        shutil.move(real, self.lib.trash_name(os.path.basename(real)))
+        self.lib.trashed(vp)
+        self.note("moved a document to the trash")
+        self.reply(250, "moved to the trash")
+
+    def lib_RNTO(self, arg):
+        if not self.rnfr:
+            raise LibError(503, "RNFR first")
+        a, self.rnfr = self.rnfr, None
+        b = self.path(arg)
+        ra, rb = self.back.check(a), self.back.check(b)
+        if not os.path.exists(ra):
+            raise LibError(550, "no such file or folder")
+        if os.path.exists(rb):
+            raise LibError(550, "already there")
+        os.rename(ra, rb)
+        self.lib.moved(norm(a), norm(b))
+        self.reply(250, "renamed")
+
+    # ---- SITE
+    def lib_SITE(self, arg):
+        word, _, rest = arg.strip().partition(" ")
+        fn = getattr(self, "site_" + word.upper(), None)
+        if fn is None:
+            raise LibError(504, "SITE SORT, SEARCH, VARIANT, PREPARE, BASE or EDIT")
+        fn(rest.strip())
+
+    def site_SORT(self, arg):
+        w = arg.lower().split()
+        if not w or w[0] not in ("name", "modify", "size") or (len(w) > 1 and w[1] not in ("asc", "desc")):
+            raise LibError(501, "SITE SORT name|modify|size [asc|desc]")
+        self.order = (w[0], len(w) > 1 and w[1] == "desc")
+        self.reply(200, "sorted by %s" % w[0])
+
+    def site_BASE(self, arg):
+        a = arg.strip().upper()
+        if a == "ANY":
+            self.base = "ANY"
+        elif a.isdigit():
+            self.base = int(a)
+        else:
+            raise LibError(501, "SITE BASE VERSION, 0 or ANY")
+        self.reply(200, "base %s" % a)
+
+    def site_VARIANT(self, arg):
+        if arg.strip().upper() == "RESET":
+            self.variant, self.prepared = {}, {}
+            self.reply(200, "variant original")
+            return
+        for part in arg.strip().split("&"):
+            k, eq, v = part.partition("=")
+            if not eq or k not in VARIANT_OPTIONS:
+                raise LibError(501, "no option %s" % k[:20])
+            self.variant[k] = self.variant.get(k, "") + v       # (a value that runs on: its parts joined)
+        self.prepared = {}
+        self.reply(200, "variant set")
+
+    def site_SEARCH(self, arg):
+        w = arg.split(None, 2)
+        if len(w) < 3 or not w[0].isdigit() or not w[1].isdigit():
+            raise LibError(501, "SITE SEARCH FROM COUNT words")
+        start, count = int(w[0]), min(int(w[1]), 50)
+        total, rows = self.lib.search(self.cwd, w[2], start, count)
+        self.reply(150, "the results")
+        c = self.data()
+        try:
+            c.sendall("".join("%d\t%d\t%d\t%d\t%s\r\n" % r for r in rows).encode("utf-8", "replace"))
+        finally:
+            c.close()
+        self.note("searched the Library")
+        self.reply(226, "found %d" % total)
+
+    def site_PREPARE(self, arg):
+        vp = self.path(arg)
+        self.back.check(vp)
+        d = self.lib.doc(vp)
+        if d is None:
+            self.lib.scan()
+            d = self.lib.doc(vp)
+        if d is None:
+            raise LibError(550, "no such document")
+        if not self.variant:
+            self.prepared[vp] = (d["id"], d["version"], self.lib.real(vp))
+            self.reply(200, "ready %d %d %d" % (d["id"], d["version"], d["size"]))
+            return
+        if not d["pages"] and not d["plain"]:
+            self.lib.index_one(d["id"])
+            d = self.lib.doc(doc_id=d["id"])
+
+        def progress(done, total):
+            self.reply(112, "work %d of %d" % (done, total) if done is not None else "work")
+        t0 = time.monotonic()
+        f = self.lib.make_variant(d, self.variant, progress)
+        self.prepared[vp] = (d["id"], d["version"], f)
+        self.note("prepared a document in %.0f s" % (time.monotonic() - t0))
+        self.reply(200, "ready %d %d %d" % (d["id"], d["version"], os.path.getsize(f)))
+
+    # ---- sending
+    def lib_RETR(self, arg):
+        vp = self.path(arg)
+        real = self.back.check(vp)
+        rest, self.rest = self.rest, 0
+        if self.variant:
+            p = self.prepared.get(vp)
+            d = self.lib.doc(vp)
+            if not p or not d or (p[0], p[1]) != (d["id"], d["version"]) or not os.path.exists(p[2]):
+                raise LibError(450, "SITE PREPARE first")
+            src = p[2]
+        else:
+            src = real
+        if not os.path.isfile(src):
+            raise LibError(550, "no such document")
+        with open(src, "rb") as f:
+            f.seek(rest)
+            self.reply(150, "sending")
+            c = self.data()
+            ok = False
+            try:
+                while True:
+                    buf = f.read(65536)
+                    if not buf:
+                        break
+                    c.sendall(buf)
+                ok = True
+            except OSError:
+                ok = False
+            finally:
+                c.close()
+        self.reply(226 if ok else 426, "sent" if ok else "the transfer stopped")
+
+    # ---- storing
+    def lib_APPE(self, arg):
+        raise LibError(554, "can't resume here: send it whole")
+
+    def lib_check_base(self, vp, base):
+        """the store's base against the master: 450 if it changed elsewhere"""
+        d = self.lib.doc(vp)
+        exists = os.path.exists(self.lib.real(vp))
+        now = d["version"] if d else 0
+        if base is None or base == "ANY":
+            return
+        if base == 0:
+            if exists:
+                raise LibError(450, "already there %d" % now)
+        elif now != base:
+            raise LibError(450, "changed elsewhere %d" % now)
+
+    def lib_receive(self, dest):
+        """the data connection into dest; True when it came whole"""
+        self.reply(150, "ready")
+        c = self.data()
+        ok = False
+        try:
+            with open(dest, "wb") as f:
+                while True:
+                    buf = c.recv(65536)
+                    if not buf:
+                        break
+                    f.write(buf)
+            ok = True
+        except OSError:
+            ok = False
+        finally:
+            c.close()
+        return ok
+
+    def lib_STOR(self, arg):
+        vp = self.path(arg)
+        rest, self.rest = self.rest, 0
+        base, self.base = self.base, None
+        if rest:
+            raise LibError(554, "can't resume here: send it whole")
+        if self.lib.hidden(vp):                       # an edit's sent file: /.aera/edit/TOKEN-N.pdf
+            real = self.back.check(vp, write=True, edit_token=self.edit_token)
+            if not self.lib_receive(real + ".part"):
+                raise LibError(426, "the transfer stopped")
+            os.replace(real + ".part", real)
+            self.reply(226, "stored")
+            return
+        real = self.back.check(vp)
+        if not os.path.isdir(os.path.dirname(real)):
+            raise LibError(550, "no such folder")
+        if os.path.isdir(real):
+            raise LibError(550, "that's a folder")
+        self.lib_check_base(vp, base)
+        tmp = os.path.join(self.lib.root, AERA, "incoming", secrets.token_hex(8))
+        try:
+            if not self.lib_receive(tmp):
+                raise LibError(426, "the transfer stopped: nothing was stored")
+            if not is_pdf(tmp) and self.lib.other != "keep":
+                raise LibError(553, "the Library keeps PDFs")
+            with self.lib.lock:
+                self.lib_check_base(vp, base)
+                os.replace(tmp, real)
+                now = time.time()
+                os.utime(real, (now, now))              # (the Pi's time: the index tells changes made elsewhere)
+                doc, ver = self.lib.record(norm(vp), real)
+            kind = self.lib.finish(doc, real)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        self.note("stored a document (%d KB)" % (os.path.getsize(real) >> 10))
+        self.reply(226, "stored %d %d %s" % (doc, ver, kind))
+
+    # ---- editing
+    def site_EDIT(self, arg):
+        w = arg.split(None, 1)
+        if w and w[0].upper() == "BEGIN":
+            if self.edit_token:
+                self.lib_drop_edit(self.edit_token)
+            self.edit_token = secrets.token_hex(8)
+            self.reply(200, self.edit_token)
+            return
+        if len(w) < 2 or not TOKEN.fullmatch(w[0]) or w[0] != self.edit_token:
+            raise LibError(501, "SITE EDIT BEGIN, then SITE EDIT TOKEN path")
+        token, vp = w[0], self.path(w[1])
+        base, self.base = self.base, None
+        real = self.back.check(vp)
+        d = self.lib.doc(vp)
+        if d is None or not os.path.isfile(real):
+            raise LibError(550, "no such document")
+        self.lib_check_base(vp, base)
+        self.reply(150, "send the page list")
+        c = self.data()
+        listed = b""
+        try:
+            while len(listed) < 65536:
+                buf = c.recv(8192)
+                if not buf:
+                    break
+                listed += buf
+        finally:
+            c.close()
+        args = []
+        for line in listed.decode("utf-8", "replace").splitlines():
+            m = re.fullmatch(r"\s*(M|A([1-9][0-9]{0,2})|L ([0-9]+))\s+([0-9]+(?:-[0-9]*)?)\s*", line)
+            if not line.strip():
+                continue
+            if not m:
+                raise LibError(501, "the page list: a line that isn't one")
+            if m.group(1) == "M":
+                src = real
+            elif m.group(2):
+                src = os.path.join(self.lib.root, AERA, "edit", "%s-%s.pdf" % (token, m.group(2)))
+            else:
+                o = self.lib.doc(doc_id=int(m.group(3)))
+                if o is None:
+                    raise LibError(550, "no Library document %s" % m.group(3))
+                src = self.lib.real(o["path"])
+            if not os.path.isfile(src):
+                raise LibError(550, "the page list names a file that isn't there")
+            if args and args[-2] == src:
+                args[-1] += "," + m.group(4)            # (runs of the same file: one entry)
+            else:
+                args += [src, m.group(4)]
+        if not args:
+            raise LibError(501, "the page list is empty")
+        if len(args) // 2 > 16:
+            raise LibError(501, "the page list names too many runs (16 at most)")
+        tmp = os.path.join(self.lib.root, AERA, "incoming", secrets.token_hex(8) + ".pdf")
+        try:
+            p = subprocess.Popen([self.lib.tools.pdfedit, tmp] + args, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        except OSError:
+            raise LibError(451, "no pdfedit on the Gateway")
+        while True:
+            try:
+                _, err = p.communicate(timeout=20)
+                break
+            except subprocess.TimeoutExpired:
+                self.reply(112, "work")             # (a 112 at least every 30 seconds)
+        try:
+            if p.returncode != 0 or not os.path.exists(tmp):
+                raise LibError(451, "pdfedit: %s" % (err.decode("utf-8", "replace").strip()[-200:] or "it stopped"))
+            with self.lib.lock:
+                self.lib_check_base(vp, base)
+                os.replace(tmp, real)
+                now = time.time()
+                os.utime(real, (now, now))
+                doc, ver = self.lib.record(norm(vp), real)
+            kind = self.lib.finish(doc, real)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        self.lib_drop_edit(token)
+        self.edit_token = None
+        self.note("edited a document")
+        self.reply(226, "stored %d %d %s" % (doc, ver, kind))

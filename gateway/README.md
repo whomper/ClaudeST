@@ -29,7 +29,7 @@ of them.
 |----------|---------------------|----------------------------|------------------------------------------|
 | `mail`   | EMail               | `emailgate.py`             | 143 IMAP, 587 SMTP, 110 POP3             |
 | `dav`    | ECal and EContact   | `ecalgate.py`              | 8180                                     |
-| `ftp`    | EFTP                | `eftpgate.py`              | 2121, and 30000-30099 for data           |
+| `ftp`    | EFTP; the Library   | `eftpgate.py`, `library.py` | 2121, and 30000-30099 for data          |
 | `web`    | EWeb                | `webgate.py`               | 8280                                     |
 | `pdf`    | EConvert and EPDF   | `pdfgate.py` and aerapdf   | 8380                                     |
 | `translate` | EMail, EWeb, EPDF | `translategate.py`        | 8480                                     |

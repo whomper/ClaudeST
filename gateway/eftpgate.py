@@ -24,6 +24,12 @@ checking the server (certificates against the Pi's root certificates;
 SSH host keys remembered the first time and checked every time after),
 and text files' line ends for SFTP servers.
 
+The Library (--library ROOT; decided 1 Dec 2026): a site eftpgate serves
+itself, the family's documents kept on the Pi, for USER library (any
+case). Its protocol is EPDF's docs/LIBRARY.md (reviewed by EFTP); its
+code is library.py, used only once a session has logged in to it, so
+every relayed login goes on as before.
+
 Standard Python 3, plus paramiko for SFTP (Raspberry Pi OS:
 python3-paramiko), and aeragate.py next to it. `aera-gateway install ftp`
 sets it up as a service. Falcon mode doesn't need it for FTPS: the Falcon
@@ -43,9 +49,11 @@ import socket
 import socketserver
 import ssl
 import stat as statmod
+import threading
 import time
 
 import aeragate
+import library
 
 VERSION = "1.1"
 VERBOSE = False
@@ -599,7 +607,7 @@ def parse_login(spec):
 private = aeragate.is_private
 
 
-class Session(socketserver.StreamRequestHandler):
+class Session(library.LibraryCommands, socketserver.StreamRequestHandler):
     """one Atari's FTP conversation"""
     timeout = 900          # an idle line goes after 15 minutes
 
@@ -613,6 +621,10 @@ class Session(socketserver.StreamRequestHandler):
         self.rnfr = None
         self.pasv = None
         self.peer = self.client_address[0]
+        self.libb = None            # the Library's backend, once logged in to it
+
+    def note(self, text):
+        log("%s: %s" % (self.peer, text))      # (what was done, never which file: 7.3)
 
     # ---- the line
     def reply(self, code, text):
@@ -638,6 +650,8 @@ class Session(socketserver.StreamRequestHandler):
                 cmd = cmd.upper()
                 vlog(self.peer, ">", cmd[:8])       # the command alone: its argument can be a path (7.3)
                 fn = getattr(self, "do_" + cmd, None)
+                if self.libb is not None:
+                    fn = getattr(self, "lib_" + cmd, None) or fn
                 if fn is None:
                     self.reply(502, "%s isn't something eftpgate does" % cmd)
                     continue
@@ -647,7 +661,7 @@ class Session(socketserver.StreamRequestHandler):
                 try:
                     if fn(arg) == "quit":
                         break
-                except GateError as e:
+                except (GateError, library.LibError) as e:
                     self.reply(e.code, e.text)
                 except (IOError, OSError, ftplib.Error) as e:
                     self.reply(550, self.words(e))
@@ -660,6 +674,8 @@ class Session(socketserver.StreamRequestHandler):
             pass
         finally:
             self.close_pasv()
+            if self.libb is not None:
+                self.lib_cleanup()
             if self.back:
                 self.back.close()
                 log("%s: logged out" % self.peer)
@@ -683,6 +699,11 @@ class Session(socketserver.StreamRequestHandler):
         if self.back:
             self.back.close()
             self.back = None
+        self.libb = None
+        if arg.strip().lower() == "library":
+            self.spec = ("library",)
+            self.reply(331, "the Library's password")
+            return
         self.spec = parse_login(arg.strip())
         if not self.spec:
             self.reply(530, "log in as sftp:user@host[:port], ftps:user@host or ftps-implicit:user@host")
@@ -693,8 +714,10 @@ class Session(socketserver.StreamRequestHandler):
         if not self.spec:
             self.reply(503, "USER first")
             return
-        proto, user, host, port = self.spec
         cfg = self.server.cfg
+        if self.spec == ("library",):
+            return self.library_login(arg)
+        proto, user, host, port = self.spec
         try:
             addrs = aeragate.lookup(host, port, cfg.allow_local)
         except socket.gaierror:
@@ -709,6 +732,21 @@ class Session(socketserver.StreamRequestHandler):
         self.cwd = self.back.home() or "/"
         log("%s: logged in to %s (%s)" % (self.peer, host, self.back.describe()))
         self.reply(230, "logged in to %s: %s" % (host, self.back.describe()))
+
+    def library_login(self, password):
+        lib = self.server.cfg.library
+        if lib is None:
+            raise GateError(530, "the Library isn't set up on this Gateway")
+        import dashadmin                # (only the Library's login needs it)
+        if lib.password is not None and not dashadmin.check_password(password, lib.password):
+            raise GateError(530, "not the Library's password")
+        self.libb = self.back = library.LibraryBackend(lib)
+        self.lib_setup(lib)
+        lib.scan_at_login()             # (files copied on by other means; a big tree goes on behind)
+        self.cwd = "/"
+        log("%s: logged in to the Library" % self.peer)
+        n = lib.count()
+        self.reply(230, "the Library: %d document%s" % (n, "" if n == 1 else "s"))
 
     def do_AUTH(self, arg):
         self.reply(504, "no TLS here: eftpgate does it for you, towards the server")
@@ -1010,6 +1048,16 @@ class Config:
         self.cafile = a.cafile
         lo, _, hi = (a.pasv_ports or "").partition("-")
         self.pasv_ports = (int(lo), int(hi or lo)) if lo else (0, 0)
+        self.library = None
+        if getattr(a, "library", None):   # (EFTP's tests give no Library)
+            import pdfgate
+            tools = library.Tools(a.aerapdf, a.pdftext, a.pdfedit, a.pdf_fonts)
+            pw = None
+            if getattr(a, "library_password_file", None):
+                with open(a.library_password_file) as f:
+                    pw = f.read().strip() or None
+            self.library = library.Library(a.library, a.state, tools, pw, a.library_other, a.library_cache_mb,
+                                           pdfgate)
 
     def allowed(self, ip):
         return aeragate.client_ok(ip, self.allow)
@@ -1032,6 +1080,17 @@ def parser():
     ap.add_argument("--cafile", help="check FTPS servers against these root certificates (PEM) "
                     "instead of the Pi's own, e.g. a NAS's self-made CA")
     ap.add_argument("--pasv-ports", help="data ports to use, e.g. 30000-30100 (default: any)")
+    ap.add_argument("--library", metavar="ROOT", help="the Library: the family's documents kept in this folder "
+                    "(USER library)")
+    ap.add_argument("--library-password-file", metavar="FILE",
+                    help="the Library's password, hashed as aera-gateway writes it (default: any password)")
+    ap.add_argument("--library-other", choices=("keep", "refuse"), default="keep",
+                    help="a STOR that isn't a PDF: kept as a plain file (decided 1 Dec 2026), or refused (553)")
+    ap.add_argument("--library-cache-mb", type=int, default=1024, help="the variants' cache (MB)")
+    ap.add_argument("--aerapdf", default="/opt/aera-gateway-pdf/aerapdf", help=argparse.SUPPRESS)
+    ap.add_argument("--pdftext", default="/opt/aera-gateway-pdf/pdftext", help=argparse.SUPPRESS)
+    ap.add_argument("--pdfedit", default="/opt/aera-gateway-pdf/pdfedit", help=argparse.SUPPRESS)
+    ap.add_argument("--pdf-fonts", default="/opt/aera-gateway-pdf/fonts", help=argparse.SUPPRESS)
     ap.add_argument("-v", action="store_true", help="log every command")
     return ap
 
@@ -1042,6 +1101,9 @@ def main(argv=None):
     VERBOSE = a.v
     srv = Server((a.bind, a.port), Session)
     srv.cfg = Config(a)
+    if srv.cfg.library is not None:
+        threading.Thread(target=srv.cfg.library.indexer, args=(threading.Event(),), daemon=True).start()
+        log("the Library: %d documents" % srv.cfg.library.count())
     log("eftpgate %s listening on port %d" % (VERSION, a.port))
     try:
         srv.serve_forever()

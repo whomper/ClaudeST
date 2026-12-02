@@ -172,9 +172,11 @@ class FakePi(ag.Pi):
                 if check:
                     raise ag.Failed("%s failed" % " ".join(cmd))
                 return subprocess.CompletedProcess(cmd, rc, "", "")
-            made = {"jsc": "aerajsc", "pdf": "aerapdf"}.get(os.path.basename(where), "aerapens")
-            with open(os.path.join(where, made), "wb") as f:
-                f.write(b"\x7fELF\x02\x01\x01\0" + bytes(range(256)))       # a program's bytes, not text
+            made = {"jsc": ("aerajsc",), "pdf": ("aerapdf", "pdftext", "pdfedit")}.get(os.path.basename(where),
+                                                                                     ("aerapens",))
+            for m in made:
+                with open(os.path.join(where, m), "wb") as f:
+                    f.write(b"\x7fELF\x02\x01\x01\0" + bytes(range(256)))   # a program's bytes, not text
         elif c[:2] == ["python3", "-c"] and c[2].startswith("import "):
             rc = 1 if c[2][7:] in self.no_modules else 0
         if check and rc:
@@ -535,6 +537,46 @@ class DavFtpTest(Base):
         self.assertEqual(self.execstart("ecalgate"), "ExecStart=/usr/bin/python3 /opt/aera-gateway/ecalgate.py "
                                                      "--port 8181")
 
+    def test_ftp_library(self):
+        """--library DIR (decided 1 Dec 2026): eftpgate serves the Library from
+        DIR, which it may write; pdf's three programs needed; the password
+        hashed in a file, never on the command line; an update keeps it;
+        --no-library takes it away"""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("dashadmin", os.path.join(ag.HERE, "dashadmin.py"))
+        dashadmin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dashadmin)
+        self.assertEqual(self.run_ag("install", "ftp", "--library", "/srv/library"), 1)
+        self.assertIn("install pdf", self.err)
+        self.assertIsNone(self.unit("eftpgate"))
+        for f in ("aerapdf", "pdftext", "pdfedit"):
+            self.pi.write("/opt/aera-gateway-pdf/" + f, b"\x7fELF", 0o755)
+        for bad in ("/home/pi/Library", "/", "/etc/library", "/root/x"):
+            self.assertEqual(self.run_ag("install", "ftp", "--library", bad), 2, bad)
+        self.pi.stdin = ["tea at four"]
+        self.assertEqual(self.run_ag("install", "ftp", "--library", "/srv/library", "--library-password"), 0, self.err)
+        self.assertEqual(self.execstart("eftpgate"), "ExecStart=/usr/bin/python3 /opt/aera-gateway/eftpgate.py "
+                         "--port 2121 --pasv-ports 30000-30099 --library /srv/library "
+                         "--library-password-file /etc/aera-gateway/library-password")
+        self.assertIn("ReadWritePaths=/srv/library", self.unit("eftpgate"))
+        self.assertTrue(dashadmin.check_password("tea at four", self.pi.read("/etc/aera-gateway/library-password")))
+        self.assertNotIn("tea at four", self.unit("eftpgate") + self.out + self.err)
+        self.assertIn(("chown", "-R", "eftpgate:eftpgate", self.pi.path("/srv/library")), self.pi.cmds)
+        self.assertIn("The Library is in /srv/library", self.out)
+        self.assertTrue(self.pi.exists("/opt/aera-gateway/library.py"))
+        # an update keeps it, password and all
+        self.assertEqual(self.run_ag("update"), 0, self.err)
+        self.assertIn("--library /srv/library --library-password-file", self.execstart("eftpgate"))
+        self.assertTrue(self.pi.exists("/etc/aera-gateway/library-password"))
+        # off
+        self.assertEqual(self.run_ag("install", "ftp", "--no-library"), 0, self.err)
+        self.assertNotIn("--library", self.execstart("eftpgate"))
+        self.assertNotIn("ReadWritePaths", self.unit("eftpgate"))
+        self.assertFalse(self.pi.exists("/etc/aera-gateway/library-password"))
+        for f in ("eftpgate.py", "library.py"):     # (eftpgate imports it, Library or not)
+            self.assertTrue(self.pi.exists("/opt/aera-gateway/" + f), f)
+        self.assertEqual(self.run_ag("install", "ftp", "--library-password"), 2)
+
     def test_ftp_fresh_and_firewall(self):
         self.pi.ufw = True
         self.assertEqual(self.run_ag("install", "ftp", "--allow", "192.168.1.60"), 0, self.err)
@@ -740,7 +782,8 @@ class DavFtpTest(Base):
         self.assertIn("Port:        8380", self.out)
         make = [c for c in self.pi.cmds if c[0] == "make" and os.path.basename(c[3]) == "pdf"][-1]
         self.assertFalse(make[3].startswith(os.path.dirname(ag.HERE)))      # never in the copy itself
-        self.assertTrue(self.pi.exists("/opt/aera-gateway-pdf/aerapdf"))
+        for f in ("aerapdf", "pdftext", "pdfedit"):
+            self.assertTrue(self.pi.exists("/opt/aera-gateway-pdf/" + f), f)
         self.assertTrue(self.pi.exists("/opt/aera-gateway-pdf/fonts/sans.ttf"))
         # aerapdf's translator may use translategate's local socket
         self.assertIn(("groupadd", "--system", "aera-translate"), self.pi.cmds)
