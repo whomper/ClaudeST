@@ -51,7 +51,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.69"                         # AERA-Gateway's release: the Release workflow tags it vX.Y
+VERSION = "1.70"                         # AERA-Gateway's release: the Release workflow tags it vX.Y
 HERE = os.path.dirname(os.path.realpath(__file__))
 PROG = sys.argv[0] if sys.argv[0].endswith("aera-gateway") else "aera-gateway"   # as typed, for advice
 OPT = "/opt/aera-gateway"                   # the gateways' code on the Pi
@@ -647,11 +647,23 @@ class Ftp(Gateway):
         ap.add_argument("--no-library", dest="library", action="store_const", const="")
         ap.add_argument("--library-password", action="store_true",
                         help="the Library behind this password (asked; from stdin in a script)")
+        ap.add_argument("--share", action="store_true", default=None,
+                        help="also share the Library's folder with the PCs and Macs on the home network "
+                             "(Samba, no password: anyone at home may open and change it)")
+        ap.add_argument("--no-share", dest="share", action="store_false")
         ap.add_argument("-v", "--verbose", action="store_true", default=None,
                         help="log every command (never the passwords)")
         ap.add_argument("--no-verbose", dest="verbose", action="store_false")
 
     LIBRARY_PASSWORD = "/etc/aera-gateway/library-password"
+    # the Library's folder shared by Samba (decided 2 Dec 2026: the package,
+    # no password, read and write; the home network only, SMB2 or newer)
+    SMB_CONF = "/etc/samba/smb.conf"
+    SMB_BEFORE = "/etc/samba/smb.conf.before-aera"
+    SMB_OURS = "/etc/samba/.installed-by-aera-gateway"     # Samba came with the share: it goes off with it
+    SMB_MARK = "# AERA-Gateway: the Library shared on the home network"
+    SHARE_USER = "aera-library"         # the share's guest, and the folder's owner while shared
+    SMB_PORT = "445"
 
     def parse(self, src, args):
         ns = super().parse(src, args)
@@ -680,13 +692,26 @@ class Ftp(Gateway):
                 ns.library_password_file = None
         if self.new_password and not ns.library:
             raise Usage("--library-password: the Library first (--library DIR)")
+        self.want_share = o.share
+        if o.share and not ns.library:
+            raise Usage("--share: the Library first (--library DIR)")
+
+    def shared(self, pi):
+        return (pi.read(self.SMB_CONF) or "").startswith(self.SMB_MARK)
 
     def prepare(self, pi, ns):
-        """the Library: aerapdf and its two built (pdf), and its password
-        asked, before anything changes"""
+        """the Library: aerapdf and its two built (pdf), its password
+        asked, and Samba for its share, before anything changes"""
         self.ns, self.hash = ns, None
+        want = getattr(self, "want_share", None)
+        self.share = bool(ns.library) and (want if want is not None else self.shared(pi))
         if not ns.library:
             return
+        if self.share and not pi.which("smbd"):
+            heading("Installing Samba, for the Library's share")
+            pi.run("apt-get", "update", "-qq")
+            pi.run("apt-get", "install", "-y", "-qq", "samba")
+            pi.write(self.SMB_OURS, "Samba was installed for the Library's share: --no-share stops it.\n")
         missing = [f for f in Pdf.PROGRAMS if not pi.exists("%s/%s" % (Pdf.PDF_DIR, f))]
         if missing:
             raise Failed("The Library needs EPDF's converter and its tools (%s): sudo %s install pdf, then this "
@@ -706,8 +731,9 @@ class Ftp(Gateway):
     def unit(self, ns, keep):
         text = super().unit(ns, keep)
         if ns.library:
-            # (the Library's folder: eftpgate's to write, in a system that is otherwise read-only to it)
-            text = text.replace("NoNewPrivileges=yes", "ReadWritePaths=%s\nNoNewPrivileges=yes"
+            # (the Library's folder: eftpgate's to write, in a system that is otherwise read-only to it;
+            # what it makes there writable by the share's group too)
+            text = text.replace("NoNewPrivileges=yes", "ReadWritePaths=%s\nUMask=0002\nNoNewPrivileges=yes"
                                 % unit_word(ns.library), 1)
         return text
 
@@ -715,11 +741,109 @@ class Ftp(Gateway):
         ns = self.ns
         if not ns.library:
             pi.remove(self.LIBRARY_PASSWORD)
+            self.share_off(pi)
             return
         if self.hash:
             pi.write(self.LIBRARY_PASSWORD, self.hash + "\n", 0o640, owner="root:eftpgate")
         pi.makedirs(ns.library)
-        pi.run("chown", "-R", "eftpgate:eftpgate", pi.path(ns.library))
+        if self.share:
+            self.share_on(pi, ns.library)
+        else:
+            self.share_off(pi)
+            pi.run("chown", "-R", "eftpgate:eftpgate", pi.path(ns.library))
+
+    def share_on(self, pi, folder):
+        """the folder shared: owned by the share's own user (its guest),
+        eftpgate in its group, both able to write what the other made"""
+        u = self.SHARE_USER
+        if pi.run("getent", "group", u, check=False, out="hide", errors=False).returncode != 0:
+            pi.run("groupadd", "--system", u)
+        if not pi.ok("id", u):
+            pi.run("useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell",
+                   "/usr/sbin/nologin", "--gid", u, u)
+        pi.run("usermod", "-a", "-G", u, "eftpgate")
+        pi.run("chown", "-R", "%s:%s" % (u, u), pi.path(folder))
+        pi.run("chmod", "-R", "u+rwX,g+rwX", pi.path(folder))
+        pi.run("find", pi.path(folder), "-type", "d", "-exec", "chmod", "g+s", "{}", "+")
+        old = pi.read(self.SMB_CONF)
+        if old is not None and not old.startswith(self.SMB_MARK) and not pi.exists(self.SMB_BEFORE):
+            pi.write(self.SMB_BEFORE, old)
+        pi.makedirs("/etc/samba")
+        pi.write(self.SMB_CONF, self.smb_conf(pi, folder))
+        pi.run("systemctl", "disable", "--now", "nmbd.service", check=False, out="hide", errors=False)
+        pi.run("systemctl", "enable", "smbd.service", out="hide")
+        pi.run("systemctl", "restart", "smbd.service")
+
+    def share_off(self, pi):
+        """the share taken off (Samba's own settings back, if it had any);
+        the folder and the share's user stay"""
+        if not self.shared(pi):
+            return
+        if pi.exists(self.SMB_BEFORE):
+            pi.write(self.SMB_CONF, pi.read(self.SMB_BEFORE))
+            pi.remove(self.SMB_BEFORE)
+        else:
+            pi.remove(self.SMB_CONF)
+        if pi.exists(self.SMB_OURS) or not pi.exists(self.SMB_CONF):
+            # (Samba came for the share, its package's own example settings and all: off with it)
+            for u in ("smbd", "nmbd"):
+                pi.run("systemctl", "disable", "--now", u + ".service", check=False, out="hide", errors=False)
+        else:
+            pi.run("systemctl", "restart", "smbd.service", check=False, out="hide", errors=False)
+        if pi.have("ufw"):
+            for who in HOME_NETS:
+                pi.run("ufw", "delete", "allow", "from", who, "to", "any", "port", self.SMB_PORT, "proto", "tcp",
+                       check=False, out="hide", errors=False)
+        say("The Library's share is off.")
+
+    def lan(self, pi):
+        """the network interface the home network is on (the default route's)"""
+        m = re.search(r"\bdev (\S+)", pi.out("ip", "-o", "route", "get", "1.1.1.1") or "")
+        return m.group(1) if m else pi.ip()
+
+    def smb_conf(self, pi, folder):
+        return "\n".join([
+            self.SMB_MARK + " (decided 2 Dec 2026).",
+            "# Written by aera-gateway install ftp --share; --no-share or remove ftp takes it off.",
+            "[global]",
+            "   server string = AERA Gateway",
+            "   server role = standalone server",
+            "   workgroup = WORKGROUP",
+            "   # the home network only (guideline 7.3), on its interface only",
+            "   interfaces = lo %s" % self.lan(pi),
+            "   bind interfaces only = yes",
+            "   hosts allow = 127. 10. 172.16.0.0/255.240.0.0 192.168.",
+            "   server min protocol = SMB2",
+            "   smb ports = %s" % self.SMB_PORT,
+            "   disable netbios = yes",
+            "   map to guest = Bad User",
+            "   guest account = %s" % self.SHARE_USER,
+            "   # no other share: no home folders, no printers",
+            "   load printers = no",
+            "   printing = bsd",
+            "   printcap name = /dev/null",
+            "   disable spoolss = yes",
+            "   # (who connected, never which files)",
+            "   log level = 0",
+            "   max log size = 1000",
+            "",
+            "[Library]",
+            "   comment = AERA Library",
+            "   path = %s" % folder,
+            "   read only = no",
+            "   guest ok = yes",
+            "   guest only = yes",
+            "   force user = %s" % self.SHARE_USER,
+            "   force group = %s" % self.SHARE_USER,
+            "   create mask = 0664",
+            "   force create mode = 0664",
+            "   directory mask = 2775",
+            "   force directory mode = 2775",
+            "   # the Library's own (variants, what is being stored, the trash): never through the share",
+            "   veto files = /.aera/",
+            "   follow symlinks = no",
+            "   wide links = no",
+            ""])
 
     def args(self, ns):
         out = ["--port", str(ns.port), "--pasv-ports", ns.pasv_ports or self.PASV] + super().args(ns)
@@ -739,6 +863,14 @@ class Ftp(Gateway):
     def open_ports(self, ns):
         return [str(ns.port), (ns.pasv_ports or self.PASV).replace("-", ":")]
 
+    def started(self, pi, ns):
+        if getattr(self, "share", False):
+            # (the share is for the PCs and Macs at home, not the Atari: the home network, not --allow)
+            firewall(pi, [self.SMB_PORT], None)
+
+    def after_remove(self, pi):
+        self.share_off(pi)
+
     def describe(self, ns):
         return "servers at home %s%s%s" % ("allowed" if ns.allow_local else "refused",
                                            ", CA " + ns.cafile if ns.cafile else "",
@@ -752,7 +884,10 @@ class Ftp(Gateway):
             "   Port:        %s" % ns.port,
             "",
             "Then give your FTPS and SFTP sites their real server names in File > Sites."] +
-            (["", "The Library is in %s: log in as library on this Gateway." % ns.library] if ns.library else []))
+            (["", "The Library is in %s: log in as library on this Gateway." % ns.library] if ns.library else []) +
+            (["", "It is shared with the PCs and Macs at home, without a password: anyone on the home",
+              "network can open and change it, at \\\\%s\\Library (Windows) or smb://%s/Library (Mac)."
+              % (ip, ip)] if getattr(self, "share", False) else []))
 
 
 class Web(Gateway):

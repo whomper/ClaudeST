@@ -47,6 +47,14 @@ and X-Translate-Same: 1 when every page was in CODE already. Refused as
 translation service is busy" or 504. Pages the conversion's time didn't
 reach come as they were. Without translate, nothing changes.
 
+A password-protected PDF (decided 1 Dec 2026; EPDF's docs/PI-GATEWAY.md):
+the password comes as "X-PDF-Password: BASE64" (its UTF-8 bytes), never
+in the query. It goes to aerapdf through an inherited pipe
+(--password-fd N), never on its command line or in its environment, and
+is never logged, not even its length. A PDF that needs one, without it
+or with a wrong one, is 401 "pdfgate: the PDF needs a password" (aerapdf's
+exit 5); the Atari asks again. The converted copy has no password.
+
 The rules are aeragate's: the home network only, or --allow; the log says
 who converted how much, never the file's name or what is in it. One
 conversion at a time (--jobs): an Atari that waits for its turn is told so
@@ -58,6 +66,7 @@ Standard Python 3 only.
 """
 
 import argparse
+import binascii
 import os
 import re
 import resource
@@ -252,16 +261,40 @@ class Handler(BaseHTTPRequestHandler):
         if size > Config.max_bytes:
             self.reply(413, "pdfgate: the PDF is over %d MB\n" % (Config.max_bytes >> 20))
             return
-        if not which():
-            self.reply(503, "pdfgate: no aerapdf\n")
-            return
-        work = tempfile.mkdtemp(prefix="pdfgate-", dir=Config.tmp)
+        password = self.password()
         try:
-            self.convert(work, size, *got)
+            if password is False:
+                self.reply(400, "pdfgate: the password isn't Base64\n")
+                return
+            if not which():
+                self.reply(503, "pdfgate: no aerapdf\n")
+                return
+            work = tempfile.mkdtemp(prefix="pdfgate-", dir=Config.tmp)
+            try:
+                self.convert(work, size, *got, password=password)
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
         finally:
-            shutil.rmtree(work, ignore_errors=True)
+            wipe(password)
 
-    def convert(self, work, size, args, name):
+    def password(self):
+        """X-PDF-Password's bytes in a bytearray (wiped once aerapdf has
+        them and at the request's end), None without it, False if it isn't
+        Base64. Best effort only: Python's header parsing and decoding make
+        copies that can't be wiped, so they are kept as few and as short-
+        lived as can be (the header taken out of the parsed headers at once)"""
+        if "X-PDF-Password" not in self.headers:
+            return None
+        value = self.headers.get("X-PDF-Password", "")
+        del self.headers["X-PDF-Password"]
+        try:
+            return bytearray(binascii.a2b_base64(value.strip().encode("ascii")))
+        except (binascii.Error, UnicodeEncodeError):
+            return False
+        finally:
+            del value
+
+    def convert(self, work, size, args, name, password=None):
         # the PDF under its own name (the result's AERA entry names it), and
         # the result, each in a folder of its own, so no name can meet another
         os.mkdir(os.path.join(work, "in"))
@@ -290,7 +323,7 @@ class Handler(BaseHTTPRequestHandler):
         t0 = time.monotonic()
         tr = {}
         try:
-            status, text = self.run(args, src, dst, t0, tr)
+            status, text = self.run(args, src, dst, t0, tr, password)
         finally:
             Config.jobs.release()
         if status == 499:
@@ -331,11 +364,16 @@ class Handler(BaseHTTPRequestHandler):
                 return False
         return True
 
-    def run(self, args, src, dst, t0, tr):
+    def run(self, args, src, dst, t0, tr, password=None):
         """aerapdf on src: (200, None), or (status, "pdfgate: why"); tr gets
         the translation's language ("from") and whether it was all in it
-        ("same")"""
-        cmd = [Config.aerapdf, "--progress", "--fonts", Config.fonts] + args + [src, dst]
+        ("same"); password (a bytearray) to aerapdf through a pipe"""
+        cmd = [Config.aerapdf, "--progress", "--fonts", Config.fonts] + args
+        fds = ()
+        if password is not None:
+            fds = os.pipe()
+            cmd += ["--password-fd", str(fds[0])]
+        cmd += [src, dst]
         env = None
         if "--translate" in args:
             to = args[args.index("--translate") + 1]
@@ -347,9 +385,22 @@ class Handler(BaseHTTPRequestHandler):
                        TRANSLATECLIENT_UNTIL="%.0f" % (time.time() + Config.seconds - last))
         try:
             p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.PIPE, cwd=os.path.dirname(src), env=env)
+                                 stderr=subprocess.PIPE, cwd=os.path.dirname(src), env=env,
+                                 pass_fds=fds[:1])
         except OSError:
+            for fd in fds:
+                os.close(fd)
             return 503, "pdfgate: no aerapdf\n"
+        if fds:
+            # the password, then the pipe closed (it is far under the pipe's
+            # buffer: the write never waits on aerapdf), then wiped
+            os.close(fds[0])
+            try:
+                os.write(fds[1], password)
+            except OSError:
+                pass
+            os.close(fds[1])
+            wipe(password)
         try:
             limits(p.pid)
         except OSError:
@@ -385,6 +436,10 @@ class Handler(BaseHTTPRequestHandler):
             timer.cancel()
         if p.returncode == 0 and os.path.exists(dst):
             return 200, None
+        if p.returncode == 5 or (fds and p.returncode == 2 and re.fullmatch(r"econvert: .*\?", said)):
+            # (5: none or a wrong one; 2 with "econvert: ARG?": an aerapdf
+            # before --password-fd, EPDF 2.51's, which can't open it either)
+            return 401, "pdfgate: the PDF needs a password\n"
         if time.monotonic() - t0 >= Config.seconds or p.returncode in (-9, -24):
             return 504, "pdfgate: the PDF took over %d s\n" % Config.seconds
         if env and p.returncode == 2:
@@ -404,6 +459,12 @@ class Handler(BaseHTTPRequestHandler):
         said = said.replace(src, "the PDF").replace(dst, "the result")
         said = re.sub(r"^econvert: ", "", said)[:200] or "it couldn't be converted"
         return 422, "pdfgate: %s\n" % said
+
+
+def wipe(secret):
+    """a bytearray's bytes overwritten with zeros (a password once used)"""
+    if isinstance(secret, bytearray):
+        secret[:] = bytes(len(secret))
 
 
 def parser():

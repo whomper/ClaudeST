@@ -577,6 +577,72 @@ class DavFtpTest(Base):
             self.assertTrue(self.pi.exists("/opt/aera-gateway/" + f), f)
         self.assertEqual(self.run_ag("install", "ftp", "--library-password"), 2)
 
+    def test_ftp_library_share(self):
+        """--share (decided 2 Dec 2026): Samba installed, the Library's
+        folder shared as "Library", guests only, read and write, the home
+        network only, SMB2 or newer, no other share; the folder the share
+        user's, eftpgate in its group; an update keeps it; --no-share and
+        remove take it off and give Samba's own settings back"""
+        for f in ("aerapdf", "pdftext", "pdfedit"):
+            self.pi.write("/opt/aera-gateway-pdf/" + f, b"\x7fELF", 0o755)
+        self.assertEqual(self.run_ag("install", "ftp", "--share"), 2)            # (the Library first)
+        self.pi.write("/etc/samba/smb.conf", "[global]\n   workgroup = MINE\n")     # (Samba's own, before)
+        self.pi.ufw = True
+        self.assertEqual(self.run_ag("install", "ftp", "--library", "/srv/library", "--share"), 0, self.err)
+        self.assertIn(("apt-get", "install", "-y", "-qq", "samba"), self.pi.cmds)
+        conf = self.pi.read("/etc/samba/smb.conf")
+        self.assertTrue(conf.startswith(ag.Ftp.SMB_MARK))
+        for line in ("[Library]", "path = /srv/library", "read only = no", "guest only = yes",
+                     "force user = aera-library", "server min protocol = SMB2", "bind interfaces only = yes",
+                     "hosts allow = 127. 10. 172.16.0.0/255.240.0.0 192.168.", "veto files = /.aera/",
+                     "load printers = no", "disable netbios = yes"):
+            self.assertIn(line, conf)
+        self.assertNotIn("[homes]", conf)
+        self.assertNotIn("[printers]", conf)
+        self.assertEqual(self.pi.read("/etc/samba/smb.conf.before-aera"), "[global]\n   workgroup = MINE\n")
+        self.assertIn(("usermod", "-a", "-G", "aera-library", "eftpgate"), self.pi.cmds)
+        self.assertIn(("chown", "-R", "aera-library:aera-library", self.pi.path("/srv/library")), self.pi.cmds)
+        self.assertNotIn(("chown", "-R", "eftpgate:eftpgate", self.pi.path("/srv/library")), self.pi.cmds)
+        self.assertIn(("systemctl", "restart", "smbd.service"), self.pi.cmds)
+        self.assertIn("UMask=0002", self.unit("eftpgate"))
+        self.assertIn(("192.168.0.0/16", "445"), self.pi.rules)            # (the home network, not --allow)
+        self.assertIn("anyone on the home", self.out)
+        self.assertIn("smb://192.168.1.50/Library", self.out)
+        # an update keeps it
+        self.pi.cmds.clear()
+        self.assertEqual(self.run_ag("update"), 0, self.err)
+        self.assertTrue(self.pi.read("/etc/samba/smb.conf").startswith(ag.Ftp.SMB_MARK))
+        self.assertIn(("systemctl", "restart", "smbd.service"), self.pi.cmds)
+        # off: Samba's own settings back, and Samba, which came with the share, stopped
+        self.pi.cmds.clear()
+        self.assertEqual(self.run_ag("install", "ftp", "--no-share"), 0, self.err)
+        self.assertEqual(self.pi.read("/etc/samba/smb.conf"), "[global]\n   workgroup = MINE\n")
+        self.assertIn(("systemctl", "disable", "--now", "smbd.service"), self.pi.cmds)
+        self.assertFalse(self.pi.exists("/etc/samba/smb.conf.before-aera"))
+        self.assertIn("--library /srv/library", self.execstart("eftpgate"))
+        self.assertIn(("chown", "-R", "eftpgate:eftpgate", self.pi.path("/srv/library")), self.pi.cmds)
+        # on again, then remove ftp: off, and with no settings of Samba's own, Samba stopped
+        self.pi.remove("/etc/samba/smb.conf")
+        self.assertEqual(self.run_ag("install", "ftp", "--share"), 0, self.err)
+        self.assertTrue(self.pi.read("/etc/samba/smb.conf").startswith(ag.Ftp.SMB_MARK))
+        self.assertEqual(self.run_ag("remove", "ftp"), 0, self.err)
+        self.assertIsNone(self.pi.read("/etc/samba/smb.conf"))
+        self.assertIn(("systemctl", "disable", "--now", "smbd.service"), self.pi.cmds)
+        # --no-library takes the share with it
+        self.assertEqual(self.run_ag("install", "ftp", "--library", "/srv/library", "--share"), 0, self.err)
+        self.assertEqual(self.run_ag("install", "ftp", "--no-library"), 0, self.err)
+        self.assertIsNone(self.pi.read("/etc/samba/smb.conf"))
+        # a Samba of the Pi's own (not installed for the share): its settings back, and it goes on
+        self.pi.remove(ag.Ftp.SMB_OURS)
+        self.pi.programs.add("smbd")
+        self.pi.write("/etc/samba/smb.conf", "[global]\n   workgroup = MINE\n[Music]\n   path = /srv/music\n")
+        self.assertEqual(self.run_ag("install", "ftp", "--library", "/srv/library", "--share"), 0, self.err)
+        self.pi.cmds.clear()
+        self.assertEqual(self.run_ag("install", "ftp", "--no-share"), 0, self.err)
+        self.assertIn("[Music]", self.pi.read("/etc/samba/smb.conf"))
+        self.assertIn(("systemctl", "restart", "smbd.service"), self.pi.cmds)
+        self.assertNotIn(("systemctl", "disable", "--now", "smbd.service"), self.pi.cmds)
+
     def test_ftp_fresh_and_firewall(self):
         self.pi.ufw = True
         self.assertEqual(self.run_ag("install", "ftp", "--allow", "192.168.1.60"), 0, self.err)
