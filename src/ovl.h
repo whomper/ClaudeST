@@ -21,7 +21,7 @@ void *ovl_load(const char *path, long *taken, char *err, int errlen);
 /* ovl_load with the image's start on a 256-byte boundary, so its code
    meets the 68030's instruction cache the same way whatever the heap
    held before (EContact's books read: 70 ms at 0 mod 256, 95 at 128 on
-   a stock Falcon). 260 bytes more of the heap while loaded; let it go
+   a stock Falcon). 264 bytes more of the heap while loaded; let it go
    with ovl_free, never free. PIC.OVL and TLS.OVL are loaded so */
 void *ovl_load_aligned(const char *path, long *taken, char *err, int errlen);
 void ovl_free(void *image);
@@ -46,6 +46,17 @@ long ovl_need(const char *path);
    needed), 0 for good (missing or damaged) */
 typedef int (*OVL_TAIL)(void *ud, unsigned char *base, const unsigned char *p, long n);
 void *ovl_load_tail(const char *path, long *taken, char *err, int errlen, OVL_TAIL tail, void *ud, int *later);
+
+/* ovl_load_tail with its block from the program's own allocator:
+   pf_ovl_alloc(n) and pf_ovl_free(p), which its platform layer gives
+   (on TOS Mxalloc(n, 3): TT RAM first, for an overlay that does no DMA).
+   A program without them, or a pf_ovl_alloc that answers NULL, gets
+   malloc's block, as ovl_load_tail. The image keeps which allocator gave
+   it, and is let go with ovl_free (never free). The other loaders are as
+   they were: TLS.OVL, PIC.OVL and EWeb's overlays don't change */
+void *ovl_load_tail_pf(const char *path, long *taken, char *err, int errlen, OVL_TAIL tail, void *ud, int *later);
+void *pf_ovl_alloc(long n) __attribute__((weak));
+void pf_ovl_free(void *p) __attribute__((weak));
 
 /* An overlay that calls its program (tools/mkovl.py): after its fixups,
    its imports' part, a tag (4 bytes), the CRC of the imports' names, how
