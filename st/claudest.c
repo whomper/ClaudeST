@@ -182,7 +182,9 @@ typedef struct {
 static LINE *lines;
 static short nlines, maxlines;
 static short top_line;
-static long reply_off = -1;	/* the streaming reply's "Claude" line in tb, else -1 */
+static long reply_off = -1;	/* the streaming reply's "Claude" line in tb, else -1;
+				   later the start of its newest burst (append) */
+static long reply_at;		/* tos_ms() of its last text */
 static long hdr_off;		/* begin_message's last header in tb */
 static short last_slider_pos = -1, last_slider_size = -1;
 static short slider_due;	/* the slider is set in a pass that draws nothing else */
@@ -290,6 +292,11 @@ static struct {
 } shown[SHOWN_MAX];
 static short text_diff;			/* draw_text: rows as shown are left alone */
 static short pending_scroll;		/* lines auto-scrolled since last redraw */
+/* a chat or session opened: its text taken in undrawn (open_wait until its
+   R, then opening) and shown at its end in one pass once it is all in (the
+   bridge's S, or Y when a reply goes on): 2 Dec 2026, a session's history
+   had been drawn and scrolled piece by piece for 20 seconds */
+static short open_wait, opening;
 
 /* the link to the bridge: TCP through STinG (the serial cable went in
    2.3, 9 Nov 2026: networking only) */
@@ -734,6 +741,17 @@ static void append(const char *s, short n)
 
 	if (tlen + n + 4 >= tcap || nlines >= maxlines - 50)
 		trim_buffer();
+	/* text after a pause of 1.5 s (a Claude Code session's next step) is
+	   a burst of its own: shown as it comes, the scroll stopping only at
+	   its own first line, not the reply's (2 Dec 2026: a session working
+	   for minutes stopped scrolling once its reply filled a page). A
+	   reply streamed without pauses keeps its start */
+	if (reply_off >= 0) {
+		long now = tos_ms();
+		if (follow && now - reply_at >= 1500)
+			reply_off = tlen;
+		reply_at = now;
+	}
 	memcpy(tb + tlen, s, n);
 	tlen += n;
 	li = wrap_tail();
@@ -2345,6 +2363,13 @@ static void flush_dirty(void)
 		icon_window(0);
 		return;
 	}
+	if (opening) {		/* "Loading..." stays until all of it is in */
+		pending_scroll = 0;
+		dirty &= ~D_TEXT;
+		text_dirty_row = 0x7fff;
+		if (!dirty)
+			return;
+	}
 	if (pending_scroll) {
 		if (text_dirty_row > 0 && blit_scroll(pending_scroll)) {
 			short keep = rows - pending_scroll - 1;
@@ -2511,6 +2536,7 @@ static void handle_line(char *s)
 	if (f[0][1] != 0)
 		return;		/* all bridge commands are one letter */
 
+	short draining = want_id[0] != 0;	/* this line may be the old chat's */
 	if (want_id[0]) {	/* the chat before: its text unshown */
 		if (c == 'C' && n > 1 && !strcmp(f[1], want_id)) {
 			want_id[0] = 0;
@@ -2519,6 +2545,24 @@ static void handle_line(char *s)
 		} else if (strchr("CRMPHgcBZ", c)) {
 			return;
 		}
+	}
+
+	if (draining && (c == 'S' || c == 'Y')) {
+		;		/* the old chat's end, not this one's */
+	} else if ((opening || open_wait) && (c == 'S' || c == 'Y')) {
+		open_wait = 0;
+		if (opening) {	/* all of it in: its end, drawn once */
+			opening = 0;
+			top_line = nlines - rows;
+			clamp_top();
+			pending_scroll = 0;
+			text_dirty_row = 0;
+			dirty |= D_TEXT;
+			slider_due = 1;
+		}
+	} else if (open_wait && c == 'R') {
+		open_wait = 0;
+		opening = 1;
 	}
 
 	switch (c) {
@@ -2657,6 +2701,7 @@ static void handle_line(char *s)
 		begin_message(ph_role);
 		/* a reply you are waiting for, not a chat being opened */
 		reply_off = ph_role == 'A' && phase != PH_NONE ? hdr_off : -1;
+		reply_at = tos_ms();
 		break;
 	case 'P':			/* P <text> : append text */
 		if (n > 1) {
@@ -3674,6 +3719,8 @@ static void open_item(short i)
 	if (!strcmp(kind, "CHAT") || !strcmp(kind, "CODE")) {
 		strlcpy_(cur_id, it->id, sizeof(cur_id));
 		strlcpy_(want_id, it->id, sizeof(want_id));
+		open_wait = 1;
+		opening = 0;
 		strlcpy_(chat_title, it->label, sizeof(chat_title));
 		clear_text();
 		begin_message('I');

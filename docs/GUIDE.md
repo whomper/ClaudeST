@@ -279,7 +279,10 @@ Replies still come in while it is iconified.
 - **Scrolling:** the scroll bar, `↑` `↓`, `Shift+↑/↓` by page, and
   `Clr/Home` / `Shift+Clr/Home` for the top and bottom.
   A long reply scrolls only until its first line is at the top, then
-  fills in below, so you read it from its start.
+  fills in below, so you read it from its start. In a Claude Code session
+  each new step is shown as it comes, stopping at its own first line only
+  when it alone is longer than the pane. A chat or session you open is
+  taken in while *Loading…* shows, then shown at its end in one go.
 - **While Claude answers,** **New chat**, **Search chats**,
   **Attach file…** and **Account…** are greyed, and their keys do
   nothing, until the reply is in. **Reconnect** stays, the way out of a
