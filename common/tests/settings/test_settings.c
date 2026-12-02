@@ -239,8 +239,8 @@ static void geom(void)
 	       ((TEDINFO *)t[5].ob_spec)->te_color == 0x1180,
 	       "%s: the chosen page is the black bar (0x1071), the others plain (0x1180)", label);
 	checkf(t[6].ob_type == G_IBOX && t[6].ob_x == (SX - 1) * cw && t[6].ob_y == 2 * ch && t[6].ob_width == pw * cw &&
-	       t[6].ob_height == (H - 4) * ch,
-	       "%s: the pages' box: column %d, row 2, %d wide, %d rows (down to the buttons' row)", label, SX - 1, pw, H - 4);
+	       t[6].ob_height == (H - 5) * ch,
+	       "%s: the pages' box: column %d, row 2, %d wide, %d rows (a row of air above the buttons)", label, SX - 1, pw, H - 5);
 	for (k = 0; k < 3; k++) {
 		OBJECT *h = &t[heading[k]], *r = &t[heading[k] + 1];
 		checkf(h->ob_type == G_STRING && h->ob_x == SX * cw && h->ob_y == 2 * ch &&
@@ -1429,7 +1429,7 @@ static int h_settings(void)
 	h_log = opt.log;
 	snprintf(h_port, sizeof h_port, "%u", (unsigned)opt.port % 100000u);
 	strcpy(h_dir, opt.dir);
-	if (!settings_run("Settings", pages, 2, 42, 17, 0))
+	if (!settings_run("Settings", pages, 2, 42, 18, 0))
 		return 0;
 	opt.when = h_when;
 	opt.log = h_log;
@@ -1479,7 +1479,30 @@ static void test_header_example(void)
 	checkf(r == 1 && opt.when == 2 && opt.log == 1 && opt.port == 9000 && !strcmp(opt.dir, "C:\\GUIDES"),
 	       "settings.h's example, as written: pop-up chose 'After a minute', Tab to the port, Esc emptied it, 9000 typed, the tick clicked, OK: %d, when %d, log %d, port %d",
 	       r, opt.when, opt.log, opt.port);
+	checkf(settings_crowded == 0, "settings.h's example: no setting in the row of air above Cancel and OK (%d)", settings_crowded);
 	refs_hook = refs;
+}
+
+/* a page whose last row reaches into the row of air above the buttons: counted (settings_crowded) */
+static void crowd_page(SETTINGS *s, short x, short y, void *user)
+{
+	(void)user;
+	(void)y;
+	set_text(s, x, set_y(s, 0), "First row");
+	set_text(s, x, set_y(s, 11), "Too low: next to OK");
+}
+
+static void test_crowded(void)
+{
+	static const SET_PAGE pages[] = { { "General", crowd_page } };
+	static const STEP s[] = { KEY(KEY_UNDO), END };
+	script = s;
+	if (setjmp(script_out)) {
+		check(0, "crowded: the script ended with the dialog open");
+		return;
+	}
+	settings_run("Settings", pages, 1, 42, 17, 0);
+	checkf(settings_crowded > 0, "a setting in the row above Cancel and OK is counted (%d)", settings_crowded);
 }
 
 int main(void)
@@ -1501,6 +1524,7 @@ int main(void)
 	test_pw();
 	test_example();
 	test_header_example();
+	test_crowded();
 	printf("%d checks, %d failed\n", checks, failed);
 	return failed ? 1 : 0;
 }

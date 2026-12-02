@@ -6,14 +6,21 @@
  * for sound (the hub, 27 Nov 2026):
  *
  * - Never take sound from someone else (EPlay drives the DMA and the DSP
- *   from interrupts). With the Falcon's XBIOS sound calls (_SND bit 2) the
- *   bell rings only if Locksnd() succeeds; on an STE or TT (bit 1 alone)
- *   not while the DMA's play bit is already set; on the YM not while
- *   Dosound is still playing. Busy means silent: no waiting, no retry.
- * - Put everything back: what it changes (the DMA's mode; on the Falcon
- *   its matrix and prescale registers, read before and written back) goes
- *   back once the bell has ended, at bell_poll, which also unlocks. The
- *   volume is never touched: the sample itself peaks at -6 dBFS (8 bits).
+ *   from interrupts): on the Falcon (_SND bit 2) not unless Locksnd()
+ *   succeeds (unlocked again at once: the chime needs only Dosound); on an
+ *   STE or TT not while the DMA's play bit is already set; on the YM not
+ *   while Dosound is still playing. Busy means silent: no waiting, no
+ *   retry.
+ * - The Falcon (_SND bit 2) always gets the YM chime; its DMA is never
+ *   started (decided 1 Dec 2026). With the matrix as TOS sets it, DMA
+ *   playback feeds every destination, the DSP port's output too, so a
+ *   digital audio interface there got the sample as noise on its
+ *   channels. The chip reaches the port only where a program has given
+ *   the port the ADC (EXTOUT's source 3 in 0x8932, the ADC taking the
+ *   chip): then the bell is silent.
+ * - Put everything back: what it changes (the DMA's mode) goes back once
+ *   the bell has ended, at bell_poll. The volume is never touched: the
+ *   sample itself peaks at -6 dBFS (8 bits).
  * - The YM chime goes only through Dosound and ends by silencing its
  *   voices; register 7's I/O bits (port A: the floppy's select) stay as
  *   they were.
@@ -58,13 +65,10 @@ static volatile unsigned char *const bell_regs = (volatile unsigned char *)0xFFF
 /* the XBIOS calls (each reads only the words it wants from the stack) */
 #define Locksnd()		bell_xbios(128, 0, 0, 0, 0)
 #define Unlocksnd()		bell_xbios(129, 0, 0, 0, 0)
-/* Devconnect(DMAPLAY, DAC, the 25.175 MHz clock, prescale 0: the STE
-   rates, 1: no handshake): the last two words in the one long */
-#define Devconnect_dma_dac()	bell_xbios(139, 0, 8, 0, 0x00010000L)
 #define Giaccess(d, r)		bell_xbios(28, (d), (r), 0, 0)
 #define Dosound(p)		bell_xbios(32, (short)((long)(p) >> 16), (short)(long)(p), 0, 0)
 
-enum { NONE, DMA, FALCON, YM };
+enum { NONE, DMA, YM, FALCON_YM };
 static short how;
 static short playing;		/* rung, its settings to put back */
 static unsigned char saved[0x40];	/* the sound registers as they were */
@@ -74,26 +78,33 @@ static char why[1];		/* set in supervisor mode: 'b' busy, 'e' ended */
 
 /* the YM chime: register, value pairs; 0xFF n waits n 50 Hz ticks, 0xFF 0
    ends (Dosound's table). A and B a fifth apart (E5, B5), C the room around
-   them: E5 a hair flat, a tenth of a second later, quieter, fading more
-   slowly (about 2.2 s). R7 (index 15, and the one before the end) is
+   them: E5 a hair flat, a tenth of a second later, quieter. A strikes at
+   the YM's full level, B at 12, C at 11, each fading a step at a time to
+   nothing (142 ticks, 2.84 s; decided 1 Dec 2026: the chime at full level). R7 (index 15, and the one before the end) is
    written at ring time with the port bits as they are */
 static const unsigned char ym_chime[] = {
 	0, 190, 1, 0,		/* A: 125000 / 190 = 658 Hz */
 	2, 127, 3, 0,		/* B: 984 Hz */
 	4, 192, 5, 0,		/* C: 651 Hz */
 	10, 0, 7, 0x38,
-	8, 10, 9, 7, 0xFF, 5,
-	8, 9, 9, 6, 10, 6, 0xFF, 6,
-	8, 8, 9, 5, 0xFF, 7,
-	8, 7, 9, 4, 10, 5, 0xFF, 8,
-	8, 6, 9, 3, 0xFF, 9,
-	8, 5, 9, 2, 10, 4, 0xFF, 10,
-	8, 4, 9, 1, 0xFF, 11,
-	8, 3, 9, 0, 10, 3, 0xFF, 12,
-	8, 2, 0xFF, 10,
-	8, 1, 10, 2, 0xFF, 10,
-	8, 0, 0xFF, 10,
-	10, 1, 0xFF, 12,
+	8, 15, 9, 12, 0xFF, 5,		/* A at the YM's full level (decided 1 Dec 2026) */
+	8, 14, 9, 11, 10, 11, 0xFF, 6,
+	8, 13, 9, 10, 0xFF, 7,
+	8, 12, 9, 9, 10, 10, 0xFF, 8,
+	8, 11, 9, 8, 0xFF, 9,
+	8, 10, 9, 7, 10, 9, 0xFF, 9,
+	8, 9, 9, 6, 0xFF, 9,
+	8, 8, 9, 5, 10, 8, 0xFF, 9,
+	8, 7, 9, 4, 0xFF, 8,
+	8, 6, 9, 3, 10, 7, 0xFF, 8,
+	8, 5, 9, 2, 0xFF, 8,
+	8, 4, 9, 1, 10, 6, 0xFF, 8,
+	8, 3, 9, 0, 0xFF, 8,
+	8, 2, 10, 5, 0xFF, 8,
+	8, 1, 10, 4, 0xFF, 8,
+	8, 0, 10, 3, 0xFF, 8,
+	10, 2, 0xFF, 8,
+	10, 1, 0xFF, 8,
 	8, 0, 9, 0, 10, 0,
 	7, 0x3F,		/* the tones off; the port bits put in at ring time */
 	0xFF, 0
@@ -115,7 +126,7 @@ void bell_init(void)
 	   _MCH either, an ST, which has the YM */
 	if (!snd && !get_cookie(0x5F4D4348L))	/* _MCH */
 		snd = 1;
-	if (snd & 2) {
+	if ((snd & 2) && !(snd & 4)) {	/* an STE or TT: not the Falcon */
 		dma_from = bell_snd;
 		if ((unsigned long)bell_snd >= ST_TOP) {
 			/* in TT RAM: a copy where DMA can read it */
@@ -127,10 +138,17 @@ void bell_init(void)
 			}
 		}
 		if ((unsigned long)dma_from < ST_TOP)
-			how = (snd & 4) ? FALCON : DMA;
+			how = DMA;
 	}
 	if (how == NONE && (snd & 1))
-		how = YM;
+		how = (snd & 4) ? FALCON_YM : YM;
+}
+
+/* the Falcon: is the DSP port's output (EXTOUT, 0x8932 bits 8-11, the
+   source in bits 9-10) fed from the ADC, which can carry the chip? */
+static void falcon_port_adc(void)
+{
+	why[0] = ((bell_regs[0x32] >> 1) & 3) == 3 ? 'b' : 0;
 }
 
 /* ---- the STE and TT: the DMA registers, the mode put back after ---- */
@@ -154,27 +172,6 @@ static void dma_go(void)
 	bell_regs[0x01] = 1;		/* play once */
 }
 
-/* ---- the Falcon: locked, its matrix and prescale read and put back ---- */
-
-/* the mode (0x20-0x21) and the matrix and prescale (0x30-0x37): what
-   Devconnect and the mode write change. 0x22-0x25, the STE's microwire,
-   are never written: a write there shifts it out */
-static void falcon_save(void)
-{
-	short i;
-	for (i = 0x20; i <= 0x37; i++)
-		if (i < 0x22 || i >= 0x30)
-			saved[i] = bell_regs[i];
-}
-
-static void falcon_restore(void)
-{
-	short i;
-	for (i = 0x20; i <= 0x37; i++)
-		if (i < 0x22 || i >= 0x30)
-			bell_regs[i] = saved[i];
-}
-
 static void dma_restore(void)
 {
 	bell_regs[0x21] = saved[0x21];
@@ -196,23 +193,6 @@ void bell_ring(short on)
 		return;
 	}
 	switch (how) {
-	case FALCON:
-		if (Locksnd() != 1) {
-			note("BELL silent: busy\n");
-			return;
-		}
-		Supexec(dma_busy);
-		if (why[0]) {
-			Unlocksnd();
-			note("BELL silent: busy\n");
-			return;
-		}
-		Supexec(falcon_save);
-		Devconnect_dma_dac();
-		Supexec(dma_go);		/* then the same registers as the STE's */
-		playing = FALCON;
-		note("BELL dma\n");
-		return;
 	case DMA:
 		Supexec(dma_busy);
 		if (why[0]) {
@@ -223,6 +203,18 @@ void bell_ring(short on)
 		playing = DMA;
 		note("BELL dma\n");
 		return;
+	case FALCON_YM:
+		if (Locksnd() != 1) {
+			note("BELL silent: busy\n");
+			return;
+		}
+		Supexec(falcon_port_adc);
+		Unlocksnd();
+		if (why[0]) {
+			note("BELL silent: busy\n");
+			return;
+		}
+		/* fall through */
 	case YM:
 		if (Dosound(-1L) > 0) {		/* a table still playing */
 			note("BELL silent: busy\n");
@@ -249,14 +241,8 @@ void bell_poll(void)
 	Supexec(dma_ended);
 	if (!why[0])
 		return;
-	if (playing == FALCON) {
-		Supexec(falcon_restore);
-		Unlocksnd();
-		note("BELL back, unlocked\n");
-	} else {
-		Supexec(dma_restore);
-		note("BELL back\n");
-	}
+	Supexec(dma_restore);
+	note("BELL back\n");
 	playing = 0;
 }
 

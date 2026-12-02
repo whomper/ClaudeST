@@ -65,6 +65,7 @@ struct SETTINGS {
 };
 
 void (*settings_drawn)(OBJECT *tree, short band);
+int settings_crowded;
 void (*settings_changed)(SETTINGS *s, short obj);
 
 /* the app told what changed, while the dialog runs (a rig's events, EHypView's page lines) */
@@ -442,7 +443,10 @@ static void build(SETTINGS *s)
 				       (short)((s->sw - 1) | (6 << 8)), 1);
 	}
 	db_keep(b, 2);			/* Cancel and OK always have room */
-	s->pages_obj = db_add(b, G_IBOX, 0, 0, 0, (short)(s->sx - 1), 2, s->pw, (short)(s->h - 4));
+	/* the pages' area ends a row above Cancel and OK: a row of air between the last setting and the buttons
+	   (decided 2 Dec 2026), and nothing of a page outside it, so a page switch, which fills the area with the
+	   ground, leaves nothing of the page before */
+	s->pages_obj = db_add(b, G_IBOX, 0, 0, 0, (short)(s->sx - 1), 2, s->pw, (short)(s->h - 5));
 	for (k = 1; k <= d->npages; k++) {
 		from = b->nobj;
 		s->pfirst[k] = from;
@@ -461,6 +465,18 @@ static void build(SETTINGS *s)
 	s->cancel = db_button(b, (short)(s->w - 24), (short)(s->h - 2), 10, "Cancel", EXIT);
 	s->ok = db_button(b, (short)(s->w - 12), (short)(s->h - 2), 10, "OK", EXIT | DEFAULT);
 	db_end(b);
+	/* a page's object reaching into the row of air above the buttons, or outside the pages' area: counted, for
+	   the apps' tests (settings_crowded), never drawn over the buttons unnoticed */
+	{
+		OBJECT *t = b->tree;
+		short i, top = t[s->pages_obj].ob_y, left = t[s->pages_obj].ob_x;
+		short bottom = (short)(t[s->cancel].ob_y - b->hc), right = (short)(left + t[s->pages_obj].ob_width);
+		settings_crowded = 0;
+		for (i = 1; i < b->nobj; i++)
+			if (s->page[i] && (t[i].ob_y < top || t[i].ob_x < left || t[i].ob_y + t[i].ob_height > bottom ||
+					   t[i].ob_x + t[i].ob_width > right))
+				settings_crowded++;
+	}
 }
 
 /* ---------------- the dialog ---------------- */

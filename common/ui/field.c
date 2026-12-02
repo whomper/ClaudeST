@@ -182,6 +182,15 @@ static void draw(LFIELD *f)
 	dlg_draw(f->tree, f->obj);
 }
 
+/* the stack's copy of a view wiped after use: with a password field's eye
+   open it is the password in clear (askpass.c) */
+static void wipe(char *p, int n)
+{
+	volatile char *v = p;
+	while (n-- > 0)
+		*v++ = 0;
+}
+
 void lf_enter(LFIELD *f, short *idx)
 {
 	char was[LF_VIEW + 1];
@@ -190,6 +199,7 @@ void lf_enter(LFIELD *f, short *idx)
 	if (strcmp(was, f->view))
 		draw(f);
 	place(f, idx);
+	wipe(was, sizeof was);
 }
 
 /* ^C ^X ^V on the whole text; a password is never copied out, shown in clear or not (f->secret, not f->mask) */
@@ -216,10 +226,19 @@ static int clip(LFIELD *f, short key)
 	return 0;
 }
 
+static int key_in(LFIELD *f, short key, short ch, short kstate, short *idx, char *was);
+
 int lf_key(LFIELD *f, short key, short ch, short kstate, short *idx)
 {
-	short cur = f->cur, off = f->off;
 	char was[LF_VIEW + 1];
+	int r = key_in(f, key, ch, kstate, idx, was);
+	wipe(was, sizeof was);
+	return r;
+}
+
+static int key_in(LFIELD *f, short key, short ch, short kstate, short *idx, char *was)
+{
+	short cur = f->cur, off = f->off;
 	strcpy(was, f->view);
 	if (clip_key(key) == CLIP_NONE) {
 		if (!lf_edit(f, key, ch, kstate))

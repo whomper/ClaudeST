@@ -8,6 +8,9 @@ CFLAGS := -O1 -g -Wall -Wextra -Istub -I../../src -fsanitize=address,undefined
 
 $(B)/test_ovl: test_ovl.c ../../src/ovl.c ../../src/ovl.h stub/plat.h | $(B)
 	cc $(CFLAGS) -o $@ test_ovl.c ../../src/ovl.c
+# the same with the program's own allocator (ovl_load_tail_pf's pf_ovl_alloc)
+$(B)/test_ovl_pf: test_ovl.c ../../src/ovl.c ../../src/ovl.h stub/plat.h | $(B)
+	cc $(CFLAGS) -DTEST_PF -o $@ test_ovl.c ../../src/ovl.c
 # the m68k test (imp68k/): an overlay mkovl.py makes from imp68k/ovl.c (a
 # 68020's, linked as tlsovl/ovl.ld links TLS.OVL, its imports left
 # undefined), loaded and called by imp68k/run.c under qemu-m68k
@@ -22,9 +25,10 @@ $(B)/run68k: imp68k/run.c $(B)/imports.c ../../src/ovl.c ../../src/ovl.h stub/pl
 	$(M68KCC) -m68020 -O1 -static -Istub -I../../src -o $@ imp68k/run.c $(B)/imports.c ../../src/ovl.c
 $(B):
 	mkdir -p $@
-test: $(B)/test_ovl
+test: $(B)/test_ovl $(B)/test_ovl_pf
 	$(MAKE) -C ../../tlsovl
 	./$(B)/test_ovl ../../tlsovl/build/tls.ovl
+	./$(B)/test_ovl_pf ../../tlsovl/build/tls.ovl
 	@if command -v qemu-m68k >/dev/null && command -v $(M68KCC) >/dev/null; then \
 	  $(MAKE) $(B)/run68k && qemu-m68k ./$(B)/run68k $(B)/imp.ovl; \
 	else echo "imp68k: SKIPPED (no qemu-m68k or $(M68KCC))"; fi

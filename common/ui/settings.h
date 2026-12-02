@@ -47,7 +47,7 @@
  *		static const SET_PAGE pages[] = { { "General", page_general }, { "Library", page_library } };
  *		s_when = opt.when; s_log = opt.log;		the values as they are now
  *		snprintf(s_port, sizeof s_port, "%d", opt.port); strcpy(s_dir, opt.dir);
- *		if (!settings_run("Settings", pages, 2, 42, 17, 0))
+ *		if (!settings_run("Settings", pages, 2, 42, 18, 0))
  *			return 0;			Cancel, Esc, Undo (nothing is kept: see below)
  *		opt.when = s_when; opt.log = s_log;		OK: take them
  *		opt.port = atoi(s_port); strcpy(opt.dir, s_dir);
@@ -143,6 +143,9 @@ typedef struct {
    0 too when there is no memory (an alert has said so). */
 int settings_dialog(const SET_DEF *d);
 /* the short way: the list and the page at their default widths (list 13); page_width 0 is 42 */
+/* after a build: how many of the pages' objects reach into the row of air above Cancel and OK or out of
+   the pages' area (0 is right; the apps' tests check it, decided 2 Dec 2026) */
+extern int settings_crowded;
 int settings_run(const char *title, const SET_PAGE *pages, short npages, short page_width, short height,
 		 void *user);
 

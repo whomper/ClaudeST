@@ -122,8 +122,13 @@ long ovl_need(const char *path)
 }
 
 /* the one loader: into the block given (mem, size), else into one from
-   malloc; align: that block 256 + 4 bytes longer, the image at its first
-   256-byte boundary after a long that holds what malloc gave (ovl_free) */
+   malloc. align 1: that block 256 + 8 bytes longer, the image at its first
+   256-byte boundary after two longs, what gave the block (OVL_MALLOC) and
+   the block (ovl_free). align 2 (ovl_load_tail_pf): the block from
+   pf_ovl_alloc when the program has it and it answers, its image after
+   the same two longs (OVL_PF), else from malloc so (OVL_MALLOC) */
+#define OVL_MALLOC 0x4D414C43UL		/* "MALC" */
+#define OVL_PF     0x50464F56UL		/* "PFOV" */
 static void *load(const char *path, void *mem, long size, long *taken, char *err, int errlen, OVL_TAIL tail, void *ud,
 		  int *later, int align);
 static long tail_size;		/* the text and data of the overlay whose tail is being read (ovl_imports' bound) */
@@ -140,8 +145,19 @@ void *ovl_load_aligned(const char *path, long *taken, char *err, int errlen)
 
 void ovl_free(void *image)
 {
-	if (image)
-		free(((void **)image)[-1]);
+	void **at = image;
+
+	if (!image)
+		return;
+	if ((unsigned long)at[-2] == OVL_PF && pf_ovl_free)
+		pf_ovl_free(at[-1]);
+	else
+		free(at[-1]);
+}
+
+void *ovl_load_tail_pf(const char *path, long *taken, char *err, int errlen, OVL_TAIL tail, void *ud, int *later)
+{
+	return load(path, 0, 0, taken, err, errlen, tail, ud, later, 2);
 }
 
 void *ovl_load_tail(const char *path, long *taken, char *err, int errlen, OVL_TAIL tail, void *ud, int *later)
@@ -173,9 +189,23 @@ static void *load(const char *path, void *mem, long size, long *taken, char *err
 	}
 	if (!header(h, &tsize, &dsize, &bsize, &ssize))
 		goto bad;
-	if (align) {
-		if ((raw = malloc(tsize + dsize + bsize + 256 + sizeof(void *))) != 0) {
-			m = (unsigned char *)(((unsigned long)raw + sizeof(void *) + 255) & ~255UL);
+	if (align == 2) {
+		unsigned long by = OVL_PF;
+
+		raw = pf_ovl_alloc ? pf_ovl_alloc(tsize + dsize + bsize + 2 * sizeof(void *)) : 0;
+		if (!raw) {
+			by = OVL_MALLOC;
+			raw = malloc(tsize + dsize + bsize + 2 * sizeof(void *));
+		}
+		if (raw) {
+			m = raw + 2 * sizeof(void *);
+			((void **)m)[-2] = (void *)by;
+			((void **)m)[-1] = raw;
+		}
+	} else if (align) {
+		if ((raw = malloc(tsize + dsize + bsize + 256 + 2 * sizeof(void *))) != 0) {
+			m = (unsigned char *)(((unsigned long)raw + 2 * sizeof(void *) + 255) & ~255UL);
+			((void **)m)[-2] = (void *)OVL_MALLOC;
 			((void **)m)[-1] = raw;
 		}
 	} else
@@ -221,7 +251,7 @@ static void *load(const char *path, void *mem, long size, long *taken, char *err
 bad:
 	pf_close(h);
 	if (align)
-		free(raw);
+		ovl_free(m);
 	else if (!mem)
 		free(m);
 	snprintf(err, errlen, "%s is damaged: copy it again from the release", name);

@@ -91,6 +91,14 @@ long bell_xbios(short fn, short a, short b, long c, long d)
 	return 0;
 }
 
+/* the matrix and prescale as TOS 4.04 leaves them */
+static void falcon_tos(void)
+{
+	regs[0x30] = 0x00;
+	regs[0x31] = 0x01;
+	regs[0x32] = regs[0x33] = regs[0x34] = regs[0x35] = 0x00;
+}
+
 static void machine(long snd, long mch)
 {
 	memset(regs, 0, sizeof(regs));
@@ -144,44 +152,54 @@ int main(void)
 	CHECK(!strcmp(last, "BELL silent: busy") && regs[0x21] == 0x02 && regs[0x03] == 0x12 && regs[0x01] == 3,
 	      "STE busy: %s, left alone", last);
 
-	/* a Falcon (_SND 0x3F): locked, the matrix saved and put back, unlocked */
+	/* a Falcon (_SND 0x3F), its matrix as TOS left it or set up by an
+	   audio interface's driver: the chime, the DMA never started, nothing
+	   of its sound registers written, the lock let go at once */
 	machine(0x3F, 0x30000);
-	regs[0x20] = 0x00;
+	falcon_tos();
 	regs[0x21] = 0x42;
-	regs[0x30] = 0x99;
-	regs[0x35] = 0x03;
 	bell_ring(1);
-	CHECK(!strcmp(last, "BELL dma") && locked && devconnects == 1 && regs[0x01] == 1,
-	      "Falcon: %s, locked %d", last, locked);
-	regs[0x01] = 0;
+	CHECK(!strcmp(last, "BELL ym") && dosounds == 1 && regs[0x01] == 0 && regs[0x21] == 0x42 &&
+	      regs[0x31] == 0x01 && !locked && unlocks == 1 && devconnects == 0,
+	      "Falcon as TOS left it: %s, dosound %d, dma %x, unlocks %d", last, dosounds, regs[0x01], unlocks);
 	bell_poll();
-	CHECK(!locked && unlocks == 1 && regs[0x21] == 0x42 && regs[0x30] == 0x99 && regs[0x35] == 0x03,
-	      "Falcon: put back and unlocked: %x %x %x, unlocks %d", regs[0x21], regs[0x30], regs[0x35], unlocks);
-	bell_poll();
-	CHECK(unlocks == 1, "Falcon: unlocked once");
-
-	/* a program ending while it rings: stopped, put back, unlocked */
-	machine(0x3F, 0x30000);
-	regs[0x30] = 0x55;
-	bell_ring(1);
 	bell_free();
-	CHECK(regs[0x01] == 0 && regs[0x30] == 0x55 && !locked, "Falcon: freed while ringing: %x %x %d",
-	      regs[0x01], regs[0x30], locked);
+	CHECK(regs[0x01] == 0 && regs[0x21] == 0x42 && unlocks == 1, "Falcon: nothing to put back: %x %d",
+	      regs[0x21], unlocks);
+
+	machine(0x3F, 0x30000);
+	regs[0x30] = 0x90;
+	regs[0x33] = 0x02;
+	bell_ring(1);
+	CHECK(!strcmp(last, "BELL ym") && dosounds == 1 && regs[0x01] == 0 && regs[0x30] == 0x90 &&
+	      regs[0x33] == 0x02 && devconnects == 0, "Falcon set up: %s, dma %x", last, regs[0x01]);
+
+	/* a Falcon whose DSP port takes the ADC, which can carry the chip: silent */
+	machine(0x3F, 0x30000);
+	falcon_tos();
+	regs[0x32] = 0x06;
+	bell_ring(1);
+	CHECK(!strcmp(last, "BELL silent: busy") && dosounds == 0 && unlocks == 1 && regs[0x32] == 0x06,
+	      "Falcon port from the ADC: %s, dosound %d, unlocks %d", last, dosounds, unlocks);
+
+	/* the port from the DSP: the chime */
+	machine(0x3F, 0x30000);
+	falcon_tos();
+	regs[0x32] = 0x02;
+	bell_ring(1);
+	CHECK(!strcmp(last, "BELL ym") && dosounds == 1, "Falcon port from the DSP: %s", last);
 
 	/* a Falcon whose sound another program holds (EPlay): silent */
 	machine(0x3F, 0x30000);
 	lock_answer = -128;		/* ESNDLOCKED */
-	regs[0x30] = 0x77;
 	bell_ring(1);
-	CHECK(!strcmp(last, "BELL silent: busy") && devconnects == 0 && regs[0x30] == 0x77 && !unlocks,
-	      "Falcon locked by another: %s", last);
+	CHECK(!strcmp(last, "BELL silent: busy") && dosounds == 0 && !unlocks, "Falcon locked by another: %s", last);
 
-	/* locked, but the DMA already playing: silent, unlocked again */
+	/* a Falcon with a Dosound table still playing: silent */
 	machine(0x3F, 0x30000);
-	regs[0x01] = 1;
+	dosound_now = 0x1234;
 	bell_ring(1);
-	CHECK(!strcmp(last, "BELL silent: busy") && !locked && unlocks == 1 && devconnects == 0,
-	      "Falcon DMA busy: %s", last);
+	CHECK(!strcmp(last, "BELL silent: busy") && dosounds == 0 && !locked, "Falcon YM busy: %s", last);
 
 	/* a machine with neither (a FireBee: its _SND says) */
 	machine(0x20, 0x50000);
@@ -193,6 +211,11 @@ int main(void)
 	core_calls = 0;
 	machine(3, 0x20000);
 	CHECK(core_calls == 1, "TT RAM image: acc_core asked once: %d", core_calls);
+	bell_free();
+	core_calls = 0;
+	machine(0x3F, 0x30000);		/* a Falcon with TT RAM: no copy, the chime */
+	bell_ring(1);
+	CHECK(core_calls == 0 && !strcmp(last, "BELL ym"), "Falcon TT RAM: %d, %s", core_calls, last);
 	bell_free();
 	bell_st_top = ~0UL;
 

@@ -402,6 +402,81 @@ static void aligned(const char *path)
 	check(1, "ovl_free(NULL) does nothing");
 }
 
+/* ovl_load_tail_pf: the block from the program's pf_ovl_alloc when it has
+   one and it answers, else malloc's; either way the same image as
+   ovl_load's, given back by ovl_free to the allocator that gave it. Built
+   twice: with the program's allocator (-DTEST_PF) and without one (the weak
+   pf_ovl_alloc left undefined, as in every program that hasn't it) */
+#ifdef TEST_PF
+static int pf_allocs, pf_frees, pf_refuse;
+void *pf_ovl_alloc(long n)
+{
+	if (pf_refuse)
+		return 0;
+	pf_allocs++;
+	return malloc((size_t)n);
+}
+void pf_ovl_free(void *p)
+{
+	pf_frees++;
+	free(p);
+}
+#endif
+
+static int tail_ok(void *ud, unsigned char *base, const unsigned char *p, long n)
+{
+	(void)ud;
+	(void)base;
+	(void)p;
+	(void)n;
+	return 1;
+}
+
+static void pfload(const char *path)
+{
+	long t1, t2, i, same;
+	char err[120];
+	int later, k;
+
+	for (k = 0; k < 2; k++) {
+		unsigned char *a, *b;
+#ifdef TEST_PF
+		int before = pf_allocs;
+		pf_refuse = k;
+#else
+		if (k)
+			break;
+#endif
+		a = ovl_load_tail_pf(path, &t1, err, sizeof(err), tail_ok, 0, &later);
+		b = ovl_load(path, &t2, err, sizeof(err));
+		check(a && b && t1 == t2, "loaded through the platform and by ovl_load");
+		if (!a || !b)
+			return;
+		for (i = 0, same = 0; i < t1; i++)
+			same += a[i] == b[i];
+		check(same > t1 * 9 / 10, "the same bytes but the fixups'");
+#ifdef TEST_PF
+		check(pf_allocs == before + !k, k ? "pf_ovl_alloc refused: malloc's block" : "the block from pf_ovl_alloc");
+		before = pf_frees;
+		ovl_free(a);
+		check(pf_frees == before + !k, k ? "given back to malloc" : "given back by pf_ovl_free");
+#else
+		ovl_free(a);
+		check(1, "no pf_ovl_alloc in the program: malloc's block, given back to it");
+#endif
+		free(b);
+	}
+#ifdef TEST_PF
+	/* a damaged file: its block given back to the allocator that gave it */
+	pf_refuse = 0;
+	{
+		int a0 = pf_allocs, f0 = pf_frees;
+		void *p = ovl_load_tail_pf("build/short.ovl", &t1, err, sizeof(err), tail_ok, 0, &later);
+		check(!p && pf_allocs - a0 == pf_frees - f0, "a damaged file: the platform's block given back");
+	}
+#endif
+}
+
 /* ---- ovl_imports: overlays made here with an imports' part (mkovl.py's) */
 
 static char prog_a[4], prog_b[4];		/* the program's two imports */
@@ -513,6 +588,7 @@ int main(int argc, char **argv)
 	into(argv[1]);
 	tails();
 	aligned(argv[1]);
+	pfload(argv[1]);
 	imports();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;

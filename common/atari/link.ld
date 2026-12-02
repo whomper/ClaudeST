@@ -17,6 +17,14 @@ SECTIONS
     . = ALIGN(4);
   }
   .bss : {
+    /* a program's per-document state (EPDF's several documents): its
+       variables marked __attribute__((section(".bss.appdoc"))), zero-
+       initialised, kept together so the program can copy them as one
+       block between __appdoc_start and __appdoc_end; empty in a program
+       that marks none (tests/appdoc) */
+    __appdoc_start = .;
+    *(.bss.appdoc)
+    __appdoc_end = .;
     *(.bss .bss.*)
     *(COMMON)
     . = ALIGN(4);
