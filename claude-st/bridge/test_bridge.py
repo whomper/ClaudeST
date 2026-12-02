@@ -4,6 +4,7 @@
 protocol session against the demo backend. Run: python3 -m unittest"""
 import os
 import sys
+import time
 import unittest
 import unittest.mock
 
@@ -2248,6 +2249,61 @@ class Attachments(unittest.TestCase):
         self.assertEqual(be._upload(Attachment("G.PRG", b"\x60\x1a\0"), "c1"), "f1")
         self.assertEqual(urls, ["https://claude.ai/api/o1/upload",
                                 "https://claude.ai/api/organizations/o1/conversations/c1/wiggle/upload-file"])
+
+    def test_a_working_reply_never_holds_up_the_atari(self):
+        """a Code reply can run for many minutes; whatever the Atari asks
+        meanwhile (another session, a message, a new connection after
+        ClaudeST was quit) stops following it at once, and the Atari's line
+        is served next (2 Dec 2026: Sending... and Loading... never ended)"""
+        be, calls = CodeSessions().backend()
+        be.get_code_session("session_b")
+        link = FakeLink()
+        s = Session(link, be)
+        s.chat_id, s.chat_kind = "session_b", "CODE"
+        link.buf = b"OPEN\tCODE\tsession_a\n"     # sent while Claude works
+        start = time.time()
+        s.handle(b"SEND\tand the tests?")
+        self.assertLess(time.time() - start, 1)
+        self.assertFalse(be.code_stopped)       # the next OPEN is read in full
+        self.assertIsNone(be.code_stop)
+        self.assertIn([b"Y", b"0"], link.lines())
+        self.assertNotIn(b"hasn't answered", link.sent)
+        self.assertEqual(link.buf, b"OPEN\tCODE\tsession_a\n")   # left for the loop to serve
+        # the message itself went to claude.ai
+        self.assertEqual(len([c for c in calls if c[0] == "post"]), 1)
+        # and the session asked for meanwhile opens (the demo's reads don't clear code_stopped)
+        link.sent, link.buf = b"", b""
+        s.handle(b"OPEN\tCODE\tsession_a")
+        self.assertIn([b"C", b"session_a"], link.lines())
+
+    def test_a_session_still_at_work_is_followed_when_opened(self):
+        be, calls = CodeSessions().backend()
+        followed = []
+        be.follow_code = lambda sid, on_delta, **kw: (followed.append(sid), on_delta("Still on it."))[1]
+        link = FakeLink()
+        s = Session(link, be)
+        s.flags_sent["session_b"] = "W"
+        s.handle(b"OPEN\tCODE\tsession_b")
+        self.assertEqual(followed, ["session_b"])
+        lines = link.lines()
+        self.assertIn([b"Y", b"1"], lines)
+        self.assertIn(b"Still on it.", link.sent)
+        self.assertIn([b"Y", b"0"], lines)
+        link.sent = b""
+        s.flags_sent["session_b"] = ""            # done: opened, not followed
+        s.handle(b"OPEN\tCODE\tsession_b")
+        self.assertEqual(followed, ["session_b"])
+        self.assertNotIn([b"Y", b"1"], link.lines())
+
+    def test_following_stops_on_the_atari_alone(self):
+        be, _ = CodeSessions().backend()
+        asks = iter([False, False, True])
+        be.code_stop = lambda: next(asks)
+        start = time.time()
+        self.assertTrue(be._nap(5))
+        self.assertLess(time.time() - start, 1)
+        be.code_stop = None
+        self.assertFalse(be._nap(0))
 
     def test_code_session_blocks(self):
         from backends import Attachment

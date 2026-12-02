@@ -51,7 +51,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.67"                         # AERA-Gateway's release: the Release workflow tags it vX.Y
+VERSION = "1.69"                         # AERA-Gateway's release: the Release workflow tags it vX.Y
 HERE = os.path.dirname(os.path.realpath(__file__))
 PROG = sys.argv[0] if sys.argv[0].endswith("aera-gateway") else "aera-gateway"   # as typed, for advice
 OPT = "/opt/aera-gateway"                   # the gateways' code on the Pi
@@ -59,7 +59,7 @@ UNITS = "/etc/systemd/system"
 OLD_BIN = "/usr/local/bin"                  # where the apps' own install.sh put them
 FILES = ("aeragate.py", "emailgate.py", "ecalgate.py", "eftpgate.py", "webgate.py", "pdfgate.py",
          "translategate.py", "translatelangs.py", "translateclient.py", "translate-phrases.tsv", "translate-languages.tsv",
-         "radiogate.py", "updategate.py", "dashgate.py", "dashadmin.py")
+         "radiogate.py", "updategate.py", "dashgate.py", "dashadmin.py", "library.py")
 EXT = "webgate-ext"                         # webgate's browser extension, a folder next to them
 HOME_NETS = ("192.168.0.0/16", "172.16.0.0/12", "10.0.0.0/8")
 
@@ -641,9 +641,17 @@ class Ftp(Gateway):
         ap.add_argument("--cafile", metavar="CA.PEM",
                         help="check FTPS servers against this CA instead of the Pi's roots (a NAS's own)")
         ap.add_argument("--no-cafile", dest="cafile", action="store_const", const="")
+        ap.add_argument("--library", metavar="DIR",
+                        help="the Library: the family's documents, kept in DIR on the Pi (USER library; "
+                             "needs pdf installed)")
+        ap.add_argument("--no-library", dest="library", action="store_const", const="")
+        ap.add_argument("--library-password", action="store_true",
+                        help="the Library behind this password (asked; from stdin in a script)")
         ap.add_argument("-v", "--verbose", action="store_true", default=None,
                         help="log every command (never the passwords)")
         ap.add_argument("--no-verbose", dest="verbose", action="store_false")
+
+    LIBRARY_PASSWORD = "/etc/aera-gateway/library-password"
 
     def parse(self, src, args):
         ns = super().parse(src, args)
@@ -662,12 +670,66 @@ class Ftp(Gateway):
             ns.cafile = os.path.abspath(o.cafile) if o.cafile else None
         if o.verbose is not None:
             ns.verbose = o.verbose
+        self.new_password = bool(o.library_password)
+        if o.library is not None:
+            d = os.path.abspath(o.library) if o.library else None
+            if d and (d == "/" or re.match(r"/(home|root|proc|sys|dev|boot|etc|usr|bin|sbin|lib|opt|run)(/|$)", d)):
+                raise Usage("--library: a folder of its own outside the system's and /home, e.g. /srv/library")
+            ns.library = d
+            if not d:
+                ns.library_password_file = None
+        if self.new_password and not ns.library:
+            raise Usage("--library-password: the Library first (--library DIR)")
+
+    def prepare(self, pi, ns):
+        """the Library: aerapdf and its two built (pdf), and its password
+        asked, before anything changes"""
+        self.ns, self.hash = ns, None
+        if not ns.library:
+            return
+        missing = [f for f in Pdf.PROGRAMS if not pi.exists("%s/%s" % (Pdf.PDF_DIR, f))]
+        if missing:
+            raise Failed("The Library needs EPDF's converter and its tools (%s): sudo %s install pdf, then this "
+                         "again." % (", ".join(missing), PROG))
+        if self.new_password:
+            if pi.tty():
+                pw = pi.ask("A password for the Library (input hidden): ", secret=True)
+                if pw and pw != pi.ask("The same again: ", secret=True):
+                    raise Failed("The two passwords differ: nothing was changed.")
+            else:
+                pw = pi.stdin_line()
+            if len(pw) < 8:
+                raise Failed("The Library's password needs 8 characters or more: nothing was changed.")
+            self.hash = load(HERE, "dashadmin.py").hash_password(pw)
+            ns.library_password_file = self.LIBRARY_PASSWORD
+
+    def unit(self, ns, keep):
+        text = super().unit(ns, keep)
+        if ns.library:
+            # (the Library's folder: eftpgate's to write, in a system that is otherwise read-only to it)
+            text = text.replace("NoNewPrivileges=yes", "ReadWritePaths=%s\nNoNewPrivileges=yes"
+                                % unit_word(ns.library), 1)
+        return text
+
+    def before_start(self, pi):
+        ns = self.ns
+        if not ns.library:
+            pi.remove(self.LIBRARY_PASSWORD)
+            return
+        if self.hash:
+            pi.write(self.LIBRARY_PASSWORD, self.hash + "\n", 0o640, owner="root:eftpgate")
+        pi.makedirs(ns.library)
+        pi.run("chown", "-R", "eftpgate:eftpgate", pi.path(ns.library))
 
     def args(self, ns):
         out = ["--port", str(ns.port), "--pasv-ports", ns.pasv_ports or self.PASV] + super().args(ns)
         out += ["--allow-local"] if ns.allow_local else []
         out += ["--cafile", ns.cafile] if ns.cafile else []
         out += ["--state", ns.state] if ns.state != "/var/lib/eftpgate" else []
+        if ns.library:
+            out += ["--library", ns.library]
+            out += ["--library-password-file", ns.library_password_file] if ns.library_password_file else []
+            out += self.kept(ns, "library_other", "library_cache_mb")
         out += ["-v"] if ns.verbose else []
         return out + ns.extra
 
@@ -678,8 +740,9 @@ class Ftp(Gateway):
         return [str(ns.port), (ns.pasv_ports or self.PASV).replace("-", ":")]
 
     def describe(self, ns):
-        return "servers at home %s%s" % ("allowed" if ns.allow_local else "refused",
-                                         ", CA " + ns.cafile if ns.cafile else "")
+        return "servers at home %s%s%s" % ("allowed" if ns.allow_local else "refused",
+                                           ", CA " + ns.cafile if ns.cafile else "",
+                                           ", the Library" if ns.library else "")
 
     def tell(self, ns, ip):
         return "\n".join([
@@ -688,7 +751,8 @@ class Ftp(Gateway):
             "   Gateway:     %s" % ip,
             "   Port:        %s" % ns.port,
             "",
-            "Then give your FTPS and SFTP sites their real server names in File > Sites."])
+            "Then give your FTPS and SFTP sites their real server names in File > Sites."] +
+            (["", "The Library is in %s: log in as library on this Gateway." % ns.library] if ns.library else []))
 
 
 class Web(Gateway):
@@ -1127,6 +1191,9 @@ class Pdf(Gateway):
     PDF_SRC = os.path.join(os.path.dirname(HERE), "pdf")
     PDF_DIR = "/opt/aera-gateway-pdf"
     built = None                            # this install's aerapdf, built in prepare() ("kept": as it is)
+    # aerapdf, and the Library's two (eftpgate --library): each page's text,
+    # and SITE EDIT's pages written as one (decided 1 Dec 2026)
+    PROGRAMS = ("aerapdf", "pdftext", "pdfedit")
     source = None                           # the sum of the pdf/ it is built from
 
     def options(self, ap):
@@ -1152,7 +1219,7 @@ class Pdf(Gateway):
         for top, dirs, files in sorted(os.walk(self.PDF_SRC)):
             dirs[:] = sorted(d for d in dirs if d != "build")
             for f in sorted(files):
-                if f != "aerapdf":
+                if f not in self.PROGRAMS:
                     path = os.path.join(top, f)
                     h.update(os.path.relpath(path, self.PDF_SRC).encode() + b"\0")
                     with open(path, "rb") as fh:
@@ -1163,7 +1230,7 @@ class Pdf(Gateway):
         """aerapdf built from pdf/, unless the one there is from the same pdf/"""
         self.built = None
         self.source = self.pdf_sum()
-        if pi.exists(self.PDF_DIR + "/aerapdf") and \
+        if all(pi.exists("%s/%s" % (self.PDF_DIR, f)) for f in self.PROGRAMS) and \
                 (pi.read(self.PDF_DIR + "/BUILT") or "").strip() == self.source:
             self.built = "kept"
             return
@@ -1174,9 +1241,9 @@ class Pdf(Gateway):
             pi.run("apt-get", "install", "-y", "-qq", *need)
         heading("Building aerapdf: this takes a few minutes on a Pi")
         tmp = tempfile.mkdtemp(prefix="aerapdf-")
-        shutil.copytree(self.PDF_SRC, os.path.join(tmp, "pdf"), ignore=shutil.ignore_patterns("aerapdf", "build"))
+        shutil.copytree(self.PDF_SRC, os.path.join(tmp, "pdf"), ignore=shutil.ignore_patterns("build", *self.PROGRAMS))
         if pi.run("make", "-s", "-C", os.path.join(tmp, "pdf"), check=False).returncode != 0 or \
-                not os.path.isfile(os.path.join(tmp, "pdf", "aerapdf")):
+                not all(os.path.isfile(os.path.join(tmp, "pdf", f)) for f in self.PROGRAMS):
             shutil.rmtree(tmp, ignore_errors=True)
             raise Failed("aerapdf didn't build (see above): pdfgate isn't installed.")
         self.built = tmp
@@ -1193,7 +1260,8 @@ class Pdf(Gateway):
             pdf = os.path.join(self.built, "pdf")
             pi.rmtree(self.PDF_DIR + "/fonts")
             pi.makedirs(self.PDF_DIR + "/fonts")
-            pi.copy(os.path.join(pdf, "aerapdf"), self.PDF_DIR + "/aerapdf", 0o755)
+            for f in self.PROGRAMS:
+                pi.copy(os.path.join(pdf, f), "%s/%s" % (self.PDF_DIR, f), 0o755)
             for f in sorted(glob.glob(os.path.join(pdf, "epdf", "third_party", "liberation", "fonts", "*.ttf"))):
                 pi.copy(f, "%s/fonts/%s" % (self.PDF_DIR, os.path.basename(f)), 0o644)
             with open(os.path.join(pdf, "EPDF")) as fh:

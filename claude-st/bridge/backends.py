@@ -1280,15 +1280,43 @@ class ClaudeAiBackend(Backend):
             "type": "user", "uuid": str(uuid.uuid4()), "session_id": session_id,
             "parent_tool_use_id": None,
             "message": {"role": "user", "content": content}}]})
+        return self.follow_code(session_id, on_delta, last, timeout, poll, settle, sent=True)
+
+    def _nap(self, seconds):
+        """sleep SECONDS, or less once code_stop says the Atari wants
+        something else; True then"""
+        end = time.time() + seconds
+        while True:
+            if self.code_stop and self.code_stop():
+                return True
+            left = end - time.time()
+            if left <= 0:
+                return False
+            time.sleep(min(left, 0.2))
+
+    def follow_code(self, session_id, on_delta, last=None, timeout=900, poll=2.0, settle=None, sent=False):
+        """Claude's new messages in the session, to on_delta as they come,
+        until its turn ends. Anything the Atari does meanwhile (another
+        session, a message of yours, New chat) stops following at once:
+        the session works on on claude.ai, and opening it again shows how
+        far it got (code_stopped; 2 Dec 2026: a reply that ran for minutes
+        had held up everything else). SENT: a message of yours was just
+        posted (NO_ANSWER applies)."""
+        self.code_stopped = False
+        if last is None:
+            last = (getattr(self, "_code_last", None) or {}).get(session_id)
         start, said, wait = time.time(), 0, poll
         quiet_since, heard = start, False
         while time.time() - start < timeout:
-            time.sleep(wait)
+            if self._nap(wait):
+                self.code_stopped = True
+                self._code_last = {session_id: last}
+                return None
             new = self._code_events(session_id, after=last)
             if not new:
                 if settle and said and time.time() - quiet_since >= settle:
                     break
-                if not heard and time.time() - start >= self.NO_ANSWER:
+                if sent and not heard and time.time() - start >= self.NO_ANSWER:
                     self._code_last = {session_id: last}
                     raise RuntimeError(
                         "Claude hasn't answered for %d seconds. If your usage limit is reached "
