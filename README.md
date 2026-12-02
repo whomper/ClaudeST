@@ -2,21 +2,19 @@
 
 <img src="docs/icon.png" width="96" align="right" alt="ClaudeST icon: a terminal window with Claude's orange spark and a green prompt">
 
-A native GEM client for [claude.ai](https://claude.ai) on the Atari ST, STE, Mega ST/STE, TT and
-Falcon, through the AERA Gateway (a Raspberry Pi or any Linux computer on your network).
+A native GEM client for [claude.ai](https://claude.ai) on the Atari ST, STE, Mega ST/STE, TT,
+Falcon and FireBee, through the AERA Gateway (a Raspberry Pi or any Linux computer on your network).
 
 **Highlights**
 
-- **Like the website:** your claude.ai chats, projects and search; replies stream in.
-- **Claude Code sessions:** read them and reply.
+- **Like the website:** your chats, projects and search; replies stream in; right-click menus.
+- **Claude Code sessions:** read them, reply, and follow them as they work.
 - **Artifacts:** view them and save them to disk.
 - **Attach files** of any kind, or drop them on the window.
-- **Model and effort** for each chat, from a chip in the title bar.
-- **Usage at a glance:** a bar that fills as you use your plan.
-- **Right-click menus** to pin, rename, move to a project, archive and delete.
-- **Hebrew:** right-to-left text and a Hebrew keyboard (F10).
-- **Fonts:** the system font, or any fixed-width GDOS font with NVDI.
-- **Any screen** from 640×200, monochrome or colour; help in EHypView or ST-Guide.
+- **Model, effort and usage** at a glance in the title bar and status area.
+- **Hebrew and fonts:** right-to-left text, a Hebrew keyboard, any fixed-width GDOS font.
+- **From a 1 MB ST to a TT or Falcon,** on any screen from 640×200, monochrome or colour.
+- **The FireBee:** its own package, built for the ColdFire.
 
 ![ClaudeST on a Falcon in 256 colours](docs/falcon-colour.png)
 
@@ -32,7 +30,7 @@ Download the latest `claudest-x.y.zip` from **[Releases](../../releases/latest)*
 
 1. Set up the Gateway with [AERA-Gateway](https://github.com/whomper/AERA-Gateway#getting-started) and
    your claude.ai [session key](docs/GUIDE.md#1-get-your-claudeai-session-key).
-2. From the release's `claudest-x.y.zip`, copy `CLAUDEST.PRG`, `CLAUDEST.HYP` and `CLAUDEST.REF` into one folder on the Atari and run it. On a FireBee take the release's `-firebee.zip` package: the same files, the program built for the ColdFire.
+2. From the release's `claudest-x.y.zip`, copy `CLAUDEST.PRG`, `CLAUDEST.HYP` and `CLAUDEST.REF` into one folder on the Atari and run it. On a FireBee, use the `-firebee.zip` package.
 3. Choose **Options ▸ Settings…** (`Ctrl+,`) and type the Gateway's address (port 2323). The status line shows *Online* with a green dot.
 
 **Needs:** TOS 1.04 or newer, EmuTOS or MiNT; 640×200 or larger; about 370 KB free RAM; STinG with a
@@ -58,17 +56,8 @@ make help HCP=/path/to/hcp   # binary/CLAUDEST.HYP and .REF (common/tools/build-
 make dist                    # dist/claudest-x.y.zip and -firebee.zip, as on the Releases page
 ```
 
-A release: `tools/bump.py`, push, then **Actions > Release > Run workflow**. [More](docs/GUIDE.md#building).
-
-## Source
-
-```
-st/        the Atari program (claudest.c)
-help/      the help (CLAUDEST.STG)
-gateway/   a copy of AERA-Gateway's, with ClaudeST's bridge in claude-st/
-common/    the AERA programs' shared code, a copy of AERA-Atari's
-docs/      the user guide (GUIDE.md); the rest is in its Source layout
-```
+A release: `tools/bump.py`, push, then **Actions > Release > Run workflow**. [More](docs/GUIDE.md#building), and the
+[source's layout](docs/GUIDE.md#source-layout).
 
 ## Tests
 
