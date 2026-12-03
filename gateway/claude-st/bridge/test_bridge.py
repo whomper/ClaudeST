@@ -2307,22 +2307,22 @@ class Attachments(unittest.TestCase):
         s.handle(b"OPEN\tCODE\tsession_a")
         self.assertIn([b"C", b"session_a"], link.lines())
 
-    def test_a_long_chat_sends_its_last_seven(self):
-        """half of 14 sent to the Atari, and half of 20 messages' worth
-        read from claude.ai for a Code session (decided 3 Dec 2026)"""
+    def test_a_long_chat_sends_its_last_fourteen(self):
+        """14 sent to the Atari, and 20 messages' worth read from claude.ai
+        for a Code session (halved and back again, decided 3 Dec 2026)"""
         import inspect
         import claude_bridge
         from backends import ClaudeAiBackend, DemoBackend
-        self.assertEqual(claude_bridge.HISTORY_MESSAGES, 7)
-        self.assertEqual(inspect.signature(ClaudeAiBackend._code_events).parameters["want"].default, 10)
+        self.assertEqual(claude_bridge.HISTORY_MESSAGES, 14)
+        self.assertEqual(inspect.signature(ClaudeAiBackend._code_events).parameters["want"].default, 20)
         be = DemoBackend()
         cid = be.list_chats()[0][0]
         be.get_chat = lambda chat_id: ("Long", [("U" if i % 2 == 0 else "A", "m%02d" % i) for i in range(30)])
         link = FakeLink()
         Session(link, be).handle(("OPEN\tCHAT\t%s" % cid).encode())
-        self.assertIn(b"23 earlier messages are not shown.", link.sent)
-        self.assertNotIn(b"m22", link.sent)
-        self.assertIn(b"m23", link.sent)
+        self.assertIn(b"16 earlier messages are not shown.", link.sent)
+        self.assertNotIn(b"m15", link.sent)
+        self.assertIn(b"m16", link.sent)
         self.assertIn(b"m29", link.sent)
 
     def test_a_chat_coming_in_stops_for_the_next(self):
