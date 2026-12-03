@@ -55,9 +55,8 @@ def same(a, b, what):
 def left_nothing(before, after, what):
     """a Settings page switch: BEFORE the fuller page, AFTER the next one.
     The pages' area is where they differ right of the list (whose bar moved),
-    from the page's heading to BEFORE's last row; its lower half, below
-    Advanced's three rows and over Gateway's last ones, shows one colour in
-    AFTER, the ground"""
+    from its first row to BEFORE's last; its lower half, below General's one
+    row and over Gateway's Port, shows one colour in AFTER, the ground"""
     from PIL import Image, ImageChops
     a, b = Image.open(before).convert("RGB"), Image.open(after).convert("RGB")
     box = ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v else 0)
@@ -143,19 +142,19 @@ def main():
         r.act("letters typed", speed.KEY, lambda: r.type("abcdefgh"))
         r.act("Settings opened (^,)", speed.DIALOG, lambda: r.key("ctrl+comma"))
         # Undo: Esc empties the field with the cursor (the guidelines, 3.5)
-        # the fullest page (Gateway) to Advanced: nothing of Gateway's rows
-        # below Advanced's may show (the guidelines, 2 Dec 2026), and no page
-        # reaches into the row of air above Cancel and OK
+        # the fullest page (Gateway) to General: nothing of Gateway's rows
+        # below General's may show (the guidelines, 2 and 3 Dec 2026), and no
+        # page reaches into the row of air above Cancel and OK
         fails = 0
         g = dict(l.split("=") for l in r.xdo("getwindowgeometry", "--shell", r.win()).split())
         r.xdo("mousemove", str(int(g["X"]) + 4), str(int(g["Y"]) + 4))     # the pointer off the page
         time.sleep(0.4)
         r.still()
         gateway = shutil.copy(r.shot("settings-gateway"), os.path.join(work, "settings-gateway.png"))
-        r.key("Tab", "Tab", "Tab", "Down")      # Address, Port, the tick, the list: the next page
+        r.key("Tab", "Tab", "Up")               # Address, Port, the list: the page above
         r.still()
-        advanced = shutil.copy(r.shot("settings-advanced"), os.path.join(work, "settings-advanced.png"))
-        fails += not left_nothing(gateway, advanced, "Settings, Gateway to Advanced: nothing of Gateway left")
+        general = shutil.copy(r.shot("settings-general"), os.path.join(work, "settings-general.png"))
+        fails += not left_nothing(gateway, general, "Settings, Gateway to General: nothing of Gateway left")
         r.act("Settings closed (Undo), uncovered", speed.WINDOW, lambda: r.key("Undo"))
         crowded = [l for l in r.console().splitlines() if l.startswith("SETCROWDED ")]
         ok = bool(crowded) and crowded[-1] == "SETCROWDED 0"
