@@ -135,6 +135,19 @@ def is_pdf(path):
         return False
 
 
+def is_picture(path, name=None):
+    """a JPEG by its name and its bytes: one the Library makes into a PDF
+    with aerapdf (EPDF opens it, decided 3 Dec 2026); other pictures stay
+    plain files"""
+    if not (name or path).lower().endswith((".jpg", ".jpeg")):
+        return False
+    try:
+        with open(path, "rb") as f:
+            return f.read(3) == b"\xff\xd8\xff"
+    except OSError:
+        return False
+
+
 def kind_by_bytes(path):
     """master, master-pages or optimised, by the catalog's /AERA entry
     (EPDF's converted PDF: docs/CONVERTED-PDF.md), when pdftext doesn't say"""
@@ -226,6 +239,9 @@ class Library:
                 self.db.execute("ALTER TABLE docs ADD COLUMN sha TEXT")     # (a move known by its contents)
             if "locked" not in cols:
                 self.db.execute("ALTER TABLE docs ADD COLUMN locked INTEGER DEFAULT 0")   # (needs a password)
+            for doc, vp in self.db.execute("SELECT id, path FROM docs WHERE plain = 1").fetchall():
+                if is_picture(os.path.join(self.root, vp.lstrip("/"))):     # (a plain file before 3 Dec 2026)
+                    self.db.execute("UPDATE docs SET plain = 0, indexed = 0 WHERE id = ?", (doc,))
             self.db.commit()
         self.changed = threading.Event()
         self.scanned = 0.0
@@ -272,7 +288,7 @@ class Library:
                     st = os.stat(p)
                 except OSError:
                     continue
-                pdf = f.lower().endswith(".pdf") or is_pdf(p)
+                pdf = f.lower().endswith(".pdf") or is_pdf(p) or is_picture(p)
                 if pdf or self.other == "keep":
                     yield self.vpath(p), st.st_size, st.st_mtime, pdf
 
@@ -422,9 +438,13 @@ class Library:
                                 (sha, doc, d["version"]))
                 self.db.commit()
             return
-        got = self.tools.index(real)
+        picture = is_picture(real)
+        got = None if picture else self.tools.index(real)
         locked = got == LOCKED
-        if got is None or locked:
+        if picture:
+            # (a JPEG: one page, indexed by its name alone; decided 3 Dec 2026)
+            pages, kind, title, texts = 1, "picture", "", []
+        elif got is None or locked:
             # (a protected master: indexed by its name alone, no text and no
             # title from it, AERA.locked=1; decided 1 Dec 2026)
             pages, kind, title, texts = None, "master" if locked else kind_by_bytes(real), "", []
@@ -523,7 +543,7 @@ class Library:
         """a file put in place: its row, the version one up, its variants
         gone; (id, version). Quick: under the Library's lock"""
         st = os.stat(real)
-        pdf = is_pdf(real)
+        pdf = is_pdf(real) or is_picture(real)
         with self.lock:
             d = self.doc(vpath)
             if d is None:
@@ -541,7 +561,7 @@ class Library:
     def finish(self, doc, real):
         """its text and kind read into the index (pdftext: not under the
         lock); the kind"""
-        if not is_pdf(real):
+        if not is_pdf(real) and not is_picture(real):
             return "plain"
         self.index_one(doc)
         d = self.doc(doc_id=doc)
@@ -846,7 +866,7 @@ class LibraryCommands:
     # ---- what the Library has
     def lib_FEAT(self, arg):
         # (no MFMT: a file's time is the Pi's, set at each store)
-        self.reply(211, "Features:\n MLSD\n MLST type*;size*;modify*;AERA.id*;AERA.ver*;AERA.pages*;AERA.locked*;\n SIZE\n MDTM\n"
+        self.reply(211, "Features:\n MLSD\n MLST type*;size*;modify*;AERA.id*;AERA.ver*;AERA.pages*;AERA.locked*;AERA.kind*;\n SIZE\n MDTM\n"
                         " REST STREAM\n UTF8\n EPSV\n PASV\nEnd")
 
     def lib_MFMT(self, arg):
@@ -868,6 +888,8 @@ class LibraryCommands:
                 d = self.lib.doc(posixpath.join(norm(vpath), n))
                 if d and not d["plain"]:      # (a plain file: listed as any file, no AERA facts)
                     facts += ["AERA.id=%d" % d["id"], "AERA.ver=%d" % d["version"]]
+                    if d["kind"] == "picture":
+                        facts.append("AERA.kind=picture")     # (a JPEG the Pi makes a PDF: decided 3 Dec 2026)
                     if d["pages"]:
                         facts.append("AERA.pages=%d" % d["pages"])
                     if d["locked"]:
@@ -1166,11 +1188,15 @@ class LibraryCommands:
         if not os.path.exists(real):
             self.lib_new_name(vp)       # (one already there keeps its name)
         self.lib_check_base(vp, base)
+        if is_picture(real):
+            # (a PDF made from it, saved over the photo: refused before the
+            # data comes, and EPDF asks for another name; decided 3 Dec 2026)
+            raise LibError(553, "a picture: save it under another name")
         tmp = os.path.join(self.lib.root, AERA, "incoming", secrets.token_hex(8))
         try:
             if not self.lib_receive(tmp):
                 raise LibError(426, "the transfer stopped: nothing was stored")
-            if not is_pdf(tmp) and self.lib.other != "keep":
+            if not is_pdf(tmp) and not is_picture(tmp, vp) and self.lib.other != "keep":
                 raise LibError(553, "the Library keeps PDFs")
             with self.lib.lock:
                 self.lib_check_base(vp, base)
@@ -1211,6 +1237,8 @@ class LibraryCommands:
                 raise LibError(550, "no such folder")
             self.lib_new_name(vp)
         self.lib_check_base(vp, base)
+        if not new and is_picture(real):
+            raise LibError(553, "a picture: save it under another name")
         self.reply(150, "send the page list")
         c = self.data()
         listed = b""
@@ -1240,6 +1268,10 @@ class LibraryCommands:
                 if o is None:
                     raise LibError(550, "no Library document %s" % m.group(3))
                 src = self.lib.real(o["path"])
+                if is_picture(src):
+                    # (a photo inserted, decided 3 Dec 2026: its page from
+                    # aerapdf, the JPEG kept in it as it is)
+                    src, _ = self.lib.make_variant(o, {"keep": "1"}, lambda done, total: self.reply(112, "work"))
             if not os.path.isfile(src):
                 raise LibError(550, "the page list names a file that isn't there")
             if args and args[-2] == src:

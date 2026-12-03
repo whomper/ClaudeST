@@ -1867,6 +1867,7 @@ class RecordedCodeSession(unittest.TestCase):
                 kind, payload = OTHERS[len(at_latest) % len(OTHERS)]
                 at_latest.append(envelope(kind, payload, len(at_latest)))
             at_latest.append(served(e, len(at_latest)))
+        self.latest_rows = at_latest
 
         be = ClaudeAiBackend.__new__(ClaudeAiBackend)
         be.http, be.org = Http(), "org"
@@ -1902,6 +1903,36 @@ class RecordedCodeSession(unittest.TestCase):
         self.assertLessEqual(calls["latest"], 3)        # a page or few, not the whole session
         self.assertEqual(calls["older"], 0)
         self.assertFalse(hasattr(be, "marks") and be.marks.get("session_r"))   # no place kept
+
+    def test_a_session_followed_after_opening_plays_nothing_old_again(self):
+        """opened newest first, then followed as it works: only what is new
+        comes, though the other address answers from the session's start
+        when given one of the newest-first address's ids (3 Dec 2026: a
+        working session, once open, played its old messages again)"""
+        be, calls = self.backend()
+        older = be._code
+        def code(method, path, body=None, **params):
+            params.pop("after_id", None)        # not honoured: from the start
+            return older(method, path, body, **params)
+        be._code = code
+        be.get_code_session("session_r")
+        for k, text in enumerate(("new step one", "new step two")):
+            seq = len(self.latest_rows)
+            self.latest_rows.append({
+                "created_at": "t", "event_id": "e%d" % seq, "event_type": "assistant", "sequence_num": str(seq),
+                "payload": {"type": "assistant", "uuid": "new%d" % k, "session_id": "s", "parent_tool_use_id": None,
+                            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}})
+        self.latest_rows.append({"created_at": "t", "event_id": "end", "event_type": "result",
+                                 "payload": {"type": "result", "uuid": "end", "subtype": "success"}})
+        got = []
+        be.code_stop = None
+        be.follow_code("session_r", got.append, poll=0)
+        self.assertEqual(got, ["new step one\n\nnew step two"])     # one poll, one reply
+        # and nothing new: nothing comes, and nothing old
+        nothing, after = be._code_since("session_r", "end")
+        self.assertEqual((nothing, after), ([], "end"))
+        lost, after = be._code_since("session_r", "an id no longer there")
+        self.assertEqual((lost, after), ([], "end"))
 
     def test_without_that_address_the_older_read_still_gets_there(self):
         be, calls = self.backend(latest=False)

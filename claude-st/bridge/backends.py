@@ -1094,8 +1094,44 @@ class ClaudeAiBackend(Backend):
                 break
         events = got[::-1]
         self._code_tail = event_id(events[-1]) if events else None
+        self._latest_served = True
         log.debug("Code session: newest first, %d events", len(events))
         return events
+
+    def _code_since(self, session_id, last, cap=600):
+        """The events after LAST, oldest first, and the id to go on from.
+        Where the session was read newest first (_code_latest), its ids are
+        that address's, so the newer events are asked of it too, back to
+        LAST; the other address, given one of those ids, answered from the
+        session's start, and a session followed after it was opened played
+        its old messages again (3 Dec 2026). LAST not found within CAP
+        events: none are taken as new, and following goes on from the
+        newest. Elsewhere, the events after LAST as before."""
+        if not getattr(self, "_latest_served", False) or not last:
+            new = self._code_events(session_id, after=last)
+            return new, (event_id(new[-1]) or self._code_tail or last) if new else last
+        headers = {"anthropic-version": "2023-06-01", "anthropic-beta": "ccr-byoc-2025-07-29",
+                   "anthropic-client-feature": "ccr", "anthropic-client-platform": "web_claude_ai",
+                   "x-organization-uuid": getattr(self, "org", "")}
+        base = [("limit", 50), ("sort_order", "desc")] + [("exclude_types", t) for t in self.CODE_SKIP]
+        got, cursor, newest = [], None, None
+        while True:
+            params = base + ([("cursor", cursor)] if cursor is not None else [])
+            r = self.http.get(self.CODE_LATEST % session_id, headers=headers, params=params, timeout=60)
+            if r.status_code != 200:
+                raise RuntimeError("claude.ai: the session's events: HTTP %s" % r.status_code)
+            page = r.json() if r.content else {}
+            data = self._data(page)
+            for e in data:
+                if newest is None:
+                    newest = event_id(e)
+                if event_id(e) == last:
+                    return got[::-1], (event_id(got[0]) if got else last)
+                got.append(e)
+            cursor = page.get("next_cursor") if isinstance(page, dict) else None
+            if not data or cursor in (None, "", 0, "0") or len(got) >= cap:
+                log.debug("Code session: the last event read not found; going on from the newest")
+                return [], newest or last
 
     def _code_recent(self, session_id, cap, want):
         path = "/sessions/%s/events" % session_id
@@ -1312,8 +1348,9 @@ class ClaudeAiBackend(Backend):
                 self.code_stopped = True
                 self._code_last = {session_id: last}
                 return None
-            new = self._code_events(session_id, after=last)
+            new, after = self._code_since(session_id, last)
             if not new:
+                last = after
                 if settle and said and time.time() - quiet_since >= settle:
                     break
                 if sent and not heard and time.time() - start >= self.NO_ANSWER:
@@ -1325,7 +1362,7 @@ class ClaudeAiBackend(Backend):
                 wait = min(wait * 1.5, 10.0)     # ask less often while it works
                 continue
             wait, quiet_since = poll, time.time()
-            last = event_id(new[-1]) or self._code_tail or last
+            last = after
             for role, body in code_messages(new):
                 if role == "A":
                     on_delta(("\n\n" if said else "") + body)

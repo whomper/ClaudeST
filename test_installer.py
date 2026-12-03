@@ -8,6 +8,7 @@ when a new gateway doesn't start.
 
     python3 -m unittest gateway/test_installer.py
 """
+import argparse
 import contextlib
 import importlib.machinery
 import importlib.util
@@ -527,7 +528,7 @@ class DavFtpTest(Base):
         self.assertEqual(self.run_ag("install", "dav"), 0, self.err)
         self.assertEqual(self.execstart("ecalgate"), "ExecStart=/usr/bin/python3 /opt/aera-gateway/ecalgate.py "
                                                      "--port 8180")
-        self.assertIn("Gateway:     192.168.1.50", self.out)
+        self.assertIn("Address:     192.168.1.50", self.out)
         self.run_ag("install", "ecal", "--allow-local", "--allow", "192.168.1.60,192.168.1.51")
         self.run_ag("install", "econtact", "--port", "8181", "-v")
         self.assertEqual(self.execstart("ecalgate"), "ExecStart=/usr/bin/python3 /opt/aera-gateway/ecalgate.py "
@@ -562,7 +563,7 @@ class DavFtpTest(Base):
         self.assertTrue(dashadmin.check_password("tea at four", self.pi.read("/etc/aera-gateway/library-password")))
         self.assertNotIn("tea at four", self.unit("eftpgate") + self.out + self.err)
         self.assertIn(("chown", "-R", "eftpgate:eftpgate", self.pi.path("/srv/library")), self.pi.cmds)
-        self.assertIn("The Library is in /srv/library", self.out)
+        self.assertIn("The Library is in /srv/library. In EPDF on the Atari, File > Open...", self.out)
         self.assertTrue(self.pi.exists("/opt/aera-gateway/library.py"))
         # an update keeps it, password and all
         self.assertEqual(self.run_ag("update"), 0, self.err)
@@ -576,6 +577,30 @@ class DavFtpTest(Base):
         for f in ("eftpgate.py", "library.py"):     # (eftpgate imports it, Library or not)
             self.assertTrue(self.pi.exists("/opt/aera-gateway/" + f), f)
         self.assertEqual(self.run_ag("install", "ftp", "--library-password"), 2)
+
+    def test_the_apps_pages(self):
+        """each service's summary names the app's page as the Settings
+        standard has it (decided 2 and 3 Dec 2026): Options > Settings... >
+        Gateway, Through the Gateway, Address and Port; EMail's each
+        account (Options > Accounts... > Edit)"""
+        ns = argparse.Namespace(port=8180, allow=[], ports="143,587,110", pop3=None, library=None,
+                                engine="argos")
+        page = "Options > Settings... > Gateway, Through the Gateway:"
+        for gw, app in ((ag.Dav(), "ECal and EContact"), (ag.Ftp(), "EFTP"), (ag.Web(), "EWeb"),
+                        (ag.Pdf(), "EConvert and EPDF"), (ag.Radio(), "EPlay"), (ag.Update(), "EUpdate")):
+            told = gw.tell(ns, "192.168.1.50")
+            self.assertIn("In %s on the Atari, %s" % (app, page), told, gw.key)
+            self.assertIn("   Address:     192.168.1.50", told, gw.key)
+            self.assertNotIn("   Gateway:", told, gw.key)
+        self.assertIn("The Library (the family's documents, for EPDF) is off. To turn it on",
+                      ag.Ftp().tell(ns, "192.168.1.50"))
+        told = ag.Translate().tell(ns, "192.168.1.50")
+        self.assertIn("For Translate in EMail, EPDF and EWeb", told)
+        self.assertIn(page, told)
+        self.assertIn("each account (Options > Accounts... > Edit):", ag.Mail().tell(ns, "192.168.1.50"))
+        for old in ("Settings > Secure", "Settings > Connection", "Settings > Network", "Gateway mode"):
+            for gw in (ag.Dav(), ag.Ftp(), ag.Web(), ag.Pdf(), ag.Radio(), ag.Update(), ag.Translate(), ag.Mail()):
+                self.assertNotIn(old, gw.tell(ns, "192.168.1.50"), (gw.key, old))
 
     def test_ftp_library_share(self):
         """--share (decided 2 Dec 2026): Samba installed, the Library's
@@ -649,7 +674,7 @@ class DavFtpTest(Base):
         self.assertEqual(self.execstart("eftpgate"), "ExecStart=/usr/bin/python3 /opt/aera-gateway/eftpgate.py "
                                                      "--port 2121 --pasv-ports 30000-30099 --allow 192.168.1.60")
         self.assertEqual(self.pi.rules, [("192.168.1.60", "2121"), ("192.168.1.60", "30000:30099")])
-        self.assertIn("Options > Settings > Secure", self.out)
+        self.assertIn("In EFTP on the Atari, Options > Settings... > Gateway, Through the Gateway:", self.out)
 
     def test_web(self):
         self.pi.ufw = True
@@ -657,8 +682,8 @@ class DavFtpTest(Base):
         self.assertEqual(self.execstart("webgate"), "ExecStart=/usr/bin/python3 /opt/aera-gateway/webgate.py "
                                                     "--port 8280 --allow 192.168.1.60")
         self.assertEqual(self.pi.rules, [("192.168.1.60", "8280")])
-        self.assertIn("In EWeb on the Atari, Settings > Secure:", self.out)
-        self.assertIn("Gateway:     192.168.1.50", self.out)
+        self.assertIn("In EWeb on the Atari, Options > Settings... > Gateway, Through the Gateway:", self.out)
+        self.assertIn("Address:     192.168.1.50", self.out)
         self.assertIn("Port:        8280", self.out)
         self.assertTrue(self.pi.exists("/opt/aera-gateway/webgate.py"))
         self.assertIn(("usermod", "-a", "-G", "aera-translate", "webgate"), self.pi.cmds)
@@ -844,7 +869,7 @@ class DavFtpTest(Base):
         self.assertEqual(self.execstart("pdfgate"), "ExecStart=/usr/bin/python3 /opt/aera-gateway/pdfgate.py "
                                                     "--port 8380 --allow 192.168.1.60")
         self.assertEqual(self.pi.rules, [("192.168.1.60", "8380")])
-        self.assertIn("Gateway:     192.168.1.50", self.out)
+        self.assertIn("Address:     192.168.1.50", self.out)
         self.assertIn("Port:        8380", self.out)
         make = [c for c in self.pi.cmds if c[0] == "make" and os.path.basename(c[3]) == "pdf"][-1]
         self.assertFalse(make[3].startswith(os.path.dirname(ag.HERE)))      # never in the copy itself
@@ -898,8 +923,8 @@ class DavFtpTest(Base):
         pip = [c for c in self.pi.cmds if c[0].endswith("/venv/bin/pip")]
         self.assertEqual(pip[-1][3:], ag.Translate.PIP)
         self.assertEqual(self.fetched, [[("de", "en"), ("en", "de")]])            # English and German
-        self.assertIn("Gateway:  192.168.1.50", self.out)
-        self.assertIn("Port:     8480", self.out)
+        self.assertIn("Address:     192.168.1.50", self.out)
+        self.assertIn("Port:        8480", self.out)
         # an update keeps the engine, its models and the settings
         self.assertEqual(self.run_ag("install", "translate", "--port", "8481"), 0, self.err)
         self.assertEqual(len([c for c in self.pi.cmds if c[:3] == ("python3", "-m", "venv")]), 1)
@@ -1306,7 +1331,7 @@ class ClaudeTest(Base):
         self.assertNotIn(("usermod", "-aG", "dialout", "claude-st"), self.pi.cmds)
         self.assertIn(("useradd", "--system", "--home-dir", "/var/lib/claude-st", "--shell", "/usr/sbin/nologin",
                        "claude-st"), self.pi.cmds)
-        self.assertIn("Options > Settings > Network:  192.168.1.50, port 2323", self.out)
+        self.assertIn("Options > Settings... > Gateway:  192.168.1.50, port 2323", self.out)
 
         # again: what isn't given stays
         self.run_ag("install", "claude", "--from", self.src, "--listen-port", "2424")

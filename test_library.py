@@ -13,6 +13,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -677,6 +678,151 @@ class LibraryTest(unittest.TestCase):
         self.assertTrue(final.startswith("200 ready"), final)
         self.assertEqual(self.get(f, "RETR /notes.txt"), b"plain words")   # (as it is)
         self.assertEqual(self.aerapdf_runs(), [])
+
+    def test_a_jpeg_is_made_a_pdf(self):
+        """a JPEG is a document of its own (decided 3 Dec 2026): listed with
+        AERA.kind=picture and one page, found by its name, sent as it is
+        without a variant and made a PDF by aerapdf with one; a store over
+        it refused, so EPDF asks for another name. A .jpg that isn't a JPEG,
+        and other pictures, stay plain files"""
+        photo = b"\xff\xd8\xff\xe1" + bytes(range(256)) * 4
+        self.put("Photos/Harbour at dusk.jpg", photo)
+        self.put("Photos/Not one.jpg", b"some words")
+        self.put("Photos/Drawing.png", b"\x89PNG\r\n\x1a\n")
+        self.lib.scan()
+        self.lib.index_waiting()
+        f = self.ftp()
+        self.assertIn("AERA.kind", f.sendcmd("FEAT"))
+        rows, _ = self.lines(f, "MLSD /Photos")
+        row = {r.split("; ", 1)[1]: r.split("; ", 1)[0] for r in rows}
+        d = self.lib.doc("/Photos/Harbour at dusk.jpg")
+        self.assertIn("AERA.id=%d;AERA.ver=1;AERA.kind=picture;AERA.pages=1" % d["id"], row["Harbour at dusk.jpg"])
+        self.assertNotIn("AERA.", row["Not one.jpg"])
+        self.assertNotIn("AERA.", row["Drawing.png"])
+        self.assertNotIn("AERA.kind", self.lines(f, "MLSD /")[0][-1])          # (a PDF: no kind fact)
+        rows, resp = self.lines(f, "SITE SEARCH 0 50 harbour")
+        self.assertEqual((resp, rows), ("226 found 1", ["%d\t1\t1\t1\t/Photos/Harbour at dusk.jpg" % d["id"]]))
+        self.assertEqual(self.get(f, "RETR /Photos/Harbour at dusk.jpg"), photo)
+        f.sendcmd("SITE VARIANT pages=mono&photos=jpeg")
+        prelim, final = self.ask(f, "SITE PREPARE /Photos/Harbour at dusk.jpg")
+        self.assertIn("112 work 1 of 1", prelim)
+        got = self.get(f, "RETR /Photos/Harbour at dusk.jpg")
+        self.assertEqual(final, "200 ready %d 1 %d" % (d["id"], len(got)))
+        self.assertTrue(got.startswith(photo + b"\nVARIANT "), got[-80:])
+        self.assertIn(b"--photos jpeg", got)
+        self.assertTrue(self.aerapdf_runs()[-1][-2].endswith("Harbour at dusk.jpg"))
+        # ^S after an edit: refused before the data; Save as... stores a PDF
+        f.sendcmd("SITE BASE 1")
+        with self.assertRaises(ftplib.error_perm) as e:
+            f.storbinary("STOR /Photos/Harbour at dusk.jpg", io.BytesIO(pdf("edited")))
+        self.assertEqual(str(e.exception), "553 a picture: save it under another name")
+        with open(os.path.join(self.root, "Photos", "Harbour at dusk.jpg"), "rb") as g:
+            self.assertEqual(g.read(), photo)
+        f.sendcmd("SITE EDIT BEGIN")
+        self.assertTrue(self.store(f, "/Photos/Harbour at dusk.pdf", pdf("edited"), 0).endswith(" master"))
+        # (the plain .jpg: replaced as any plain file)
+        self.assertTrue(self.store(f, "/Photos/Not one.jpg", b"other words").endswith(" plain"))
+
+    def test_a_jpeg_in_a_library_of_pdfs(self):
+        """with --library-other refuse, a JPEG is still a document: found
+        and listed, and one can be stored ("picture")"""
+        self.put("Harbour.jpeg", b"\xff\xd8\xff\xdb" + b"x" * 100)
+        self.start(other="refuse")
+        f = self.ftp()
+        rows, _ = self.lines(f, "MLSD /")
+        self.assertIn("AERA.kind=picture", next(r for r in rows if r.endswith(" Harbour.jpeg")))
+        self.assertTrue(self.store(f, "/Pier.JPG", b"\xff\xd8\xff\xe0" + b"y" * 50).endswith(" picture"))
+        with self.assertRaises(ftplib.error_perm):
+            self.store(f, "/Fake.jpg", b"not a picture")
+
+    def test_a_jpeg_kept_as_plain_before(self):
+        """a JPEG the Library kept as a plain file before 3 Dec 2026 is a
+        picture once eftpgate starts again"""
+        self.put("Harbour.jpg", b"\xff\xd8\xff\xe0" + b"z" * 100)
+        self.lib.scan()
+        self.lib.index_waiting()
+        with self.lib.lock:
+            self.lib.db.execute("UPDATE docs SET plain = 1, kind = 'master', pages = NULL WHERE path = ?",
+                                ("/Harbour.jpg",))
+            self.lib.db.commit()
+        self.start()
+        d = self.lib.doc("/Harbour.jpg")
+        self.assertEqual((d["plain"], d["kind"], d["pages"]), (0, "picture", 1))
+
+    def test_a_picture_inserted_in_an_edit(self):
+        """L ID naming a picture in SITE EDIT's page list: its page is the
+        PDF aerapdf makes of it, with the JPEG kept (decided 3 Dec 2026)"""
+        self.put("Harbour.jpg", b"\xff\xd8\xff\xe0" + b"z" * 100)
+        self.lib.scan()
+        self.lib.index_waiting()
+        pic = self.lib.doc("/Harbour.jpg")
+        f = self.ftp()
+        token = f.sendcmd("SITE EDIT BEGIN").split()[1]
+        f.sendcmd("SITE BASE 1")
+        conn = f.transfercmd("SITE EDIT %s /Letter.pdf" % token)
+        conn.sendall(b"M 1\r\nL %d 1\r\n" % pic["id"])
+        conn.close()
+        while True:
+            final = f.getline()
+            if not final.startswith("112 "):        # (aerapdf at work)
+                break
+        self.assertEqual(final, "226 stored %d 2 master" % self.lib.doc("/Letter.pdf")["id"])
+        with open(os.path.join(self.root, "Letter.pdf")) as g:
+            pages = [l for l in g.read().splitlines() if l.startswith("PAGE: ")]
+        self.assertEqual(pages[0], "PAGE: from Letter.pdf 1")
+        self.assertRegex(pages[1], r"^PAGE: from %d-1-[0-9a-f]{16}\.pdf 1$" % pic["id"])
+        self.assertIn("--keep-original", self.aerapdf_runs()[-1])
+        with open(os.path.join(self.root, "Harbour.jpg"), "rb") as g:
+            self.assertTrue(g.read().startswith(b"\xff\xd8\xff"))       # (the photo as it was)
+
+    @unittest.skipUnless(os.environ.get("AERAPDF"), "the real aerapdf: AERAPDF=pdf/aerapdf (CI's Python 3.12)")
+    def test_real_picture(self):
+        """the real aerapdf this release carries makes a JPEG (made here,
+        wider than tall) a one-page PDF, and pdfedit puts its page in an
+        edit"""
+        from PIL import Image
+        Image.new("RGB", (400, 300), (200, 30, 30)).save(os.path.join(self.root, "Red.jpg"), quality=85)
+        self.tools = None
+        a = os.path.abspath(os.environ["AERAPDF"])
+        fonts = os.path.abspath(os.environ.get("AERAPDF_FONTS", "/usr/share/fonts/truetype/liberation"))
+        import pdfgate
+        self.lib = library.Library(self.root, self.state, library.Tools(a, a, a, fonts), other="keep",
+                                   pdfgate=pdfgate)
+        self.lib.scan()
+        self.lib.index_waiting()
+        d = self.lib.doc("/Red.jpg")
+        self.assertEqual((d["kind"], d["pages"]), ("picture", 1))
+        out, once = self.lib.make_variant(d, {"pages": "mono", "photos": "jpeg"}, lambda *a: None)
+        with open(out, "rb") as f:
+            got = f.read()
+        self.assertTrue(got.startswith(b"%PDF-"), got[:20])
+        import re
+        self.assertEqual(len(re.findall(rb"/Type\s*/Page(?![s\w])", got)), 1)
+        box = [float(x) for x in re.search(rb"/MediaBox\s*\[([^\]]*)\]", got).group(1).split()]
+        self.assertEqual((box[2] - box[0], box[3] > box[1]), (842, True))     # (its longer side 842 pt)
+        self.assertLess(box[3] - box[1], 842)
+        # inserted in an edit (pdfedit and pdftext beside aerapdf): the
+        # photo's page after a document's, the JPEG kept in it
+        tools = os.path.dirname(a)
+        src, _ = self.lib.make_variant(d, {"keep": "1"}, lambda *a: None)
+        with open(src, "rb") as f:
+            self.assertIn(b"/DCTDecode", f.read())
+        edited = os.path.join(self.d, "edited.pdf")
+        subprocess.run([os.path.join(tools, "pdfedit"), edited, out, "1", src, "1"], check=True,
+                       stdout=subprocess.DEVNULL)
+        head = subprocess.run([os.path.join(tools, "pdftext"), "--index", edited], check=True,
+                              capture_output=True).stdout.split(b"\n", 1)[0]
+        self.assertTrue(head.startswith(b"pages 2 "), head)
+
+    def test_an_edit_over_a_picture_is_refused(self):
+        self.put("Harbour.jpg", b"\xff\xd8\xff\xe0" + b"z" * 100)
+        self.lib.scan()
+        self.lib.index_waiting()
+        f = self.ftp()
+        token = f.sendcmd("SITE EDIT BEGIN").split()[1]
+        with self.assertRaises(ftplib.error_perm) as e:
+            f.sendcmd("SITE EDIT %s /Harbour.jpg" % token)
+        self.assertEqual(str(e.exception), "553 a picture: save it under another name")
 
     def test_a_store_drops_the_variants(self):
         f = self.ftp()
