@@ -51,7 +51,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.70"                         # AERA-Gateway's release: the Release workflow tags it vX.Y
+VERSION = "1.71"                         # AERA-Gateway's release: the Release workflow tags it vX.Y
 HERE = os.path.dirname(os.path.realpath(__file__))
 PROG = sys.argv[0] if sys.argv[0].endswith("aera-gateway") else "aera-gateway"   # as typed, for advice
 OPT = "/opt/aera-gateway"                   # the gateways' code on the Pi
@@ -478,7 +478,7 @@ class Mail(Gateway):
     def tell(self, ns, ip):
         imap, smtp, pop3 = (ns.ports.split(",") + ["110", "110"])[:3]
         lines = ["",
-                 "The gateway is running%s. In EMail's account dialog (Options > Accounts):" % (
+                 "The gateway is running%s. In EMail on the Atari, each account (Options > Accounts... > Edit):" % (
                      " for %s only" % ", ".join(ns.allow) if ns.allow else ""),
                  "",
                  "  Incoming:  IMAP   Server: %s   Port: %s" % (ip, imap)]
@@ -617,8 +617,8 @@ class Dav(Gateway):
     def tell(self, ns, ip):
         return "\n".join([
             "",
-            "ecalgate is running. In ECal and EContact on the Atari, Settings > Connection:",
-            "   Gateway:     %s" % ip,
+            "ecalgate is running. In ECal and EContact on the Atari, Options > Settings... > Gateway, Through the Gateway:",
+            "   Address:     %s" % ip,
             "   Port:        %s" % ns.port,
             "",
             "Check it from any browser on your network: http://%s:%s/" % (ip, ns.port)])
@@ -879,12 +879,15 @@ class Ftp(Gateway):
     def tell(self, ns, ip):
         return "\n".join([
             "",
-            "eftpgate is running. In EFTP on the Atari, Options > Settings > Secure:",
-            "   Gateway:     %s" % ip,
+            "eftpgate is running. In EFTP on the Atari, Options > Settings... > Gateway, Through the Gateway:",
+            "   Address:     %s" % ip,
             "   Port:        %s" % ns.port,
             "",
             "Then give your FTPS and SFTP sites their real server names in File > Sites."] +
-            (["", "The Library is in %s: log in as library on this Gateway." % ns.library] if ns.library else []) +
+            (["", "The Library is in %s. In EPDF on the Atari, File > Open... shows it beside the drives" % ns.library,
+              "once the Gateway's address is set (EFTP: log in as library on this Gateway)."] if ns.library else
+             ["", "The Library (the family's documents, for EPDF) is off. To turn it on, after pdf:",
+              "   sudo %s install ftp --library /srv/library" % PROG]) +
             (["", "It is shared with the PCs and Macs at home, without a password: anyone on the home",
               "network can open and change it, at \\\\%s\\Library (Windows) or smb://%s/Library (Mac)."
               % (ip, ip)] if getattr(self, "share", False) else []))
@@ -1309,8 +1312,8 @@ class Web(Gateway):
     def tell(self, ns, ip):
         return "\n".join([
             "",
-            "webgate is running. In EWeb on the Atari, Settings > Secure:",
-            "   Gateway:     %s" % ip,
+            "webgate is running. In EWeb on the Atari, Options > Settings... > Gateway, Through the Gateway:",
+            "   Address:     %s" % ip,
             "   Port:        %s" % ns.port,
             "",
             "Check it from any browser on your network: http://%s:%s/" % (ip, ns.port)])
@@ -1422,8 +1425,8 @@ class Pdf(Gateway):
     def tell(self, ns, ip):
         return "\n".join([
             "",
-            "pdfgate is running. In EConvert and EPDF on the Atari, Gateway mode, Through the Gateway:",
-            "   Gateway:     %s" % ip,
+            "pdfgate is running. In EConvert and EPDF on the Atari, Options > Settings... > Gateway, Through the Gateway:",
+            "   Address:     %s" % ip,
             "   Port:        %s" % ns.port,
             "",
             "Check it from any browser on your network: http://%s:%s/version" % (ip, ns.port)])
@@ -1627,10 +1630,11 @@ class Translate(Gateway):
     def tell(self, ns, ip):
         return "\n".join([
             "",
-            "translategate is running%s. In the apps on the Atari, Translate:" % (
+            "translategate is running%s. For Translate in EMail, EPDF and EWeb, in each app's" % (
                 "" if ns.engine == "argos" else " (engine: %s)" % ns.engine),
-            "   Gateway:  %s" % ip,
-            "   Port:     %s" % ns.port,
+            "Options > Settings... > Gateway, Through the Gateway:",
+            "   Address:     %s" % ip,
+            "   Port:        %s" % ns.port,
             "",
             "Check it from any browser on your network: http://%s:%s/status" % (ip, ns.port)])
 
@@ -1679,8 +1683,8 @@ class Radio(Gateway):
     def tell(self, ns, ip):
         return "\n".join([
             "",
-            "radiogate is running. In EPlay on the Atari, web radio through the Gateway:",
-            "   Gateway:     %s" % ip,
+            "radiogate is running. In EPlay on the Atari, Options > Settings... > Gateway, Through the Gateway:",
+            "   Address:     %s" % ip,
             "   Port:        %s" % ns.port,
             "",
             "Check it from any browser on your network: http://%s:%s/version" % (ip, ns.port)])
@@ -1729,7 +1733,7 @@ class Update(Gateway):
     def tell(self, ns, ip):
         return "\n".join([
             "",
-            "updategate is running. In EUpdate on the Atari, Settings > Secure, through the Gateway:",
+            "updategate is running. In EUpdate on the Atari, Options > Settings... > Gateway, Through the Gateway:",
             "   Address:     %s" % ip,
             "   Port:        %s" % ns.port,
             "",
@@ -2257,7 +2261,7 @@ CLAUDE_SESSION_KEY=
 
         heading("Done")
         say("Backend: %s   network: listening on port %s for the Atari at %s" % (s.backend, s.tcp_port, s.atari),
-            "In ClaudeST on the Atari, Options > Settings > Network:  %s, port %s" % (pi.ip() or "GATEWAY_IP",
+            "In ClaudeST on the Atari, Options > Settings... > Gateway:  %s, port %s" % (pi.ip() or "GATEWAY_IP",
                                                                                      s.tcp_port))
         say("Status:  systemctl status claude-st", "Log:     journalctl -u claude-st -f")
 
