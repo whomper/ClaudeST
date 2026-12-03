@@ -123,6 +123,18 @@ int dl_add(DLIST *d, const char *name, long size, unsigned short date, unsigned 
 	return 1;
 }
 
+int dl_add_doc(DLIST *d, const char *name, int pages, int hit, unsigned short date, unsigned short time, int dir)
+{
+	int n = d->n;
+	if (!dl_add(d, name, 0, date, time, dir))
+		return 0;
+	if (d->n > n) {
+		d->e[n].pages = (short)(pages > 32767 ? 32767 : pages);
+		d->e[n].hit = (short)(hit > 32767 ? 32767 : hit);
+	}
+	return 1;
+}
+
 static int namecmp(const char *a, const char *b)
 {
 	for (; *a && up(*a) == up(*b); a++, b++)

@@ -115,6 +115,9 @@ int  ftp_reply_next(FTP *f);
    reach the server but neither ftp_watch nor the connection log */
 int  ftp_quote_secret(FTP *f, const char *cmdline, int words);
 
+/* a command with a data connection: in gathers what comes back (0: none read), or out's n bytes are sent; 1xx
+   replies before the closing one go to work(). The closing reply's code, 0 when the transfer failed */
+int  ftp_data(FTP *f, const char *cmdline, SBUF *in, const char *out, long n, void (*work)(const char *reply));
 /* a file: from offset on (resume), into/from a local file. ascii: TYPE
    A (texts); the Atari's CR LF is what the line carries, so no
    conversion is needed beyond adding CR to bare LFs going up.

@@ -26,6 +26,7 @@ typedef struct {
 	unsigned short time;
 	unsigned char dir;	/* a folder */
 	unsigned char sel;	/* selected (files only) */
+	short pages, hit;	/* a place's document (ui/filepick.h): its pages, and a search's best page; 0 elsewhere */
 } DENT;
 
 /* the Type pop-up's entries, the app's: its name ("Music files") and the
@@ -61,6 +62,8 @@ int dl_add(DLIST *d, const char *name, long size, unsigned short date, unsigned 
    the view made again from the type and the mask (folders always) */
 void dl_sort(DLIST *d);
 void dl_filter(DLIST *d);
+/* a place's document (filepick.h's FP_PLACE): dl_add's, with its pages and a search's best page */
+int dl_add_doc(DLIST *d, const char *name, int pages, int hit, unsigned short date, unsigned short time, int dir);
 DENT *dl_at(DLIST *d, int row);		/* the view's row: 0 past it */
 
 int dl_match(const char *mask, const char *name);	/* * and ?, case aside; no backtracking blow-up on a long name */

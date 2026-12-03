@@ -43,6 +43,81 @@ static void idle(void)
 	idles++;
 }
 
+#ifndef FP_OLD
+/* A stand-in place (filepick.h's FP_PLACE: the Library's, as EPDF gives it), for place.py: C:\\FPPLACE.TXT there.
+   It answers from its fifth poll ("late" in the file: never; "now": at once); its folders are \\ (a folder Manuals, two
+   documents) and \\Manuals\\ (a folder Hardware, four documents, one with a name past ASCII); a search finds
+   60, 50 at a time. Each call to the console: "FPT list DIR", "FPT find DIR WORDS FROM" */
+static int polls, late, now;
+static int st_ready(void)
+{
+	return !late && (now || ++polls >= 5);
+}
+static unsigned short when(int y, int m, int d)
+{
+	return (unsigned short)((y - 1980) << 9 | m << 5 | d);
+}
+static int st_list(const char *dir, DLIST *d)
+{
+	char b[FP_PATH + 16];
+	snprintf(b, sizeof(b), "FPT list %s\n", dir);
+	nf_debug(b);
+	if (!strcmp(dir, "\\")) {
+		dl_add_doc(d, "Manuals", 0, 0, when(2026, 12, 1), 0, 1);
+		dl_add_doc(d, "Welcome.pdf", 2, 0, when(2026, 11, 30), 0, 0);
+		dl_add_doc(d, "Reading list 2026.pdf", 14, 0, when(2026, 11, 2), 0, 0);
+	} else if (!strcmp(dir, "\\Manuals\\")) {
+		dl_add_doc(d, "Hardware", 0, 0, when(2026, 12, 1), 0, 1);
+		dl_add_doc(d, "Atari ST Internals.pdf", 126, 0, when(2026, 12, 1), 0, 0);
+		dl_add_doc(d, "Falcon030 Developer Documentation.pdf", 310, 0, when(2026, 11, 24), 0, 0);
+		dl_add_doc(d, "GEM Programmer\xe2\x80\x99s Guide.pdf", 88, 0, when(2026, 11, 30), 0, 0);
+		dl_add_doc(d, "Profibuch ST-STE-TT.pdf", 1120, 0, when(2026, 11, 12), 0, 0);
+	}
+	return 0;
+}
+static int st_find(const char *dir, const char *words, int from, DLIST *d, long *total)
+{
+	char b[FP_PATH + 64];
+	int i;
+	snprintf(b, sizeof(b), "FPT find %s %s %d\n", dir, words, from);
+	nf_debug(b);
+	*total = 60;
+	for (i = from; i < 60 && i < from + 50; i++) {
+		if (i == 0)
+			snprintf(b, sizeof(b), "\\Manuals\\Atari\\Atari ST Internals.pdf");
+		else
+			snprintf(b, sizeof(b), "\\Notes\\Internals note %d.pdf", i + 1);
+		dl_add_doc(d, b, 10 + i, i + 1, 0, 0, 0);
+	}
+	return 0;
+}
+static void st_shown(const char *name, char *out, int n)
+{
+	int k = 0;
+	for (; *name && k < n - 1; name++) {
+		unsigned char c = (unsigned char)*name;
+		if (c >= 0x80 && c < 0xc0)
+			continue;		/* (a character past ASCII: one '_') */
+		out[k++] = c >= 0x80 ? '_' : (char)c;
+	}
+	out[k] = 0;
+}
+static const char *st_note(void)
+{
+	return "Kept: the original, made for each Atari";
+}
+static const char *st_propose(void)
+{
+	return "Atari ST Internals, second edition with the BIOS listings";
+}
+static const FP_PLACE stand_in = { "Library", "Lib", "LIB:", "Find", "%ld found, best first. Esc: back to %s",
+				   "/\\:*?\"<>|", "[1][A name in the Library can't|have / \\ : * ? \" < or >.][  OK  ]",
+				   st_ready, st_list, st_find, st_shown, st_note, st_propose };
+static const DL_TYPE pdfs[] = { { "PDF files", "PDF" }, { "All files", "" } };
+static const FP_SPEC pspec = { "Open", "Open", "No folder opened from yet", "FPT", pdfs, 2 };
+static const FP_SPEC psave = { "Save as", "Save", "No folder saved in yet", "FPT", pdfs, 2 };
+#endif
+
 static void box_draw(short x, short y, short w, short h)
 {
 	short p[4];
@@ -106,6 +181,36 @@ int main(void)
 		filepick_system = 1;
 	nf_debug("FPT open\n");
 #ifndef FP_OLD
+	{
+		long h = Fopen("C:\\FPPLACE.TXT", 0);
+		if (h >= 0) {
+			char t[8] = "";
+			Fread((short)h, 4, t);
+			Fclose((short)h);
+			late = !strncmp(t, "late", 4);
+			now = !strncmp(t, "now", 3);	/* (answering already: a save that opens in it) */
+			filepick_place = &stand_in;
+			strcpy(recent[1], "LIB:\\Manuals\\");
+			if (Fopen("C:\\FPSAVE.TXT", 0) >= 0) {
+				static char name[FP_LONG] = "INTERNAL.PDF", path[FP_PATH + FP_LONG];
+				strcpy(dir, late ? "LIB:\\Manuals\\" : "LIB:\\Manuals\\");
+				n = filepick_save(&psave, dir, recent, name, sizeof(name), path, sizeof(path), idle);
+				snprintf(b, sizeof(b), "FPT saved %d %s\n", n, n ? path : "-");
+				nf_debug(b);
+				appl_exit();
+				return 0;
+			}
+			if (late)
+				strcpy(dir, "LIB:\\Manuals\\");
+			n = filepick_run(&pspec, dir, recent, take, idle);
+			snprintf(b, sizeof(b), "FPT done %d, idle %s\n", n, idles > 0 ? "called" : "never");
+			nf_debug(b);
+			snprintf(b, sizeof(b), "FPT dir %s; recent %s\n", dir, recent[0]);
+			nf_debug(b);
+			appl_exit();
+			return 0;
+		}
+	}
 	if (Fopen("C:\\FPSAVE.TXT", 0) >= 0) {	/* save mode (filepick_save), for save.py */
 		static const DL_TYPE pl[] = { { "Playlists", "M3U" }, { "All files", "" } };
 		static const FP_SPEC sspec = { "Save the list as a playlist", "Save", "No folder saved in yet", "FPT", pl, 2 };

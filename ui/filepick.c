@@ -11,6 +11,7 @@
  */
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "tos.h"
 #include "gem.h"
 #include "ui.h"
@@ -22,6 +23,7 @@
 #include "filepick.h"
 #include "fsel.h"
 #include "alert.h"
+#include "field.h"
 
 /* compiled for size whatever the program's flags (decided 25 Nov 2026): a dialog waits on the
    user, and in a 68030 program built -O2 it was 17.6 KB of code against 12.3 at -Os */
@@ -29,7 +31,11 @@
 
 /* the tree: 42 by 24 cells */
 enum { O_ROOT, O_BAND, O_DRIVE, O_PATH, O_PATHT, O_UP, O_FOLDERS, O_TYPE, O_SORT, O_NAMEL, O_MASK, O_LIST, O_INFO,
-       O_ALL, O_NONE, O_CANCEL, O_ADD, O_N };
+       O_ALL, O_NONE, O_CANCEL, O_ADD,
+#ifdef FP_PLACES
+       O_FIND,
+#endif
+       O_N };
 static OBJECT tree[O_N];
 static TEDINFO ted_band, ted_path, ted_mask, ted_drive, ted_folders, ted_type, ted_sort;
 static char s_path[FP_PATH], s_mask[FP_NAMEW + 1], t_mask[FP_NAMEW + 1], v_mask[FP_NAMEW + 1], s_drive[8],
@@ -37,6 +43,39 @@ static char s_path[FP_PATH], s_mask[FP_NAMEW + 1], t_mask[FP_NAMEW + 1], v_mask[
 /* save mode (filepick_save): the Name field holds the name to save as, one
    row is chosen at a time, All and None are hidden */
 static int saving;
+
+/* the place beside the drives (filepick.h), the app's: 0, the dialog as before */
+#ifdef FP_PLACES
+const FP_PLACE *filepick_place;
+#endif
+static int in_place;			/* dir_now is in it */
+static int finding;			/* the list holds a search's results */
+#ifdef FP_PLACES
+static long found_total;
+static char words[FP_NAMEW + 1];
+#endif
+/* save mode in the place: the name, up to FP_LONG - 1, in a field that scrolls (field.c's, where the app links
+   it: weak, as dialog.c's) */
+static struct fp_long { LFIELD f; char name[FP_LONG]; } *lng;
+void lf_init(LFIELD *f, OBJECT *tree, short obj, char *text, short cap, char mask) __attribute__((weak));
+void lf_enter(LFIELD *f, short *idx) __attribute__((weak));
+int lf_key(LFIELD *f, short key, short ch, short kstate, short *idx) __attribute__((weak));
+void lf_forget(OBJECT *tree) __attribute__((weak));
+void lf_end(LFIELD *f) __attribute__((weak));
+void lf_view(LFIELD *f) __attribute__((weak));
+/* the place's code is built only with -DFP_PLACES (an app with a place, EPDF's Library): without it these are
+   constants, its branches fold away and the dialog is what it was, the same size (decided 2 Dec 2026) */
+#ifdef FP_PLACES
+#define IN_PLACE in_place
+#define FINDING finding
+#define LNG lng
+#define PLACE filepick_place
+#else
+#define IN_PLACE 0
+#define FINDING 0
+#define LNG ((struct fp_long *)0)
+#define PLACE ((const FP_PLACE *)0)
+#endif
 
 /* the pop-up buttons' widths in cells (5.7: the words, the arrow in the last cell) */
 enum { W_DRIVE = 5, W_FOLDERS = 12, W_TYPE = 15, W_SORT = 11 };
@@ -142,6 +181,10 @@ static void build(void)
 	/* Cancel then OK, 10 wide, at W - 24 and W - 12 (5.10, D26) */
 	obj(O_CANCEL, G_BUTTON, SELECTABLE | EXIT, 0, (long)"Cancel", 18, (short)(4 << 8 | 20), 10, 1);
 	obj(O_ADD, G_BUTTON, SELECTABLE | EXIT | DEFAULT, 0, (long)spec->ok, 30, (short)(4 << 8 | 20), 10, 1);
+#ifdef FP_PLACES
+	/* the place's Find button, hidden elsewhere */
+	obj(O_FIND, G_BUTTON, SELECTABLE | EXIT | HIDETREE, 0, (long)"", 34, 6, 7, 1);
+#endif
 	tree[O_N - 1].ob_flags |= LASTOB;
 	tree[0].ob_next = -1;
 	rsrc_obfix_all(tree, O_N);
@@ -248,13 +291,28 @@ static int mint_here(void)
 	return k;
 }
 
+static int place_dir(const char *d)
+{
+	return PLACE && !strncmp(d, PLACE->prefix, strlen(PLACE->prefix));
+}
+
 static void read_folder(void)
 {
 	char mask[FP_PATH + 4];
 	DTA *old, dta;
 	graf_mouse(BUSYBEE, 0);
 	dl_clear(&dl);
-	if (!mint_here() || !read_mint()) {
+	in_place = place_dir(dir_now);
+	finding = 0;
+	if (IN_PLACE) {
+		if (PLACE->list(dir_now + strlen(PLACE->prefix), &dl) < 0) {
+			dl_clear(&dl);		/* (it said why) */
+			snprintf(dir_now, sizeof(dir_now), "%c:\\", (char)('A' + Dgetdrv()));
+			in_place = 0;
+			read_folder();
+			return;
+		}
+	} else if (!mint_here() || !read_mint()) {
 		dl_clear(&dl);
 		old = Fgetdta();
 		snprintf(mask, sizeof(mask), "%s*.*", dir_now);
@@ -266,6 +324,8 @@ static void read_folder(void)
 			} while (Fsnext() == 0);
 		Fsetdta(old);
 	}
+	if (IN_PLACE && dl.sort > DS_DATE)
+		dl.sort = DS_NAME;		/* (by name and by date alone there) */
 	dl_sort(&dl);
 	top = 0;
 	fp_cur = anchor = dl.nview ? 0 : -1;
@@ -275,19 +335,58 @@ static void read_folder(void)
 /* the path shown: its end, where it is longer than the field */
 static void show_path(void)
 {
-	size_t n = strlen(dir_now), room = 28;
+	size_t n = strlen(dir_now), room = 28, k = IN_PLACE ? strlen(PLACE->prefix) : 2;
 	char d[3];
 	d[0] = dir_now[0] ? dir_now[0] : 'C';
 	d[1] = ':';
 	d[2] = 0;
-	pop_label(s_drive, W_DRIVE, d);
-	if (n <= 2)
+	if (IN_PLACE)			/* (the place's 3 cells: up to the arrow, as the screens have it) */
+		snprintf(s_drive, sizeof(s_drive), " %-3.3s\002", PLACE->button);
+	else
+		pop_label(s_drive, W_DRIVE, d);
+	if (n <= k)
 		snprintf(s_path, sizeof(s_path), "\\");
-	else if (n - 2 <= room)
-		snprintf(s_path, sizeof(s_path), "%s", dir_now + 2);
+	else if (n - k <= room)
+		snprintf(s_path, sizeof(s_path), "%s", dir_now + k);
 	else
 		snprintf(s_path, sizeof(s_path), "...%s", dir_now + n - (room - 3));
+	if (IN_PLACE && PLACE->shown) {
+		char t[FP_PATH];
+		PLACE->shown(s_path, t, sizeof(t));
+		snprintf(s_path, sizeof(s_path), "%s", t);
+	}
 }
+
+/* the place's line under the list: a search's count, the save note, or the documents */
+#ifdef FP_PLACES
+static void place_info(int files)
+{
+	const char *b, *e;
+	char last[40];
+	if (FINDING) {
+		/* the folder searched from: its last name, or "\\" at the top */
+		e = dir_now + strlen(dir_now) - 1;
+		for (b = e; b > dir_now && b[-1] != '\\'; b--)
+			;
+		if (e <= dir_now + strlen(PLACE->prefix))	/* (the place's top: its '\\' alone) */
+			snprintf(last, sizeof(last), "\\");
+		else
+			snprintf(last, sizeof(last), "%.*s", (int)(e - b) < 36 ? (int)(e - b) : 36, b);
+		/* the line's 40 cells: a long folder's name cut, "Manu..." */
+		{
+			int room = 40 - snprintf(s_info, sizeof(s_info), PLACE->found, found_total, "");
+			if (room < 4)
+				room = 4;
+			if ((int)strlen(last) > room)
+				strcpy(last + room - 3, "...");
+		}
+		snprintf(s_info, sizeof(s_info), PLACE->found, found_total, last);
+	} else if (saving && PLACE->save_note)
+		snprintf(s_info, sizeof(s_info), "%s", PLACE->save_note());
+	else
+		snprintf(s_info, sizeof(s_info), "%d document%s", files, files == 1 ? "" : "s");
+}
+#endif
 
 static void info(void)
 {
@@ -314,6 +413,10 @@ static void info(void)
 		snprintf(s_info, sizeof(s_info), "%d file%s", files, files == 1 ? "" : "s");
 	if (saving)
 		snprintf(s_info, sizeof(s_info), "%d file%s of this type here", files, files == 1 ? "" : "s");
+#ifdef FP_PLACES
+	if (IN_PLACE)
+		place_info(files);
+#endif
 }
 
 /* ---- drawing ---- */
@@ -360,6 +463,47 @@ static void name_at(short x, short y, const char *name, short stop, short fl)
 	text_at(x + (short)(room - 3) * gl_wchar, y, "...", 3, 3, fl);
 }
 
+/* a place's document: its name as shown, without its ".pdf", then its pages and date ("126p 01.12.26"), or in
+   a search's results the page of its best hit and its folder's last name ("p.12  \\Atari") */
+#ifdef FP_PLACES
+static void place_row(DENT *e, short x, short y, short end, short fl)
+{
+	char nm[DL_NAME], t[DL_NAME], right[48], dt[12];
+	const char *b = strrchr(e->name, '\\'), *n = b ? b + 1 : e->name;
+	size_t k = strlen(n);
+	if (k > 4 && n[k - 4] == '.' && (n[k - 3] | 0x20) == 'p' && (n[k - 2] | 0x20) == 'd' && (n[k - 1] | 0x20) == 'f')
+		k -= 4;
+	snprintf(t, sizeof(t), "%.*s", (int)k, n);
+	if (PLACE->shown)
+		PLACE->shown(t, nm, sizeof(nm));
+	else
+		snprintf(nm, sizeof(nm), "%s", t);
+	if (FINDING) {
+		const char *f = e->name;
+		if (b) {
+			for (f = b; f > e->name && f[-1] != '\\'; f--)
+				;
+			snprintf(t, sizeof(t), "\\%.*s", (int)(b - f), f);
+		} else
+			snprintf(t, sizeof(t), "\\");
+		if (PLACE->shown)
+			PLACE->shown(t, dt, 12);
+		else
+			snprintf(dt, 12, "%s", t);
+		snprintf(right, sizeof(right), "p.%d  %s", e->hit, dt);
+	} else {
+		dl_date_text(e->date, dt);
+		if (e->pages)
+			snprintf(right, sizeof(right), "%dp %s", e->pages, dt);
+		else
+			snprintf(right, sizeof(right), "%s", dt);
+	}
+	k = strlen(right);
+	name_at(x + 2 * gl_wchar + 4, y, nm, end - (short)(k + 1) * gl_wchar, fl);
+	text_at(end - (short)k * gl_wchar, y, right, (long)k, (short)k, fl);
+}
+#endif
+
 /* row r of the view, in its place (-1 rows past the end: blank) */
 static void row_at(int r, GRECT *clip)
 {
@@ -382,6 +526,12 @@ static void row_at(int r, GRECT *clip)
 		fill(&t, 0);
 	if (!e)
 		return;
+#ifdef FP_PLACES
+	if (IN_PLACE && !e->dir) {
+		place_row(e, x, y, lr.x + w - 4, fl);
+		goto keys;
+	}
+#endif
 	if (e->dir) {
 		/* a folder: its shape, then its name. The shape, its tab two
 		   pixels over it, within the row: 8 high on rows of 12 and more
@@ -403,6 +553,9 @@ static void row_at(int r, GRECT *clip)
 	}
 	dl_date_text(e->date, dt);
 	text_at(lr.x + w - 4 - 8 * gl_wchar, y, dt, 8, 8, fl);
+#ifdef FP_PLACES
+keys:
+#endif
 	if (r == fp_cur) {			/* the keys' place: a dotted frame (the VDI's dots) */
 		vsl_type(vdi_h, 3);
 		frame(&t, e->sel ? 0 : 1);
@@ -567,9 +720,15 @@ static void pic_end(void)
 	pic_name = 0;
 }
 
+#ifdef FP_PLACES
+static void field_mode(void);
+#endif
 static void folder_shown(void)
 {
 	pic_begin("folder");
+#ifdef FP_PLACES
+	field_mode();
+#endif
 	show_path();
 	info();
 	draw_obj(O_DRIVE);
@@ -589,11 +748,14 @@ static void fp_go(const char *d)
 static void go_up(int root)
 {
 	char *p;
-	size_t n = strlen(dir_now);
-	if (n <= 3)
+	size_t n = strlen(dir_now), k = IN_PLACE ? strlen(PLACE->prefix) + 1 : 3;
+	if (n <= k) {
+		if (FINDING)			/* (a search's results: the folder they came from) */
+			fp_go(dir_now);
 		return;
+	}
 	if (root) {
-		dir_now[3] = 0;
+		dir_now[k] = 0;
 	} else {
 		dir_now[n - 1] = 0;
 		p = strrchr(dir_now, '\\');
@@ -644,21 +806,34 @@ static short pop_over(short o, const char *const *lab, short n, short sel)
 static void pop_drive(void)
 {
 #define lab fs.drive
-	const char *p[26];
-	char drv[26];
+	const char *p[28];
+	char drv[26], tk[24];
 	long map = Drvmap();
-	short n = 0, k, sel = 0;
+	short n = 0, k, sel = 0, nd;
 	int i;
 	for (i = 0; i < 26; i++)
 		if (map & (1L << i)) {
-			if (dir_now[0] == 'A' + i)
+			int here = dir_now[0] == 'A' + i && !IN_PLACE;
+			if (here)
 				sel = n;
-			snprintf(lab[n], sizeof(lab[n]), "%s%c:", dir_now[0] == 'A' + i ? "\x08" : "", 'A' + i);
+			snprintf(lab[n], sizeof(lab[n]), "%s%c:", here ? "\x08" : "", 'A' + i);
 			p[n] = lab[n];
 			drv[n++] = (char)('A' + i);
 		}
+	nd = n;
+	if (PLACE && PLACE->ready() > 0) {	/* the place, below a line, once it answers */
+		p[n++] = "~----------";
+		snprintf(tk, sizeof(tk), "%s%s", IN_PLACE ? "\x08" : "", PLACE->name);
+		if (IN_PLACE)
+			sel = n;
+		p[n++] = tk;
+	}
 	k = pop_over(O_DRIVE, p, n, sel);
-	if (k >= 0) {
+	if (k > nd) {
+		char d[FP_PATH];
+		snprintf(d, sizeof(d), "%s\\", PLACE->prefix);
+		fp_go(d);
+	} else if (k >= 0) {
 		char d[4];
 		d[0] = drv[k];
 		d[1] = ':';
@@ -675,9 +850,14 @@ static void pop_folders(char recent[FP_RECENT][FP_PATH])
 	const char *p[FP_RECENT];
 	short n = 0, k, sel = 0;
 	int i;
+	short at[FP_RECENT];
+	int ok = PLACE && PLACE->ready() > 0;
 	for (i = 0; i < FP_RECENT && recent[i][0]; i++) {
 		size_t len = strlen(recent[i]);
 		const char *tick = "";
+		if (recent[i][1] != ':' && !(ok && place_dir(recent[i])))
+			continue;		/* (the place's, while it isn't there) */
+		at[n] = (short)i;
 		if (!strcmp(recent[i], dir_now)) {	/* the folder shown is the ticked one */
 			tick = "\x08";
 			sel = n;
@@ -698,7 +878,7 @@ static void pop_folders(char recent[FP_RECENT][FP_PATH])
 	}
 	k = pop_over(O_FOLDERS, p, n, sel);
 	if (k >= 0)
-		fp_go(recent[k]);
+		fp_go(recent[at[k]]);
 #undef lab
 }
 
@@ -742,10 +922,13 @@ static void pop_sort(void)
 		snprintf(lab[i], sizeof(lab[i]), "%s%s", i == dl.sort ? "\x08" : "", dl_sort_name(i));
 		p[i] = lab[i];
 	}
-	k = pop_over(O_SORT, p, DS_N, (short)dl.sort);
+	k = pop_over(O_SORT, p, IN_PLACE ? DS_DATE + 1 : DS_N, (short)dl.sort);
 	if (k >= 0 && k != dl.sort) {
 		dl.sort = k;
-		dl_sort(&dl);
+		if (FINDING)			/* (results stay best first; the sort is the folders') */
+			dl_filter(&dl);
+		else
+			dl_sort(&dl);
 		top = 0;
 		fp_cur = anchor = dl.nview ? 0 : -1;
 		set_labels();
@@ -791,6 +974,8 @@ static void idle_turn(void)
 {
 	if (idle_fn)
 		idle_fn();
+	if (PLACE)
+		PLACE->ready();	/* (the place's own turns: a connect, its answer) */
 }
 
 /* a press on the list: a click selects the file alone, Shift-click adds
@@ -936,6 +1121,143 @@ static void mask_changed(void)
 	show_info();
 }
 
+/* the field's look for where the dialog is: the name filter (or Save as) on a drive, Find in the place (or a
+   long Save as); set before the dialog opens, and drawn again when the folder shown moves across */
+#ifdef FP_PLACES
+static int mode_now = -1;
+#endif
+static short *field_idx;
+#ifdef FP_PLACES
+static const char *field_text(void)
+{
+	return LNG ? LNG->name : s_mask;
+}
+#endif
+static void field_set_mode(void)
+{
+	int fw;
+#ifdef FP_PLACES
+	mode_now = IN_PLACE;
+#endif
+	tree[O_ALL].ob_flags = SELECTABLE | EXIT | (saving || IN_PLACE ? HIDETREE : 0);
+	tree[O_NONE].ob_flags = tree[O_ALL].ob_flags;
+#ifdef FP_PLACES
+	tree[O_FIND].ob_flags = SELECTABLE | EXIT | (IN_PLACE && !saving ? 0 : HIDETREE);
+#endif
+	fw = saving ? FP_NAMEW : IN_PLACE ? 22 : 12;
+	memset(t_mask, '_', fw);
+	t_mask[fw] = 0;
+	memset(v_mask, 'X', fw);	/* (any letter, wildcards too) */
+	v_mask[fw] = 0;
+	ted_mask.te_txtlen = (short)(fw + 1);
+	ted_mask.te_tmplen = (short)(fw + 1);
+	if (saving) {
+		if (IN_PLACE && lf_init && !LNG && (lng = malloc(sizeof(*LNG))) != 0) {
+			const char *pr = PLACE->propose ? PLACE->propose() : 0;
+			memset(LNG, 0, sizeof(*LNG));
+			snprintf(LNG->name, sizeof(LNG->name), "%s", pr && pr[0] ? pr : s_mask);
+			lf_init(&LNG->f, tree, O_MASK, LNG->name, FP_LONG - 1, 0);
+			lf_end(&LNG->f);
+			lf_view(&LNG->f);
+		} else if (!IN_PLACE && LNG) {
+			lf_forget(tree);
+			free(LNG);
+			lng = 0;
+			ted_mask.te_ptext = s_mask;
+		}
+	} else {
+		tree[O_NAMEL].ob_spec = (long)(IN_PLACE ? PLACE->find : "Name");
+		tree[O_MASK].ob_width = (short)((fw + 1) * gl_wchar);
+		s_mask[0] = 0;
+		dl.mask[0] = 0;
+#ifdef FP_PLACES
+		if (IN_PLACE) {
+			tree[O_FIND].ob_spec = (long)PLACE->find;
+			tree[O_FIND].ob_x = 31 * gl_wchar;
+			tree[O_FIND].ob_width = 7 * gl_wchar;
+		}
+#endif
+	}
+}
+
+static void field_enter(void)
+{
+	if (LNG)
+		lf_enter(&LNG->f, field_idx);
+	else
+		objc_edit(tree, O_MASK, 0, field_idx, ED_INIT);
+}
+
+#ifdef FP_PLACES
+static void field_mode(void)
+{
+	if (mode_now == IN_PLACE)
+		return;
+	objc_edit(tree, O_MASK, 0, field_idx, ED_END);
+	field_set_mode();
+	set_labels();
+	draw_obj(0);			/* (the dialog again: its field, buttons and list) */
+	place();
+	draw_list();
+	field_enter();
+}
+#endif
+
+/* the place's search, from the folder shown, for the words in the field */
+#ifdef FP_PLACES
+static void do_find(void)
+{
+	int i;
+	snprintf(words, sizeof(words), "%s", s_mask);
+	for (i = (int)strlen(words); i > 0 && words[i - 1] == ' '; i--)
+		words[i - 1] = 0;
+	if (!words[0])
+		return;
+	graf_mouse(BUSYBEE, 0);
+	dl_clear(&dl);
+	finding = 1;
+	found_total = 0;
+	if (PLACE->find_in(dir_now + strlen(PLACE->prefix), words, 0, &dl, &found_total) < 0) {
+		graf_mouse(ARROW, 0);
+		fp_go(dir_now);			/* (it said why) */
+		return;
+	}
+	dl_filter(&dl);
+	top = 0;
+	fp_cur = anchor = dl.nview ? 0 : -1;
+	graf_mouse(ARROW, 0);
+	show_info();
+	draw_list();
+}
+#endif
+
+/* the next page of results, once the list is scrolled to its end */
+#ifdef FP_PLACES
+static void find_more(void)
+{
+	int n = dl.n;
+	if (!FINDING || dl.n >= found_total || top + rows < dl.nview)
+		return;
+	if (PLACE->find_in(dir_now + strlen(PLACE->prefix), words, n, &dl, &found_total) < 0 ||
+	    dl.n == n)
+		found_total = dl.n;		/* (no more to be had) */
+	dl_filter(&dl);
+	draw_list();
+}
+#endif
+
+/* save mode in the place: is a document of that name in the folder? */
+#ifdef FP_PLACES
+static int place_has(const char *name)
+{
+	int i;
+	for (i = 0; i < dl.n; i++)
+		if (!dl.e[i].dir && !strcasecmp(dl.e[i].name, name))
+			return 1;
+	return 0;
+}
+#endif
+
 short filepick_system;
 
 /* "Use the system file selector" (decided 9 Nov 2026): the AES's own, through fsel_exinput (titled where the AES is 1.4
@@ -972,9 +1294,16 @@ static int run_system(const FP_SPEC *sp, char *dir, char recent[FP_RECENT][FP_PA
 }
 
 /* save mode: the name in the field when a file row is chosen */
-static short *field_idx;
 static void field_set(const char *t)
 {
+	if (LNG) {
+		snprintf(LNG->name, sizeof(LNG->name), "%s", t);
+		lf_end(&LNG->f);
+		lf_view(&LNG->f);
+		draw_obj(O_MASK);
+		lf_enter(&LNG->f, field_idx);
+		return;
+	}
 	objc_edit(tree, O_MASK, 0, field_idx, ED_END);
 	snprintf(s_mask, sizeof(s_mask), "%s", t);
 	draw_obj(O_MASK);
@@ -987,6 +1316,37 @@ static void field_from_row(void)
 		field_set(c->name);
 }
 
+/* ... in the place: as long as FP_LONG, its characters the place's, the type's extension (in lower case) added
+   when it doesn't end in it; no 8+3 */
+#ifdef FP_PLACES
+static int place_name(char *out, int len)
+{
+	char n[FP_LONG + 8];
+	const char *ext = dl.types && dl.types[0].exts[0] ? dl.types[0].exts : "";
+	size_t l, e;
+	int i;
+	snprintf(n, sizeof(n), "%s", field_text());
+	for (i = (int)strlen(n); i > 0 && n[i - 1] == ' '; i--)
+		n[i - 1] = 0;
+	if (!n[0])
+		return 0;
+	if (PLACE->bad && strpbrk(n, PLACE->bad)) {
+		alert(1, "%s", PLACE->bad_alert);
+		return 0;
+	}
+	for (e = 0; ext[e] && ext[e] != ' '; e++)
+		;
+	l = strlen(n);
+	if (e && !(l > e && n[l - e - 1] == '.' && !strncasecmp(n + l - e, ext, e)) && l + e + 2 < sizeof(n)) {
+		n[l++] = '.';
+		for (i = 0; i < (int)e; i++)
+			n[l++] = (char)(ext[i] | 0x20);
+		n[l] = 0;
+	}
+	return snprintf(out, len, "%s%s", dir_now, n) < len;
+}
+#endif
+
 /* the name to save as, made whole: the type's first extension added when
    it has none; 0 when it can't be a file's name here (said in an alert) */
 static int save_name(char *out, int len)
@@ -995,6 +1355,10 @@ static int save_name(char *out, int len)
 	const char *ext = dl.types && dl.types[dl.type].exts[0] ? dl.types[dl.type].exts :
 			  dl.types && dl.types[0].exts[0] ? dl.types[0].exts : "";
 	int i, base;
+#ifdef FP_PLACES
+	if (IN_PLACE)
+		return place_name(out, len);
+#endif
 	snprintf(n, sizeof(n), "%s", s_mask);
 	for (i = (int)strlen(n); i > 0 && n[i - 1] == ' '; i--)
 		n[i - 1] = 0;
@@ -1033,23 +1397,23 @@ static int run(const FP_SPEC *sp, char *dir, char recent[FP_RECENT][FP_PATH], vo
 	dl_init(&dl);
 	dl_types(&dl, sp->types, sp->ntypes);
 	build();
-	{
-		int fw = saving ? FP_NAMEW : 12;
-		memset(t_mask, '_', fw);
-		t_mask[fw] = 0;
-		memset(v_mask, 'X', fw);	/* (any letter, wildcards too) */
-		v_mask[fw] = 0;
-		if (!saving)
-			s_mask[0] = 0;
-		ted_mask.te_txtlen = (short)(fw + 1);
-		ted_mask.te_tmplen = (short)(fw + 1);
-	}
 	ted_path.te_txtlen = FP_PATH;
-	if (dir[0])
+	finding = 0;
+	if (place_dir(dir) && PLACE->ready() <= 0) {
+		/* the place isn't there: the newest folder of a drive, else the drive's root */
+		dir = "";
+		for (i = 0; i < FP_RECENT && recent[i][0]; i++)
+			if (recent[i][1] == ':') {
+				dir = recent[i];
+				break;
+			}
+	}
+	if (dir[0] && (dir[1] == ':' || place_dir(dir)))
 		snprintf(dir_now, sizeof(dir_now), "%s", dir);
 	else
 		snprintf(dir_now, sizeof(dir_now), "%c:\\", (char)('A' + Dgetdrv()));
 	read_folder();
+	field_set_mode();
 	show_path();
 	set_labels();
 	info();
@@ -1067,15 +1431,19 @@ static int run(const FP_SPEC *sp, char *dir, char recent[FP_RECENT][FP_PATH], vo
 		draw_list();
 		pic_end();
 	}
-	objc_edit(tree, O_MASK, 0, &idx, ED_INIT);
+	field_enter();
 	list_keys = 0;
 	while (!done) {
 		dlg_evnt(MU_KEYBD | MU_BUTTON | MU_TIMER, 1, 1, 1, 20, m, &e);
 		if (e.which & (MU_KEYBD | MU_BUTTON))
 			input_ms = tos_ms();	/* (a picture's time from the input: the rigs') */
 		place();			/* (the window may have moved) */
-		if (e.which & MU_TIMER)
+		if (e.which & MU_TIMER) {
 			idle_turn();
+#ifdef FP_PLACES
+			find_more();
+#endif
+		}
 		if (e.which & MU_KEYBD) {
 			short scan = (e.kreturn >> 8) & 0xff, a = e.kreturn & 0xff;
 			int shift = (e.kstate & 3) != 0;
@@ -1092,6 +1460,11 @@ static int run(const FP_SPEC *sp, char *dir, char recent[FP_RECENT][FP_PATH], vo
 				   selected: opened, as before; Add adds it) */
 				DENT *c = dl_at(&dl, fp_cur);
 				int k = dl_selected(&dl, 0);
+#ifdef FP_PLACES
+				if (IN_PLACE && !saving && s_mask[0] && !list_keys)
+					do_find();
+				else
+#endif
 				if (saving ? c && c->dir && c->sel && list_keys :
 				    c && c->dir && (!k || (k == 1 && c->sel)))
 					open_row(fp_cur);
@@ -1099,10 +1472,15 @@ static int run(const FP_SPEC *sp, char *dir, char recent[FP_RECENT][FP_PATH], vo
 					done = 2;
 			} else if (scan == 0x61)			/* Undo */
 				done = 1;
-			else if (!saving && key_ctrl(e.kstate, e.kreturn) && (a == 1 || (a | 0x20) == 'a')) {	/* ^A */
+			else if (!saving && !IN_PLACE && key_ctrl(e.kstate, e.kreturn) && (a == 1 || (a | 0x20) == 'a')) {	/* ^A */
 				dl_select_all(&dl, 1);
 				draw_list();
 				show_info();
+			} else if (LNG && lf_key(&LNG->f, e.kreturn, a, e.kstate, &idx)) {
+				list_keys = 0;			/* (the long name has the keys) */
+			} else if (a == 27 && IN_PLACE && !saving && !s_mask[0]) {
+				if (FINDING)			/* the folder the results came from */
+					fp_go(dir_now);
 			} else if (a == 27) {
 				/* Esc empties the filter field and never cancels, empty or not: the
 				   dialog closes by Cancel or Undo (3.5, D28) */
@@ -1111,7 +1489,7 @@ static int run(const FP_SPEC *sp, char *dir, char recent[FP_RECENT][FP_PATH], vo
 					s_mask[0] = 0;
 					draw_obj(O_MASK);
 					objc_edit(tree, O_MASK, 0, &idx, ED_INIT);
-					if (!saving)
+					if (!saving && !IN_PLACE)
 						mask_changed();
 				}
 			} else {
@@ -1120,7 +1498,7 @@ static int run(const FP_SPEC *sp, char *dir, char recent[FP_RECENT][FP_PATH], vo
 				strcpy(was, s_mask);
 				objc_edit(tree, O_MASK, e.kreturn, &idx, ED_CHAR);
 				list_keys = 0;			/* (the name has the keys now) */
-				if (!saving && strcmp(was, s_mask))
+				if (!saving && !IN_PLACE && strcmp(was, s_mask))
 					mask_changed();
 			}
 		}
@@ -1152,6 +1530,14 @@ static int run(const FP_SPEC *sp, char *dir, char recent[FP_RECENT][FP_PATH], vo
 				tree[o].ob_state &= ~SELECTED;
 				draw_obj(o);
 				break;
+#ifdef FP_PLACES
+			case O_FIND:
+				if (button(o))
+					do_find();
+				tree[o].ob_state &= ~SELECTED;
+				draw_obj(o);
+				break;
+#endif
 			case O_CANCEL:
 			case O_ADD:
 				if (button(o))
@@ -1176,16 +1562,38 @@ static int run(const FP_SPEC *sp, char *dir, char recent[FP_RECENT][FP_PATH], vo
 		if (saving && done == 2) {
 			if (!save_name(path, pathlen))
 				done = 0;
+#ifdef FP_PLACES
+			else if (IN_PLACE ? place_has(strrchr(path, '\\') + 1) : Fattrib(path, 0, 0) >= 0) {
+				/* the family's alert (3.5): Esc and Undo are Cancel */
+				const char *b = strrchr(path, '\\');
+				char nm[34];
+				snprintf(nm, sizeof(nm), "%s", b ? b + 1 : path);
+				if (IN_PLACE && strlen(nm) > 4 && !strcasecmp(nm + strlen(nm) - 4, ".pdf"))
+					nm[strlen(nm) - 4] = 0;	/* (the Library's names are shown without it) */
+				if (alert(2, "[2][%.30s is there already.|Replace it?][Replace|Cancel]", nm) != 1)
+					done = 0;
+			}
+#else
 			else if (Fattrib(path, 0, 0) >= 0) {
 				/* the family's alert (3.5): Esc and Undo are Cancel */
 				const char *b = strrchr(path, '\\');
 				if (alert(2, "[2][%s is there already.|Replace it?][Replace|Cancel]", b ? b + 1 : path) != 1)
 					done = 0;
 			}
+#endif
 		}
 	}
 	objc_edit(tree, O_MASK, 0, &idx, ED_END);
 	dlg_close();
+	if (LNG) {
+		lf_forget(tree);
+		free(LNG);
+		lng = 0;
+		ted_mask.te_ptext = s_mask;
+	}
+#ifdef FP_PLACES
+	mode_now = -1;
+#endif
 	if (saving) {
 		snprintf(dir, FP_PATH, "%s", dir_now);
 		dl_free(&dl);
@@ -1199,16 +1607,19 @@ static int run(const FP_SPEC *sp, char *dir, char recent[FP_RECENT][FP_PATH], vo
 		   with its subfolders: its name ending in '\'); with none, the
 		   file at the keys' place */
 		char *p = fs.got;
-		int any = dl_selected(&dl, 0);
+		int any = IN_PLACE ? 0 : dl_selected(&dl, 0);
 		for (i = 0; i < dl.nview; i++) {
 			DENT *f = dl_at(&dl, i);
 			if (any ? !f->sel : f->dir || i != fp_cur)
 				continue;
-			snprintf(p, sizeof(fs.got), "%s%s%s", dir_now, f->name, f->dir ? "\\" : "");
+			if (FINDING)		/* (a result: its whole path in the place) */
+				snprintf(p, sizeof(fs.got), "%s%s", PLACE->prefix, f->name);
+			else
+				snprintf(p, sizeof(fs.got), "%s%s%s", dir_now, f->name, f->dir ? "\\" : "");
 			add(p);
 			added++;
 		}
-		if (added)			/* the folder to the front of the Folders pop-up */
+		if (added && !FINDING)		/* the folder to the front of the Folders pop-up */
 			dl_recent_front(recent[0], FP_PATH, FP_RECENT, dir_now);
 	}
 	snprintf(dir, FP_PATH, "%s", dir_now);

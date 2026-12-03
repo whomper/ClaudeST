@@ -1264,3 +1264,46 @@ int ftp_quote_secret(FTP *f, const char *cmdline, int words)
 	}
 	return reply(f);
 }
+
+/* A command with a data connection of its own: the Library's MLSD with its facts, SITE SEARCH and SITE EDIT (its
+   page list sent). in: what comes back, gathered (0: nothing is read); out, n: what is sent, then the data
+   connection closed. The replies that close it may begin with 1xx ones (the Library's 112 progress): each goes to
+   work() as it comes. The closing reply's code (its text in f->reply), 0 when the transfer failed (f->err) */
+int ftp_data(FTP *f, const char *cmdline, SBUF *in, const char *out, long n, void (*work)(const char *reply))
+{
+	CONN *d;
+	long k = 0;
+	int r, code;
+	if (!set_type(f, 0) || !(d = data_open(f)))
+		return 0;
+	r = start(f, d, "%s", cmdline);
+	if (!r) {
+		fail_reply(f, "The server refused it");
+		return f->code;
+	}
+	if (r == 2)
+		return f->code;
+	if (out) {
+		k = conn_write(d, out, n) ? 0 : -1;	/* (in pieces of 4 KB itself) */
+		if (k < 0)
+			fail(f, "%s", d->err);
+		conn_close_flush(d);
+	} else {
+		while ((k = conn_read(d, iobuf, sizeof(iobuf))) > 0)
+			if (in && !sb_add(in, iobuf, k)) {
+				k = -1;
+				fail(f, "out of memory");
+				break;
+			}
+		if (k < 0 && !f->err[0])
+			fail(f, "%s", d->err);
+		conn_close(d);
+	}
+	code = closing_reply(f, k < 0);
+	while (code / 100 == 1) {
+		if (work)
+			work(f->reply);
+		code = reply(f);
+	}
+	return k < 0 ? 0 : code;
+}

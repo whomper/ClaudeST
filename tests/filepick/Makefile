@@ -16,17 +16,21 @@ TCFLAGS := -m68000 -Os -fomit-frame-pointer -ffreestanding -fno-builtin -fno-pic
 TLDFLAGS := -m68000 -nostdlib -static -no-pie -Wl,--emit-relocs -Wl,-T,$(A)/link.ld \
             -Wl,--build-id=none -Wl,-z,noexecstack -Wl,--no-warn-rwx-segments
 T       := build/atari
-LIB     := dialog popup click fsel alert text bidi gem libc tos
+LIB     := dialog popup click fsel alert text bidi field clip gem libc tos
 OBJS    := $(T)/crt0.o $(T)/nf.o $(T)/fptest.o $(T)/filepick.o $(T)/dirlist.o $(T)/draw.o $(addprefix $(T)/,$(addsuffix .o,$(LIB)))
 
-all: $(T)/FPTEST.PRG
+all: $(T)/FPTEST.PRG $(T)/filepick_plain.o
 $(T)/FPTEST.PRG: $(T)/fptest.elf ../../tools/elf2tos.py
 	python3 ../../tools/elf2tos.py $< $@
 $(T)/fptest.elf: $(OBJS)
 	$(CROSS)gcc $(TLDFLAGS) -o $@ $^ -lgcc
 $(T)/fptest.o: fptest.c $(U)/filepick.h $(S)/dirlist.h | $(T)
 	$(CROSS)gcc $(TCFLAGS) -c -o $@ $<
+# with a place (FP_PLACES: place.py's stand-in Library); and as every app without one builds it, so that both
+# compile clean
 $(T)/filepick.o: $(U)/filepick.c $(U)/filepick.h $(S)/dirlist.h | $(T)
+	$(CROSS)gcc $(TCFLAGS) -DFP_PLACES -Wextra -Wno-unused-parameter -Werror -c -o $@ $<
+$(T)/filepick_plain.o: $(U)/filepick.c $(U)/filepick.h $(S)/dirlist.h | $(T)
 	$(CROSS)gcc $(TCFLAGS) -Wextra -Wno-unused-parameter -Werror -c -o $@ $<
 $(T)/dirlist.o: $(S)/dirlist.c $(S)/dirlist.h | $(T)
 	$(CROSS)gcc $(TCFLAGS) -Wextra -Werror -c -o $@ $<

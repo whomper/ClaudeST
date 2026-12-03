@@ -46,7 +46,7 @@ static const char *const when[] = { "When first opened", "At start", "After a mi
 static const char *const longname[] = { "A very long choice that does not fit the button at all", "Short" };
 static SETTINGS *cur;
 static short o_pop, o_pop2, o_btn, o_val, o_num, o_name, o_long, o_box1, o_lbl1, o_pw, o_box2, o_boxdis, o_lbldis, o_g1, o_g2;
-static short first[4], last[4];		/* each page's objects: heading, rule, its own */
+static short first[4], last[4];		/* each page's objects (no heading: decided 3 Dec 2026) */
 static int acts, val_acts, hook_calls, check_calls;
 static void *act_user;
 static char valtext[16];
@@ -73,7 +73,7 @@ static void page_a(SETTINGS *s, short x, short y, void *user)
 	cur = s;
 	stub_tree = set_tree(s);
 	s_x = x;
-	first[1] = (short)(set_db(s)->nobj - 2);
+	first[1] = (short)set_db(s)->nobj;
 	set_text(s, x, y, "The accessory looks through the library:");
 	o_pop = set_popup(s, x + 2, set_y(s, 1), 23, when, 4, &s_when);
 	o_num = set_field(s, x + SET_FX, set_y(s, 2), s_num, 3, '9');
@@ -101,7 +101,7 @@ static void page_b(SETTINGS *s, short x, short y, void *user)
 {
 	short k, g1, g2, dis;
 	(void)user;
-	first[2] = (short)(set_db(s)->nobj - 2);
+	first[2] = (short)set_db(s)->nobj;
 	k = set_tick(s, x, y, "Use colours", &s_tick2);
 	o_box2 = set_db(s)->tick[k].box;
 	dis = set_tick(s, x, set_y(s, 1), "Greyed", &s_dis);
@@ -124,7 +124,7 @@ static void page_c(SETTINGS *s, short x, short y, void *user)
 {
 	short k;
 	(void)user;
-	first[3] = (short)(set_db(s)->nobj - 2);
+	first[3] = (short)set_db(s)->nobj;
 	set_text(s, x, y, "Nothing to type here");
 	k = set_tick(s, x, set_y(s, 1), "Secure", &s_tick3);
 	(void)k;
@@ -241,23 +241,19 @@ static void geom(void)
 	checkf(t[6].ob_type == G_IBOX && t[6].ob_x == (SX - 1) * cw && t[6].ob_y == 2 * ch && t[6].ob_width == pw * cw &&
 	       t[6].ob_height == (H - 5) * ch,
 	       "%s: the pages' box: column %d, row 2, %d wide, %d rows (a row of air above the buttons)", label, SX - 1, pw, H - 5);
-	for (k = 0; k < 3; k++) {
-		OBJECT *h = &t[heading[k]], *r = &t[heading[k] + 1];
-		checkf(h->ob_type == G_STRING && h->ob_x == SX * cw && h->ob_y == 2 * ch &&
-		       !strcmp((const char *)h->ob_spec, want[k] + 2) && r->ob_type == G_BOX && r->ob_x == SX * cw &&
-		       r->ob_y == 3 * ch + 2 && r->ob_width == (pw - 2) * cw && r->ob_height == 1 && r->ob_spec == 0x00001171L,
-		       "%s: page %d: its name on row 2 at column %d; a 1-pixel line across (%d wide) on row 3, 2 pixels down", label, k + 1, SX,
-		       pw - 2);
-	}
-	i = (short)(first[1] + 2);
-	checkf(t[i].ob_type == G_STRING && t[i].ob_x == SX * cw && t[i].ob_y == 4 * ch,
-	       "%s: the first setting on row 4 (y %d), column %d (x %d)", label, 4 * ch, SX, t[i].ob_x);
-	checkf(t[o_num].ob_x == (SX + 30) * cw && t[o_num].ob_type == G_FBOXTEXT && t[o_num].ob_y == 6 * ch + 2 + 2 * (ch * 3 / 8) &&
+	for (k = 0; k < 3; k++)
+		checkf(!(t[heading[k]].ob_type == G_STRING && !strcmp((const char *)t[heading[k]].ob_spec, want[k] + 2) &&
+			 t[heading[k] + 1].ob_type == G_BOX && t[heading[k] + 1].ob_height == 1),
+		       "%s: page %d: no heading and no line over it (the list's bar names it)", label, k + 1);
+	i = first[1];
+	checkf(t[i].ob_type == G_STRING && t[i].ob_x == SX * cw && t[i].ob_y == 2 * ch,
+	       "%s: the first setting on row 2 (y %d), column %d (x %d)", label, 2 * ch, SX, t[i].ob_x);
+	checkf(t[o_num].ob_x == (SX + 30) * cw && t[o_num].ob_type == G_FBOXTEXT && t[o_num].ob_y == 4 * ch + 2 + 2 * (ch * 3 / 8) &&
 	       ((TEDINFO *)t[o_num].ob_spec)->te_thickness == -1,
-	       "%s: a field in the values' column SX + 30 = %d, in a frame (G_FBOXTEXT, 1 line); row 6 + %d px", label, SX + 30,
+	       "%s: a field in the values' column SX + 30 = %d, in a frame (G_FBOXTEXT, 1 line); row 4 + %d px", label, SX + 30,
 	       2 + 2 * (ch * 3 / 8));
-	checkf(t[o_pop].ob_x == (SX + 2) * cw && t[o_pop].ob_width == 23 * cw && t[o_pop].ob_y == 5 * ch + 2 + (ch * 3 / 8),
-	       "%s: the pop-up button 2 characters in, 23 wide, row 5", label);
+	checkf(t[o_pop].ob_x == (SX + 2) * cw && t[o_pop].ob_width == 23 * cw && t[o_pop].ob_y == 3 * ch + 2 + (ch * 3 / 8),
+	       "%s: the pop-up button 2 characters in, 23 wide, row 3", label);
 	{
 		OBJECT *c = &t[ref_cancel], *ok = &t[ref_ok];
 		checkf(c->ob_type == G_BUTTON && !strcmp((const char *)c->ob_spec, "Cancel") && (c->ob_flags & EXIT) &&
@@ -1243,7 +1239,7 @@ static void test_limits(void)
 	int r;
 	static const STEP counts[] = { CALL(pg_counts), KEY(KEY_UNDO), END };
 	reset();
-	/* EMail's six pages: 9 + 2 + 7 + 6 + 10 + 18 = 52 objects on the pages, 12 for their headings and lines, 6 + 3 for
+	/* EMail's six pages: 9 + 2 + 7 + 6 + 10 + 18 = 52 objects on the pages, 6 + 3 for
 	   the list, 2 buttons: about 75 of the 160 */
 	for (k = 0; k < 6; k++)
 		pg[k] = (SET_PAGE){ "Page", page_emailish_cur };
@@ -1255,9 +1251,9 @@ static void test_limits(void)
 		r = run(&d, counts);
 		checkf(r == 0 && seen_lost == 0 && seen_nobj > 60, "six pages of 9 settings (%d objects of %d): all fit, nothing lost", seen_nobj,
 		       SET_OBJECTS);
-		per[0] = per[1] = per[2] = per[3] = per[4] = per[5] = 22;
+		per[0] = per[1] = per[2] = per[3] = per[4] = per[5] = 24;
 		r = run(&d, counts);
-		checkf(r == 0 && seen_lost == 0 && seen_nobj > 150, "six pages of 22 (%d objects, 150 and more): still in the table of %d", seen_nobj,
+		checkf(r == 0 && seen_lost == 0 && seen_nobj > 150, "six pages of 24 (%d objects, 150 and more): still in the table of %d", seen_nobj,
 		       SET_OBJECTS);
 	}
 	/* too many: what doesn't fit is left out, nothing is written past the table */
@@ -1505,6 +1501,38 @@ static void test_crowded(void)
 	checkf(settings_crowded > 0, "a setting in the row above Cancel and OK is counted (%d)", settings_crowded);
 }
 
+/* a page's name: 11 characters in the list's 13, 12 in a list of 14 (EPDF's Optimisation, 2 Dec 2026) */
+static void empty_page(SETTINGS *s, short x, short y, void *user)
+{
+	(void)user;
+	stub_tree = set_tree(s);
+	set_text(s, x, y, "-");
+}
+static char name_seen[24];
+static void see_name(void)
+{
+	snprintf(name_seen, sizeof name_seen, "%s", TREE ? ((TEDINFO *)TREE[4].ob_spec)->te_ptext : "-");
+}
+static void test_long_name(void)
+{
+	static const SET_PAGE pages[] = { { "General", empty_page }, { "Optimisation", empty_page } };
+	static const STEP s[] = { CALL(see_name), KEY(KEY_UNDO), END };
+	short w;
+	for (w = 13; w <= 14; w++) {
+		SET_DEF d = def3(pages, 2);
+		reset();
+		d.list_w = w;
+		script = s;
+		if (setjmp(script_out)) {
+			check(0, "a long name: the script ended with the dialog open");
+			return;
+		}
+		settings_dialog(&d);
+		checkf(!strcmp(name_seen, w == 13 ? "  Optimisatio" : "  Optimisation"), "a list of %d: the page's name %s (%s)", w,
+		       w == 13 ? "cut at 11" : "whole", name_seen);
+	}
+}
+
 int main(void)
 {
 	geometry(8, 16, 0, 0, 17, "EMail: 3 pages, 8x16, 57 x 17");
@@ -1525,6 +1553,7 @@ int main(void)
 	test_example();
 	test_header_example();
 	test_crowded();
+	test_long_name();
 	printf("%d checks, %d failed\n", checks, failed);
 	return failed ? 1 : 0;
 }
