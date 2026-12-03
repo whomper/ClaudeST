@@ -1200,8 +1200,16 @@ class LibraryCommands:
         base, self.base = self.base, None
         real = self.back.check(vp)
         d = self.lib.doc(vp)
-        if d is None or not os.path.isfile(real):
-            raise LibError(550, "no such document")
+        new = d is None or not os.path.isfile(real)
+        if new:
+            # a new document from others' pages ("Save as" an edit, decided 2 Dec
+            # 2026): built here from their masters, never from the Atari's
+            # variant; with BASE 0 only, as a STOR of a new one
+            if base != 0 or os.path.isdir(real):
+                raise LibError(550, "no such document")
+            if not os.path.isdir(os.path.dirname(real)):
+                raise LibError(550, "no such folder")
+            self.lib_new_name(vp)
         self.lib_check_base(vp, base)
         self.reply(150, "send the page list")
         c = self.data()
@@ -1222,6 +1230,8 @@ class LibraryCommands:
             if not m:
                 raise LibError(501, "the page list: a line that isn't one")
             if m.group(1) == "M":
+                if new:
+                    raise LibError(501, "the page list: M for a document that isn't there yet")
                 src = real
             elif m.group(2):
                 src = os.path.join(self.lib.root, AERA, "edit", "%s-%s.pdf" % (token, m.group(2)))

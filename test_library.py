@@ -751,6 +751,56 @@ class LibraryTest(unittest.TestCase):
         self.assertIn("PAGE: from Atari ST Internals.pdf 2", got)
         self.assertEqual([n for n in os.listdir(os.path.join(self.root, ".aera", "edit"))], [])
 
+    def test_edit_as_a_new_document(self):
+        """an edit saved under a new name (decided 2 Dec 2026): SITE EDIT to
+        a path with no document, with BASE 0, builds a new master from the
+        list's masters on the Pi (never the Atari's variant): version 1, a
+        new id, the original unchanged; M has no master there (501); a name
+        taken is 450 already there, as STOR; without BASE 0, 550"""
+        f = self.ftp()
+        d = self.lib.doc("/Manuals/Atari ST Internals.pdf")
+        original = open(os.path.join(self.root, "Manuals", "Atari ST Internals.pdf"), "rb").read()
+        token = f.sendcmd("SITE EDIT BEGIN")[4:]
+        self.store(f, "/.aera/edit/%s-1.pdf" % token, pdf("inserted"))
+        f.sendcmd("SITE BASE 0")
+        conn = f.transfercmd("SITE EDIT %s /Manuals/Atari ST Internals 2.pdf" % token)
+        conn.sendall(b"L %d 1-1\r\nA1 1-1\r\nL %d 2-\r\n" % (d["id"], d["id"]))
+        conn.close()
+        final = f.voidresp()
+        new = self.lib.doc("/Manuals/Atari ST Internals 2.pdf")
+        self.assertEqual(final, "226 stored %d 1 master" % new["id"])
+        self.assertNotEqual(new["id"], d["id"])
+        got = self.get(f, "RETR /Manuals/Atari ST Internals 2.pdf").decode()
+        self.assertIn("PAGE: from Atari ST Internals.pdf 1", got)          # (from the master itself)
+        self.assertIn("PAGE: from %s-1.pdf 1" % token, got)
+        self.assertIn("PAGE: from Atari ST Internals.pdf 2-", got)
+        self.assertEqual(open(os.path.join(self.root, "Manuals", "Atari ST Internals.pdf"), "rb").read(), original)
+        self.assertEqual(self.lib.doc("/Manuals/Atari ST Internals.pdf")["version"], d["version"])
+        # M: no master there
+        token = f.sendcmd("SITE EDIT BEGIN")[4:]
+        f.sendcmd("SITE BASE 0")
+        conn = f.transfercmd("SITE EDIT %s /Manuals/Third.pdf" % token)
+        conn.sendall(b"M 1-1\r\n")
+        conn.close()
+        with self.assertRaises(ftplib.error_perm) as e:
+            f.voidresp()
+        self.assertTrue(str(e.exception).startswith("501"), e.exception)
+        self.assertIsNone(self.lib.doc("/Manuals/Third.pdf"))
+        # a name taken: 450 already there, as STOR
+        f.sendcmd("SITE BASE 0")
+        with self.assertRaises(ftplib.error_temp) as e:
+            f.transfercmd("SITE EDIT %s /Manuals/Atari ST Internals 2.pdf" % token)
+        self.assertEqual(str(e.exception), "450 already there 1")
+        # without BASE 0: no such document
+        with self.assertRaises(ftplib.error_perm) as e:
+            f.transfercmd("SITE EDIT %s /Manuals/Fourth.pdf" % token)
+        self.assertEqual(str(e.exception), "550 no such document")
+        # a name the Library refuses
+        f.sendcmd("SITE BASE 0")
+        with self.assertRaises(ftplib.error_perm) as e:
+            f.transfercmd("SITE EDIT %s /Manuals/Fifth?.pdf" % token)
+        self.assertTrue(str(e.exception).startswith("553"), e.exception)
+
     def test_edit_refused(self):
         f = self.ftp()
         token = f.sendcmd("SITE EDIT BEGIN")[4:]
