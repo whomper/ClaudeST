@@ -12,11 +12,11 @@
  * The geometry is the guidelines' and is not the app's to change (characters of the system font):
  *	list SW 13 (a parameter, 13 unless an app has long page names), SX = SW + 2 = 15 where a page starts,
  *	page PW 42 (44 in EWeb: a parameter), W = SX + PW, H = height (16 or 17 rows; the tallest page,
- *	its heading, the button row and an empty row);
+ *	the button row and an empty row);
  *	row 0 the band " Settings"; the list from row 1 down, a one-pixel line at its right edge (column SW),
  *	its names on rows 2, 4, 6 ..., each a half character (gl_hchar / 2) lower than the step before;
- *	a page: its name on row 2 at column SX, a one-pixel line under it on row 3 (PW - 2 wide), its
- *	settings from row 4, values at column SX + 30 (SET_FX);
+ *	a page: no heading (the list's bar names it; decided 3 Dec 2026), its settings from row 2, values
+ *	at column SX + 30 (SET_FX);
  *	Cancel at W - 24, OK at W - 12, 10 wide, on row H - 2.
  *
  * How an app uses it (EHypView's General page, and a number, as a complete example):
@@ -120,7 +120,7 @@ typedef void (*SET_BUILD)(SETTINGS *s, short x, short y, void *user);
 typedef void (*SET_ACT)(SETTINGS *s, void *user);
 
 typedef struct {
-	const char *name;	/* the page's name: one word of at most 11 characters */
+	const char *name;	/* the page's name: one word of at most 11 characters (list_w - 2 in a list wider than 13) */
 	SET_BUILD build;
 } SET_PAGE;
 

@@ -76,4 +76,42 @@ int filepick_run(const FP_SPEC *spec, char *dir, char recent[FP_RECENT][FP_PATH]
 int filepick_save(const FP_SPEC *spec, char *dir, char recent[FP_RECENT][FP_PATH], char *name, int namelen,
 		  char *path, int pathlen, void (*idle)(void));
 
+/* A place beside the drives (the Library, decided 1 Dec 2026; its screens 2 Dec 2026), given by the app: the
+   dialog has no network code. With filepick_place 0 (the default) the dialog is as before, to the pixel.
+   The place is the drive pop-up's last entry, below a line, once ready() says it answers; its folders are
+   dir and recent[] entries that begin with prefix ("LIB:\\Manuals\\"), and the paths given back too
+   ("LIB:\\Manuals\\Atari ST Internals.pdf"), the app fetching or storing them itself. In the place: one
+   document at a time (All and None hidden), pages in place of size, By name and By date alone, the Name
+   field is find's, searching from the folder shown; in save mode the name may be up to FP_LONG - 1
+   characters (scrolled where the app links field.c), no 8+3 check, the line under the list save_note().
+   An entry of recent[] in the place is passed over while the place isn't ready. Names are the place's own
+   (UTF-8 for the Library): shown() gives what the system font draws ('_' for the rest). All the words are
+   the app's. The place's code is built only with -DFP_PLACES on filepick.c (decided 2 Dec 2026: an app without
+   one keeps the dialog's size, 80 bytes more on a 68000); without it filepick_place isn't there. */
+#define FP_LONG 128
+typedef struct {
+	const char *name;	/* the drive pop-up's: "Library" */
+	const char *button;	/* the drive button's (3 cells): "Lib" */
+	const char *prefix;	/* "LIB:" */
+	const char *find;	/* the field's label and its button: "Find" */
+	const char *found;	/* the line under results, a long and a folder's name: "%ld found, best first. Esc: back
+				   to %s" */
+	const char *bad;	/* the characters a name can't have, and the alert that says so */
+	const char *bad_alert;
+	/* 1 once it answers, 0 not (yet): called every idle turn and before the drive pop-up opens, it
+	   must never wait (a connect is the place's own turns) */
+	int (*ready)(void);
+	/* the folder after the prefix ('\\' at both ends) into d by dl_add and dl_add_doc: 0, or -1 when it
+	   failed (the place's own alert said why; the dialog goes back to a drive) */
+	int (*list)(const char *dir, DLIST *d);
+	/* the documents matching words in dir and under it, from the from'th best, a page of them added to d
+	   with their whole path as the name ("\\Manuals\\Atari ST Internals.pdf") and hit their best page;
+	   *total all there are. 0, or -1 as list() */
+	int (*find_in)(const char *dir, const char *words, int from, DLIST *d, long *total);
+	void (*shown)(const char *name, char *out, int n);
+	const char *(*save_note)(void);	/* save mode: the line under the list */
+	const char *(*propose)(void);	/* save mode: the name proposed in the place (0: the one given) */
+} FP_PLACE;
+extern const FP_PLACE *filepick_place;
+
 #endif

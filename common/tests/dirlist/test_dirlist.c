@@ -207,6 +207,21 @@ int main(void)
 		dl_recent_front(rc[0], sizeof(rc[0]), 4, "C:\\E\\");
 		check(!strcmp(rc[0], "C:\\E\\") && !strcmp(rc[3], "C:\\A\\") && !strcmp(rc[2], "C:\\C\\"), "the oldest goes when it is full");
 	}
+	{
+		/* a place's documents (filepick.h's FP_PLACE): pages and a search's best page kept, a file's own zero,
+		   a count past a short's held at 32767 */
+		DLIST p;
+		dl_init(&p);
+		check(dl_add_doc(&p, "Atari ST Internals.pdf", 126, 12, 0x5a21, 0, 0) &&
+		      dl_add(&p, "LOCAL.PDF", 4096, 0x5a21, 0, 0) && dl_add_doc(&p, "Big.pdf", 70000, 40000, 0x5a21, 0, 0) &&
+		      dl_add_doc(&p, "Manuals", 0, 0, 0x5a21, 0, 1), "documents added");
+		check(p.e[0].pages == 126 && p.e[0].hit == 12 && p.e[0].size == 0, "a document's pages and best page");
+		check(p.e[1].pages == 0 && p.e[1].hit == 0 && p.e[1].size == 4096, "a file's: zero, its size kept");
+		check(p.e[2].pages == 32767 && p.e[2].hit == 32767, "past a short: held at 32767");
+		dl_sort(&p);
+		check(p.nview == 4 && dl_at(&p, 0)->dir, "sorted: the folder first");
+		dl_free(&p);
+	}
 	dl_free(&d);
 	return bad != 0;
 }

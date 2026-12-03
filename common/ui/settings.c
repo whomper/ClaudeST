@@ -433,8 +433,12 @@ static void build(SETTINGS *s)
 	db_add(b, G_BOX, 0, 0, 0x00001171L, s->sw, 1, (short)(0 | (1 << 8)), (short)(s->h - 1));
 	for (k = 0; k < d->npages; k++) {
 		short n = (short)strlen(d->pages[k].name);
-		if (n > 11)
-			n = 11;
+		short most = (short)(s->sw - 2 > 11 ? s->sw - 2 : 11);	/* (11 as before, in any list up to 13;
+										   12 in EPDF's 14: Optimisation) */
+		if (n > most)
+			n = most;
+		if (n > (short)sizeof(s->tabname[0]) - 3)
+			n = (short)sizeof(s->tabname[0]) - 3;
 		memcpy(s->tabname[k], "  ", 2);
 		memcpy(s->tabname[k] + 2, d->pages[k].name, (size_t)n);
 		s->tabname[k][2 + n] = 0;
@@ -451,11 +455,10 @@ static void build(SETTINGS *s)
 		from = b->nobj;
 		s->pfirst[k] = from;
 		s->adding = k;
-		db_text(b, s->sx, 2, d->pages[k - 1].name);
-		db_add(b, G_BOX, 0, 0, 0x00001171L, s->sx, (short)(3 | (2 << 8)), (short)(s->pw - 2), (short)(0 | (1 << 8)));
-		s->row0 = 4;
+		/* no heading over a page: the list's black bar names it already (decided 3 Dec 2026) */
+		s->row0 = 2;
 		if (d->pages[k - 1].build)
-			d->pages[k - 1].build(s, s->sx, 4, d->user);
+			d->pages[k - 1].build(s, s->sx, 2, d->user);
 		for (; from < b->nobj; from++)
 			s->page[from] = (unsigned char)k;
 	}
