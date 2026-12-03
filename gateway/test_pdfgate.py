@@ -456,6 +456,35 @@ class Gate(unittest.TestCase):
         else:
             self.assertEqual((status, body), (401, b"pdfgate: the PDF needs a password\n"))
 
+    @unittest.skipUnless(os.environ.get("AERAPDF"), "AERAPDF names no real aerapdf")
+    def test_real_protected(self):
+        """the real aerapdf (AERAPDF) and real protected PDFs, each kind of
+        the standard security handler (tests/pdf/locked/): 401 without the
+        password and with a wrong one, converted with the user's and with
+        the owner's (decided 1 Dec 2026; R2-R4 with /P unsigned, EPDF 2.53)"""
+        import base64
+        real = os.path.abspath(os.environ["AERAPDF"])
+        fonts = os.path.abspath(os.environ.get("AERAPDF_FONTS", "/usr/share/fonts/truetype/liberation"))
+        locked = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "pdf", "locked")
+        pdfgate.Config.aerapdf, pdfgate.Config.fonts = real, fonts
+        old = pdfgate.Config.seconds
+        pdfgate.Config.seconds = 300
+        try:
+            for kind in ("rc4-40", "rc4-128", "aes-128", "aes-256"):
+                with open(os.path.join(locked, "locked-%s.pdf" % kind), "rb") as f:
+                    data = f.read()
+                need = (401, b"pdfgate: the PDF needs a password\n")
+                self.assertEqual(final(post(self.port, "", data))[::2], need, kind)
+                for pw, want in ((b"wrong-one", 401), (b"q7-zebra", 200), (b"owner-x", 200)):
+                    status, _, body = final(post(self.port, "", data, "X-PDF-Password: %s\r\n" %
+                                                 base64.b64encode(pw).decode()))
+                    self.assertEqual(status, want, (kind, pw, body[:200]))
+                    if want == 200:
+                        self.assertTrue(body.startswith(b"%PDF"), kind)
+                        self.assertNotIn(b"/Encrypt", body, kind)       # (the copy has no password)
+        finally:
+            pdfgate.Config.seconds = old
+
     def test_password_not_base64(self):
         self.assertEqual(final(post(self.port, "", PDF, "X-PDF-Password: *not*\r\n"))[::2],
                          (400, b"pdfgate: the password isn't Base64\n"))

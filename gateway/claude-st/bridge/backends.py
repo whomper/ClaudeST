@@ -1011,7 +1011,7 @@ class ClaudeAiBackend(Backend):
                  s.get("updated_at") or s.get("created_at"), bool(s.get("unread")),
                  code_state(s)) for s in sessions]
 
-    def _code_events(self, session_id, after=None, cap=700, want=20, deadline=None):
+    def _code_events(self, session_id, after=None, cap=700, want=10, deadline=None):
         """The events after AFTER; with no AFTER, the session's latest
         events, enough for WANT messages. A long session holds tens of
         thousands of events (most of them tool calls), so it is read from
