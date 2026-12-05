@@ -6121,6 +6121,19 @@ static void handle_msg(short *msg)
 		   so), else the text, whose the window's sliders are (D37) */
 		ARROW_PANE panes[1];
 		short n = 0, page;
+#ifdef AES_PROFILE
+		{
+			/* each WM_ARROWED handed to the program, and the button then:
+			   a hold the machine saw as a click gives one with the button
+			   up, one dropped by common's gem_emu.c one with it down (the
+			   arrowed check, 5 Dec 2026) */
+			char b[40];
+			short ax, ay, ab, ak;
+			graf_mkstate(&ax, &ay, &ab, &ak);
+			snprintf(b, sizeof(b), "ARROWED %d %d %ld\n", msg[4], ab & 1, tos_ms());
+			nf_debug(b);
+		}
+#endif
 		if (!sb_hidden && nitems > list_rows) {
 			panes[0].r.x = wx;
 			panes[0].r.y = list_y;
