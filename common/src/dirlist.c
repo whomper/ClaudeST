@@ -135,11 +135,13 @@ int dl_add_doc(DLIST *d, const char *name, int pages, int hit, unsigned short da
 	return 1;
 }
 
+/* bytes 0x80 and up (the Atari's accented letters, UTF-8's Hebrew in a place) after the plain letters, not
+   before 'A': read as unsigned (char is signed on the 68000) */
 static int namecmp(const char *a, const char *b)
 {
-	for (; *a && up(*a) == up(*b); a++, b++)
+	for (; *a && up((unsigned char)*a) == up((unsigned char)*b); a++, b++)
 		;
-	return up(*a) - up(*b);
+	return up((unsigned char)*a) - up((unsigned char)*b);
 }
 
 static const char *ext(const char *n)

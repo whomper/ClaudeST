@@ -5,6 +5,7 @@
  * From Claude ST (whomper/ClaudeST), extended for EMail's dialogs, ECal's
  * accessory and iconify, EContact's clipboard and EFTP's VDI cache.
  */
+#define GEM_NO_EMU	/* (evnt_multi_ is this file's own: gem_emu.c wraps it for the apps) */
 #include "tos.h"
 #include "gem.h"
 
@@ -1631,3 +1632,10 @@ short shel_find(char *path)
 	addrin[0] = path;
 	return aes(124, 0, 1, 1, 0);
 }
+
+/* a program that doesn't link gem_emu.o still links (EmuTOS's repeats then not
+   dropped): gem_emu.c's evnt_multi_emu, where linked, takes the place of this
+   alias. A symbol only: no code here moves */
+short evnt_multi_emu(short flags, short clicks, short mask, short state,
+		     unsigned long timer, short *msg, AEVENT *ev)
+	__attribute__((weak, alias("evnt_multi_")));

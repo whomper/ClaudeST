@@ -13,8 +13,12 @@ C:\\FPPLACE.TXT there). Four sessions:
   save   save mode opened in the Library: the place's note under the list, the name it proposes (57
          characters: the field scrolls); a name with '/' refused with the app's alert; a name in the folder
          asks "... is there already. Replace it?"; the proposal saved with ".pdf" added;
-  late   a place that never answers: no Library in the drive pop-up, and a dialog asked to open in it
-         opens on a drive.
+  late   a place that never answers, connecting all the time: the drive pop-up shows its waiting words
+         greyed below a line ("Library (connecting...)"), and a dialog asked to open in it opens on a
+         drive; cancelled, dir is that drive's folder and recent[0] unchanged;
+  gone   a place that gave up (ready() -1): the drives alone in the pop-up, as late was before;
+  lone   as late with no drive's folder among the recent: the drive's root, and the program's empty
+         strings (one merged literal) never written (EPDF 2.55's took the dialog's folder).
 
 Checks the console's calls, each step changes the screen, no CRASH.LOG. A screenshot each step in WORK/shots.
 
@@ -66,6 +70,12 @@ def drive_pop(r, geom, name):
     return run.diff_box(before, after), after
 
 
+def cancel(r, geom):
+    """Cancel clicked (Esc leaves the dialog open)"""
+    x, y, w, h = geom["cancel"]
+    r.click((x + w // 2) * run.SX, (y + h // 2) * run.SY)
+
+
 def session(work, machine, nvdi, prg, display, how):
     run.scale_for(machine)
     r = run.speed.Rig(work, machine, nvdi=nvdi, display=display)
@@ -82,24 +92,50 @@ def session(work, machine, nvdi, prg, display, how):
         prev = shots[name]
 
     try:
-        if not start(r, prg, {"late": "late", "save": "now"}.get(how, "on"), save=how == "save"):
+        if not start(r, prg, {"late": "late", "gone": "gone", "lone": "lone", "save": "now"}.get(how, "on"), save=how == "save"):
             fails.append("the dialog never came")
             return fails, shots
         geom = run.geometry(r.console())
         rowh = geom["type"][3]
         time.sleep(1.5)			# (the place's polls: it answers from its fifth)
-        if how == "late":
-            box, shot = drive_pop(r, geom, "late-drive")
+        if how == "lone":
+            # recent[] holds no drive's folder: the dialog opens on the drive's root; cancelled, the
+            # folder shown comes back in dir and the program's empty strings stay empty
+            cancel(r, geom)
+            if not wait_for(r, "FPT empty"):
+                fails.append("lone: the dialog didn't end")
+            if "FPT list" in r.console():
+                fails.append("lone: a place that never answered was listed")
+            if "FPT empty kept" not in r.console():
+                fails.append("lone: the dialog wrote its folder over the program's empty string")
+            if not any(l.startswith("FPT dir ") and l[8:9] != "L" and l[9:11] == ":\\"
+                       for l in r.console().splitlines()):
+                fails.append("lone: dir isn't the drive's folder shown: %s" %
+                             [l for l in r.console().splitlines() if l.startswith("FPT dir")])
+            print("  lone: %s" % [l for l in r.console().splitlines() if l.startswith(("FPT dir", "FPT empty"))])
+            return fails, shots
+        if how in ("late", "gone"):
+            box, shot = drive_pop(r, geom, how + "-drive")
             r.key("Escape")
             r.still(most=10)
             if "FPT list" in r.console():
                 fails.append("a place that never answered was listed")
             bh = box[1] // run.SY if box else 0
-            # A: B: C: and nothing else: three rows (a Library would add two)
-            if not box or bh > 4 * (rowh + 2) + 6:
-                fails.append("late: the drive pop-up is %s high, the drives' alone %d" % (bh, 3 * (rowh + 2)))
-            print("  late: the drive pop-up %s px high, the dialog on %s" %
-                  (bh, "a drive" if "FPT list" not in r.console() else "the place"))
+            # A: B: C: alone (gone), or with a line and the greyed waiting words (late)
+            if how == "gone" and (not box or bh > 4 * (rowh + 2) + 6):
+                fails.append("gone: the drive pop-up is %s high, the drives' alone %d" % (bh, 3 * (rowh + 2)))
+            if how == "late" and (not box or bh < 5 * (rowh + 2) - 6 or bh > 6 * (rowh + 2) + 6):
+                fails.append("late: the drive pop-up is %s high, the drives' and two rows %d" % (bh, 5 * (rowh + 2)))
+            print("  %s: the drive pop-up %s px high, the dialog on %s" %
+                  (how, bh, "a drive" if "FPT list" not in r.console() else "the place"))
+            cancel(r, geom)		# (the drive's folder the dialog showed back in dir)
+            if not wait_for(r, "FPT empty"):
+                fails.append("%s: the dialog didn't end" % how)
+            if "FPT dir C:\\MUSIC\\LIVE\\; recent C:\\MUSIC\\LIVE\\" not in r.console():
+                fails.append("%s: dir and recent[0]: %s" % (how,
+                             [l for l in r.console().splitlines() if l.startswith("FPT dir")]))
+            if "FPT empty kept" not in r.console():
+                fails.append("%s: the program's empty string written" % how)
             return fails, shots
         if how == "save":
             run.move(r, 5, 5)
@@ -181,7 +217,7 @@ def main():
     work, machine = a[0], a[1]
     prg = os.path.join(HERE, "build", "atari", "FPTEST.PRG")
     fails = []
-    for how in ("open", "result", "save", "late"):
+    for how in [h for h in ("open", "result", "save", "late", "gone", "lone") if h in os.environ.get("FPT_ONLY", h)]:
         f, _ = session(os.path.join(work, how), machine, "--nvdi" in sys.argv, prg, run.DISPLAY, how)
         fails += ["%s: %s" % (how, x) for x in f]
     for f in fails:

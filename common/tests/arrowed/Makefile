@@ -14,7 +14,7 @@ T       := build
 
 $(T)/ARTEST.PRG: $(T)/artest.elf ../../tools/elf2tos.py
 	python3 ../../tools/elf2tos.py $< $@
-$(T)/artest.elf: $(T)/crt0.o $(T)/artest.o $(T)/gem.o $(T)/libc.o $(T)/tos.o $(T)/nf.o
+$(T)/artest.elf: $(T)/crt0.o $(T)/artest.o $(T)/gem.o $(T)/libc.o $(T)/tos.o $(T)/nf.o $(T)/gem_emu.o
 	$(CROSS)gcc $(TLDFLAGS) -o $@ $^ -lgcc
 $(T)/artest.o: artest.c | $(T)
 	$(CROSS)gcc $(TCFLAGS) -c -o $@ $<

@@ -4,10 +4,18 @@
 """ARTEST.PRG (make) in Hatari: run.py WORK [MACHINE] [--busy MS] [--hold MS,...]
 Clicks the window slider's track below the slider, once for each hold
 time (the button held that long; a person's click is 50 to 150 ms), and
-prints what the program was sent for each. A click held up to 200 ms
-must give one WM_ARROWED (TOS 4.04 sent two until common's evnt_multi_
-dropped the second); one held longer may give the AES's repeats.
+prints what the program was sent for each. A click held up to 250 ms
+must give one WM_ARROWED (TOS 4.04 sent two until common's
+evnt_multi_ dropped the second while the button was up, and still two for a
+hold past the program's work, its repeats every 20 ms with no delay; EmuTOS 1.4
+sent four to ten: gem_emu.c drops both's early repeats, 4 Dec 2026); one held
+longer gives the AES's repeats, at most one each 60 ms.
   make && python3 run.py WORK Falcon-4:16 [--busy 300] [--hold 20,120,600]
+  python3 run.py WORK Falcon-4:16 --busy 0 --hold 150,250,300,350,400 --one-upto 400
+      (TOS 4.04, the button held past the program's work: 300, 350 and 400 gave 4, 7 and 11
+      before gem_emu.c took TOS's AES too; one each after; Hatari's 400 ms of the host's
+      are about 175 of the Falcon's)
+  AERA_TOS=emutos python3 run.py WORK Falcon-4:16 --hold 20,60,120,300,600
   python3 run.py WORK ST:mono --y 300    (TOS 1.04: one a click, as ever)"""
 import os, shutil, subprocess, sys, time
 
@@ -23,6 +31,7 @@ def opt(name, default):
 busy = opt("--busy", "0")
 opt_y = opt("--y", "330")
 holds = [int(v) for v in opt("--hold", "20,120").split(",")]
+one_upto = int(opt("--one-upto", "250"))   # (the host's ms: the emulator runs slower than its clock)
 work = os.path.abspath(argv[0])
 machine = argv[1] if len(argv) > 1 else "Falcon:16"
 shutil.rmtree(work, ignore_errors=True)
@@ -70,7 +79,7 @@ try:
         time.sleep(2.5)
         got = lines()[before:]
         n = sum(1 for l in got if l.startswith("ART arrowed"))
-        ok = n == 1 or hold > 200
+        ok = n == 1 or hold > one_upto
         failed += not ok
         print("%s held %4d ms: %d WM_ARROWED  %s" % ("ok  " if ok else "FAIL", hold, n, " | ".join(got)), flush=True)
 finally:
