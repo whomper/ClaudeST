@@ -19,7 +19,7 @@ long nf_on = 1;		/* a test program: NatFeats always (nf.S's is 0) */
 
 int main(void)
 {
-	short win, msg[8], pos = 0, busy = 0, timer = 0, mx, my, mb, ks, x, y, w, h;
+	short win, msg[8], pos = 0, busy = 0, timer = 0, tick = 0, mx, my, mb, ks, x, y, w, h;
 	char line[80];
 	AEVENT ev;
 	u32 t0;
@@ -39,6 +39,13 @@ int main(void)
 		Fclose((short) fh);
 		timer = (short) atoi(b);
 	}
+	fh = Fopen("TICK.TXT", 0);	/* work done at each timer event, ms (ClaudeST's turns on an ST) */
+	if (fh >= 0) {
+		char b[8] = { 0 };
+		Fread((short) fh, 7, b);
+		Fclose((short) fh);
+		tick = (short) atoi(b);
+	}
 	graf_mouse(0, 0);
 	wind_get(0, WF_WORKXYWH, &x, &y, &w, &h);
 	win = wind_create(0x01 | 0x02 | 0x08 | 0x20 | 0x40 | 0x80 | 0x100, x, y, w, h);
@@ -53,8 +60,12 @@ int main(void)
 		/* with a timer, as EPlay waits while it plays: a message, the button let go, or the time */
 		short e = timer ? evnt_multi_(MU_MESAG | MU_BUTTON | MU_TIMER, 1, 1, 0, (unsigned long) timer, msg, &ev)
 				: evnt_multi_(MU_MESAG, 0, 0, 0, 0, msg, &ev);
-		if (!(e & MU_MESAG))
+		if (!(e & MU_MESAG)) {
+			u32 s = tos_ms();
+			while ((e & MU_TIMER) && tos_ms() - s < (u32) tick)
+				;
 			continue;
+		}
 		if (msg[0] == WM_CLOSED)
 			break;
 		if (msg[0] == WM_ARROWED) {
