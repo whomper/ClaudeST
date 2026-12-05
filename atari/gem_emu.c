@@ -41,7 +41,7 @@
 /* all zero at the start (no .data: the program's data stays where it was):
    emu_on 0 not looked at, 1 off, 2 on; window 0, the desktop, sends no
    WM_ARROWED */
-static short emu_on, emu_win, emu_what;
+static short emu_on, emu_win, emu_what, emu_calls;	/* emu_calls: calls since an arrow was handed back, to 2 */
 static u32 emu_first, emu_passed, emu_seen;
 static unsigned long emu_magic;
 
@@ -72,14 +72,19 @@ static int emu_repeat(const short *msg, u32 called)
 	int same = target && now - emu_seen < EMU_GAP;
 
 	emu_seen = now;
-	if (target && now - called < 40) {
-		/* waiting already, the button up: a press over (the program was busy). The button as it is
-		   now, graf_mkstate's: TOS's AES gives mbutton 0 with a message event, so a program that
-		   calls every 20 ms (EPlay's timer) lost a held arrow's every repeat (5 Dec 2026) */
+	if (target && emu_calls == 1 && now - called < 40) {
+		/* waiting already at the first call after the last one handed back, the button up: a press
+		   over (the program was busy with it). Only the first call: a timer's calls in between mean
+		   the program was idle, and a message then is a new click (ClaudeST on TOS 1.04 lost 2 of
+		   12 single clicks to this rule without it, 5 Dec 2026). The button as it is now,
+		   graf_mkstate's: TOS's AES gives mbutton 0 with a message event, so a program waiting for
+		   the release (EPlay) lost a held arrow's every repeat (5 Dec 2026) */
 		short mx, my, mb, ks;
 		graf_mkstate(&mx, &my, &mb, &ks);
-		if (!(mb & 1))
+		if (!(mb & 1)) {
+			emu_calls = 0;	/* (a further leftover is the first again) */
 			return 1;
+		}
 	}
 	if (same && (now - emu_first < EMU_DELAY || now - emu_passed < EMU_EVERY))
 		return 1;
@@ -89,6 +94,7 @@ static int emu_repeat(const short *msg, u32 called)
 		emu_first = now;
 	}
 	emu_passed = now;
+	emu_calls = 0;
 	return 0;
 }
 
@@ -99,7 +105,11 @@ short evnt_multi_emu(short flags, short clicks, short mask, short state,
 		return evnt_multi_(flags, clicks, mask, state, timer, msg, ev);
 	for (;;) {
 		u32 called = tos_ms();
-		short which = evnt_multi_(flags, clicks, mask, state, timer, msg, ev);
+		short which;
+
+		if (emu_calls < 2)
+			emu_calls++;
+		which = evnt_multi_(flags, clicks, mask, state, timer, msg, ev);
 
 		if (!(which & MU_MESAG) || msg[0] != WM_ARROWED || !emu_repeat(msg, called))
 			return which;

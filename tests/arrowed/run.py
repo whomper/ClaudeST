@@ -32,7 +32,8 @@ def opt(name, default):
         i = argv.index(name); v = argv[i + 1]; del argv[i:i + 2]; return v
     return default
 busy = opt("--busy", "0")
-timer = opt("--timer", "0")   # a timer in each call (EPlay plays with 20 ms)
+timer = opt("--timer", "0")
+tick = opt("--tick", "0")   # ms of work at each timer event (ClaudeST on an ST)
 held_min = int(opt("--held-min", "0"))   # a hold past --one-upto must repeat at least so often
 opt_y = opt("--y", "330")
 holds = [int(v) for v in opt("--hold", "20,120").split(",")]
@@ -45,6 +46,7 @@ os.makedirs(hd)
 shutil.copy(os.path.join(HERE, "build", "ARTEST.PRG"), hd)
 open(os.path.join(hd, "BUSY.TXT"), "w").write(busy)
 open(os.path.join(hd, "TIMER.TXT"), "w").write(timer)
+open(os.path.join(hd, "TICK.TXT"), "w").write(tick)
 m = machines.Machine(machine, hd)
 display = ":94"
 machines.xvfb(display)
