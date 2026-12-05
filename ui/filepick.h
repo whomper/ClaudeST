@@ -48,7 +48,7 @@ typedef struct {
    ONE file at a time on plain TOS (and on MiNT's and MagiC's, which are the same call): take() is called once, with
    the folder and the name, and 1 is returned, or 0 on Cancel. The folder is left in dir and put first in recent[]
    as the dialog does. The selector shows every file in the folder (the AES has one mask; the app's types are not
-   applied), and idle() is not called while it is open. A folder cannot be chosen. The app sets the flag from its
+   applied), and idle() is not called while it is open. A folder cannot be chosen (filepick_folder can). The app sets the flag from its
    Settings before each call, or once at its start. */
 extern short filepick_system;
 
@@ -76,9 +76,23 @@ int filepick_run(const FP_SPEC *spec, char *dir, char recent[FP_RECENT][FP_PATH]
 int filepick_save(const FP_SPEC *spec, char *dir, char recent[FP_RECENT][FP_PATH], char *name, int namelen,
 		  char *path, int pathlen, void (*idle)(void));
 
+/* The same dialog to choose a folder (decided 3 Dec 2026: EConvert's Write to..., the family's target folders):
+   the default button, FP_CHOOSE_OK, takes the folder shown; a double click or Return on a folder opens it (Return
+   again, or Choose, takes it); files are shown greyed and can't be chosen (FP_FOLDER_FILES 0: hidden, the Type
+   pop-up "Folders" alone); one folder row at a time, All and None hidden. 1 with the folder, ending in '\', in
+   path (and in dir, and first in recent[]), 0 when cancelled; in a place the folder with its prefix
+   ("LIB:\Manuals\"), through the place's list() as for files. idle() as filepick_run's. With filepick_system set,
+   the AES's selector: the folder of the file chosen, or of its path line when only a folder was given. Built
+   with -DFP_FOLDERS on filepick.c (and -DFP_PLACES for a place); without it it isn't there, nor its bytes. */
+#define FP_CHOOSE_OK "Choose"		/* the button's word (decided 3 Dec 2026) */
+#define FP_FOLDER_FILES 1		/* 1: files shown greyed (decided 3 Dec 2026); 0: hidden */
+int filepick_folder(const FP_SPEC *spec, char *dir, char recent[FP_RECENT][FP_PATH], char *path, int pathlen,
+		    void (*idle)(void));
+
 /* A place beside the drives (the Library, decided 1 Dec 2026; its screens 2 Dec 2026), given by the app: the
    dialog has no network code. With filepick_place 0 (the default) the dialog is as before, to the pixel.
-   The place is the drive pop-up's last entry, below a line, once ready() says it answers; its folders are
+   The place is the drive pop-up's last entry, below a line, once ready() says it answers (greyed with
+   the place's waiting words while it connects); its folders are
    dir and recent[] entries that begin with prefix ("LIB:\\Manuals\\"), and the paths given back too
    ("LIB:\\Manuals\\Atari ST Internals.pdf"), the app fetching or storing them itself. In the place: one
    document at a time (All and None hidden), pages in place of size, By name and By date alone, the Name
@@ -98,8 +112,9 @@ typedef struct {
 				   to %s" */
 	const char *bad;	/* the characters a name can't have, and the alert that says so */
 	const char *bad_alert;
-	/* 1 once it answers, 0 not (yet): called every idle turn and before the drive pop-up opens, it
-	   must never wait (a connect is the place's own turns) */
+	/* 1 once it answers, 0 while it is connecting, -1 when it isn't there (none set up, or it gave up:
+	   the place's own timeout): called every idle turn and before the drive pop-up opens, it must never
+	   wait (a connect is the place's own turns) */
 	int (*ready)(void);
 	/* the folder after the prefix ('\\' at both ends) into d by dl_add and dl_add_doc: 0, or -1 when it
 	   failed (the place's own alert said why; the dialog goes back to a drive) */
@@ -111,6 +126,9 @@ typedef struct {
 	void (*shown)(const char *name, char *out, int n);
 	const char *(*save_note)(void);	/* save mode: the line under the list */
 	const char *(*propose)(void);	/* save mode: the name proposed in the place (0: the one given) */
+	/* the drive pop-up's entry while ready() is 0, greyed below the line: "Library (connecting...)"
+	   (decided 4 Dec 2026); 0: nothing shown till it answers, as before */
+	const char *waiting;
 } FP_PLACE;
 extern const FP_PLACE *filepick_place;
 

@@ -280,8 +280,18 @@ short wind_set_str(short h, short field, const char *s);
 short wind_update(short mode);
 short wind_calc(short type, short kind, short x, short y, short w, short h,
 		short *ox, short *oy, short *ow, short *oh);
+/* the apps' evnt_multi_ is gem_emu.c's evnt_multi_emu (EmuTOS's repeats of a
+   click on an arrow or track dropped; link gem_emu.o after the program's
+   others), by the symbol's name: no macro, so an app's own macro for
+   evnt_multi_ (EWeb's profiling build) still works. gem.c and gem_emu.c
+   define GEM_NO_EMU and see gem.c's own */
+#ifdef GEM_NO_EMU
 short evnt_multi_(short flags, short clicks, short mask, short state,
 		  unsigned long timer, short *msg, AEVENT *ev);
+#else
+short evnt_multi_(short flags, short clicks, short mask, short state,
+		  unsigned long timer, short *msg, AEVENT *ev) __asm__("evnt_multi_emu");
+#endif
 
 /* VDI */
 short v_opnvwk_(short phys, short *work_out);

@@ -222,6 +222,19 @@ int main(void)
 		check(p.nview == 4 && dl_at(&p, 0)->dir, "sorted: the folder first");
 		dl_free(&p);
 	}
+	{	/* bytes 0x80 and up after the plain letters: an Atari a-umlaut, UTF-8's Hebrew lead byte */
+		DLIST h;
+		dl_init(&h);
+		dl_add(&h, "\x84RGER.TXT", 1, 0, 0, 0);
+		dl_add(&h, "ZEBRA.TXT", 1, 0, 0, 0);
+		dl_add(&h, "\xD7\x90LEF", 1, 0, 0, 0);
+		dl_add(&h, "apple.txt", 1, 0, 0, 0);
+		dl_sort(&h);
+		check(!strcmp(dl_at(&h, 0)->name, "apple.txt") && !strcmp(dl_at(&h, 1)->name, "ZEBRA.TXT") &&
+		      !strcmp(dl_at(&h, 2)->name, "\x84RGER.TXT") && !strcmp(dl_at(&h, 3)->name, "\xD7\x90LEF"),
+		      "names with bytes 0x80 and up after Z");
+		dl_free(&h);
+	}
 	dl_free(&d);
 	return bad != 0;
 }
