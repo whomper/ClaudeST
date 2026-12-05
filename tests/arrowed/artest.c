@@ -19,7 +19,7 @@ long nf_on = 1;		/* a test program: NatFeats always (nf.S's is 0) */
 
 int main(void)
 {
-	short win, msg[8], pos = 0, busy = 0, mx, my, mb, ks, x, y, w, h;
+	short win, msg[8], pos = 0, busy = 0, timer = 0, mx, my, mb, ks, x, y, w, h;
 	char line[80];
 	AEVENT ev;
 	u32 t0;
@@ -32,6 +32,13 @@ int main(void)
 		Fclose((short) fh);
 		busy = (short) atoi(b);
 	}
+	fh = Fopen("TIMER.TXT", 0);	/* a timer in each call, as an app that plays or animates (EPlay's 20 ms) */
+	if (fh >= 0) {
+		char b[8] = { 0 };
+		Fread((short) fh, 7, b);
+		Fclose((short) fh);
+		timer = (short) atoi(b);
+	}
 	graf_mouse(0, 0);
 	wind_get(0, WF_WORKXYWH, &x, &y, &w, &h);
 	win = wind_create(0x01 | 0x02 | 0x08 | 0x20 | 0x40 | 0x80 | 0x100, x, y, w, h);
@@ -40,10 +47,12 @@ int main(void)
 	wind_set(win, WF_VSLSIZE, 100, 0, 0, 0);
 	wind_set(win, WF_VSLIDE, pos, 0, 0, 0);
 	t0 = tos_ms();
-	snprintf(line, sizeof(line), "ART ready busy %d\n", busy);
+	snprintf(line, sizeof(line), "ART ready busy %d timer %d\n", busy, timer);
 	nf_debug(line);
 	for (;;) {
-		short e = evnt_multi_(MU_MESAG, 0, 0, 0, 0, msg, &ev);
+		/* with a timer, as EPlay waits while it plays: a message, the button let go, or the time */
+		short e = timer ? evnt_multi_(MU_MESAG | MU_BUTTON | MU_TIMER, 1, 1, 0, (unsigned long) timer, msg, &ev)
+				: evnt_multi_(MU_MESAG, 0, 0, 0, 0, msg, &ev);
 		if (!(e & MU_MESAG))
 			continue;
 		if (msg[0] == WM_CLOSED)

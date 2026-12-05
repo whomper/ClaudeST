@@ -65,15 +65,22 @@ static int emu_arrows(void)
 }
 
 /* 1 when this WM_ARROWED is one of the AES's early or fast repeats, to be dropped */
-static int emu_repeat(const short *msg, short button, u32 called)
+static int emu_repeat(const short *msg, u32 called)
 {
 	u32 now = tos_ms();
 	int target = msg[3] == emu_win && msg[4] == emu_what;
 	int same = target && now - emu_seen < EMU_GAP;
 
 	emu_seen = now;
-	if (target && !(button & 1) && now - called < 40)
-		return 1;	/* waiting already, the button up: a press over (the program was busy) */
+	if (target && now - called < 40) {
+		/* waiting already, the button up: a press over (the program was busy). The button as it is
+		   now, graf_mkstate's: TOS's AES gives mbutton 0 with a message event, so a program that
+		   calls every 20 ms (EPlay's timer) lost a held arrow's every repeat (5 Dec 2026) */
+		short mx, my, mb, ks;
+		graf_mkstate(&mx, &my, &mb, &ks);
+		if (!(mb & 1))
+			return 1;
+	}
 	if (same && (now - emu_first < EMU_DELAY || now - emu_passed < EMU_EVERY))
 		return 1;
 	if (!same) {
@@ -94,7 +101,7 @@ short evnt_multi_emu(short flags, short clicks, short mask, short state,
 		u32 called = tos_ms();
 		short which = evnt_multi_(flags, clicks, mask, state, timer, msg, ev);
 
-		if (!(which & MU_MESAG) || msg[0] != WM_ARROWED || !emu_repeat(msg, ev->mbutton, called))
+		if (!(which & MU_MESAG) || msg[0] != WM_ARROWED || !emu_repeat(msg, called))
 			return which;
 		if (which & ~MU_MESAG)
 			return ev->which = (short)(which & ~MU_MESAG);

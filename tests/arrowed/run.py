@@ -15,6 +15,9 @@ longer gives the AES's repeats, at most one each 60 ms.
       (TOS 4.04, the button held past the program's work: 300, 350 and 400 gave 4, 7 and 11
       before gem_emu.c took TOS's AES too; one each after; Hatari's 400 ms of the host's
       are about 175 of the Falcon's)
+  python3 run.py WORK Falcon-4:16 --timer 20 --hold 120,1500 --held-min 10
+      (a program that waits as EPlay does, MU_BUTTON for the release and a 20 ms timer: a click one step, a held arrow repeats; gem_emu.c dropped
+      every repeat until it read the button with graf_mkstate, 5 Dec 2026)
   AERA_TOS=emutos python3 run.py WORK Falcon-4:16 --hold 20,60,120,300,600
   python3 run.py WORK ST:mono --y 300    (TOS 1.04: one a click, as ever)"""
 import os, shutil, subprocess, sys, time
@@ -29,6 +32,8 @@ def opt(name, default):
         i = argv.index(name); v = argv[i + 1]; del argv[i:i + 2]; return v
     return default
 busy = opt("--busy", "0")
+timer = opt("--timer", "0")   # a timer in each call (EPlay plays with 20 ms)
+held_min = int(opt("--held-min", "0"))   # a hold past --one-upto must repeat at least so often
 opt_y = opt("--y", "330")
 holds = [int(v) for v in opt("--hold", "20,120").split(",")]
 one_upto = int(opt("--one-upto", "250"))   # (the host's ms: the emulator runs slower than its clock)
@@ -39,6 +44,7 @@ hd = os.path.join(work, "hd")
 os.makedirs(hd)
 shutil.copy(os.path.join(HERE, "build", "ARTEST.PRG"), hd)
 open(os.path.join(hd, "BUSY.TXT"), "w").write(busy)
+open(os.path.join(hd, "TIMER.TXT"), "w").write(timer)
 m = machines.Machine(machine, hd)
 display = ":94"
 machines.xvfb(display)
@@ -79,7 +85,7 @@ try:
         time.sleep(2.5)
         got = lines()[before:]
         n = sum(1 for l in got if l.startswith("ART arrowed"))
-        ok = n == 1 or hold > one_upto
+        ok = n == 1 if hold <= one_upto else n >= held_min
         failed += not ok
         print("%s held %4d ms: %d WM_ARROWED  %s" % ("ok  " if ok else "FAIL", hold, n, " | ".join(got)), flush=True)
 finally:
