@@ -39,7 +39,7 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
 - **Only formal releases leave the build machine.** The owner gets vX.Y releases made by the Release
   workflow from `main`, nothing else: no test builds, no CI artifacts, no builds
   from a branch. Work lands on `main`; to try a fix on real hardware, release it. A fault found after a
-  release (by a user, the hub or the owner) is fixed forward in the next release; the old release stays, and
+  release (by a user, the AERA Orchestrator or the owner) is fixed forward in the next release; the old release stays, and
   the new one's notes say in one line what it fixes (no revert, no "withdrawn" notice).
 - **The regression gate** (17 Nov 2026; the guidelines 1.2, AERA-Atari a22574e;
   `standards/TEST-MATRIX.md`'s gate table): "we need to be extra careful with regression issues as there
@@ -64,7 +64,7 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
      one interleaved pair each (the minimum of each), a second and third only for a row the first flags,
      the timed build at the shipped layout (`make prof`: `common/tools/profpad.py`): no row slower beyond
      one tick (5 ms) on any; a slower row is fixed first, and only the owner accepts one;
-  4. the candidate commit with the results to the hub, which runs the family check and answers with go or
+  4. the candidate commit with the results to the AERA Orchestrator, which runs the family check and answers with go or
      the faults it found.
 
   Only then is it released. **A fault a user reports becomes a case in the rigs** in the same release
@@ -72,18 +72,22 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
 - **Fewer releases, each carrying more** (decided 26 Nov 2026; guidelines 1.2, AERA-Atari 9da7632): no
   release for every single fix or feature. Changes gather on `main` and go out together when a body of work
   is complete (the fixes known by then and the phase's features), as one candidate through the gate and the
-  hub's family check. Only a fault that loses or damages data, a security fault, or a crash or breakage that
+  AERA Orchestrator's family check. Only a fault that loses or damages data, a security fault, or a crash or breakage that
   stops users working goes out on its own at once, with only that fix, and its notes say why. A fault a user
   reports is fixed with its rig case and rides the next release unless it is one of those. Docs and rig
-  changes need no release; the hub's shared fixes ride the next release unless the hub names one as the
+  changes need no release; the AERA Orchestrator's shared fixes ride the next release unless the AERA Orchestrator names one as the
   exception. Nothing known is left in a queue behind a release (decided 26 Nov 2026; AERA-Atari bf0b8d5,
   c8429a7): a candidate takes every known fault and pending item this session can finish within a few
-  days, and its message to the hub lists what was left out and why (the hub checks that list before its
+  days, and its message to the AERA Orchestrator lists what was left out and why (the AERA Orchestrator checks that list before its
   go). A reported fault that is waiting goes into the release being prepared, not the one after. In
   maintenance this decides what a release carries, not whether there is one.
+- **A feature ships whole** (decided 6 Dec 2026; guidelines 1.2, AERA-Atari fc654ca): a body of work is
+  never split across releases to get part of it out sooner, and this session never proposes such a split. A
+  feature goes out complete, with the fixes made meanwhile, in one release. Only a fault that loses data, a
+  security fault or a crash still goes out on its own (Fewer releases, above).
 - **Releases go out without asking the owner** (decided 23 Oct 2026; guidelines 1.2) once a body of work
-  on `main` is ready, the gate above has passed and the hub said go. Then give the owner the link in one line, with anything the owner has to
-  do, and send the hub the link.
+  on `main` is ready, the gate above has passed and the AERA Orchestrator said go. Then give the owner the link in one line, with anything the owner has to
+  do, and send the AERA Orchestrator the link.
 - **Who decides what** (31 Oct 2026; the guidelines' "Who decides what"). The owner's part, put
   to the owner before the work as a decision with a short context:
   - new programs and ideas, their core capabilities, and how they work with the other programs;
@@ -92,7 +96,7 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
   - phases: work stays inside the phase the owner approved; at its end, one phase report (what it set out
     to do, what was done with the release links, what is left, the next phase as a proposal), and
     the next phase starts when the owner says so;
-  - priorities and conflicts between programs or sessions (through the hub, with its options and
+  - priorities and conflicts between programs or sessions (through the AERA Orchestrator, with its options and
     recommendation);
   - packages on the Pi and ports.
 
@@ -101,7 +105,7 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
 - **ClaudeST's tests run ClaudeST alone** (8 Nov 2026; guidelines 1.2, AERA-Atari 76417f7):
   make test, the bridge's tests and the Hatari rigs load, start and fetch no other AERA program or
   accessory (no `getrelease.py`). What ClaudeST does with another (the Help key and EHypView, the
-  family) is tested against a stand-in this repo owns, or by the hub's family checks (acc_all.py,
+  family) is tested against a stand-in this repo owns, or by the AERA Orchestrator's family checks (acc_all.py,
   joint scenarios). FAKESTNG.PRG (common's test stand-in for STinG) and NVDI are not AERA programs.
 - **Every new source file starts with the SPDX line and copyright** (see any `.c` file); a generator
   writes them into the files it makes.
@@ -130,22 +134,22 @@ ClaudeST is in maintenance mode while EWeb, EPDF and EPlay go to 1.0 (AERA-Atari
 section 8, and AERA-Atari 8ddb463). Decided 17 Nov 2026: maintenance does not mean faults are left in place.
 Until the owner ends it:
 - No new features and no speed rounds of ClaudeST's own (13 Nov 2026).
-- **Every family rule holds for ClaudeST as for the focus apps.** The hub notifies ClaudeST of each new or changed
+- **Every family rule holds for ClaudeST as for the focus apps.** The AERA Orchestrator notifies ClaudeST of each new or changed
   rule and each shared fix; ClaudeST takes them (the rules in its code, the shared code by a `common/` sync).
   Section 8's table ("Where each app stands") is ClaudeST's work list: each row it does not meet is fixed, or
-  the commit that meets it goes to the hub to tick.
-- Whether a change needs a release of its own is reviewed with the owner through the hub; a fault fix rides
+  the commit that meets it goes to the AERA Orchestrator to tick.
+- Whether a change needs a release of its own is reviewed with the owner through the AERA Orchestrator; a fault fix rides
   the next release unless it is one of the faults that go out at once (Fewer releases, above).
-- Before any release, send the hub the candidate commit with the checks and wait for its go from the family
+- Before any release, send the AERA Orchestrator the candidate commit with the checks and wait for its go from the family
   check (TOS 1.04 and 4.04, NVDI); releasing first and checking after is not for ClaudeST.
-- Nothing runs in the background; the session waits for the owner or the hub between tasks.
+- Nothing runs in the background; the session waits for the owner or the AERA Orchestrator between tasks.
 
 ## Talking with the owner
 
 - No progress or in-between messages: write only when the owner has a decision to make, with short context
   and the decision.
 - Findings: the information, your assessment and what the owner should do. Nothing more.
-- Messages to the hub session stay complete, with the evidence.
+- Messages to the AERA Orchestrator session stay complete, with the evidence.
 
 ## ClaudeST
 
