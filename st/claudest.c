@@ -313,6 +313,22 @@ static short txlen;
    as many as claude.ai takes in a chat */
 #define MAXATT 20
 static char att_name[MAXATT][14];
+
+/* New chat, Search chats, Attach file... and Account... while Claude
+   replies too (decided 6 Dec 2026; they were greyed, D19, from before the
+   bridge took a line from the Atari during a reply). New chat and Account
+   empty the pane: what the bridge still sends of the reply before goes by
+   unshown, its lines until the reply's end (Y 0), then its title and id
+   until that command's end (S) */
+static short drop_old;
+
+/* a file chosen while a chat's reply comes in waits for its end: the
+   bridge reads nothing from the Atari until then (a Code session's reply
+   it leaves at once), and a big file's lines would fill the connection
+   both ways. Return waits for them too, so the message takes them */
+static char held[MAXATT][128];
+static short held_n, held_send, open_code;
+
 static short natt;
 
 static char rxline[1200];
@@ -372,7 +388,6 @@ static void quit_step(const char *what)
 	Fclose((short)fh);
 }
 static void say_notice(const char *s);
-static void busy_menu(void);
 static char *put_num(char *p, u16 v);
 
 /* ------------------------------------------------------------------ */
@@ -540,11 +555,12 @@ static void tcp_lost(short code)
 	tcp_cn = -1;
 	online = 0;
 	phase = PH_NONE;
-	if (busy) {			/* no reply comes now: the commands back */
+	if (busy) {			/* no reply comes now */
 		busy = 0;
-		busy_menu();
 		dirty |= D_TITLE | D_INPUT;
 	}
+	drop_old = 0;
+	held_n = held_send = 0;
 	strcpy(msg, "Offline: ");
 	strlcpy_(msg + 9, sting_error(code), sizeof(msg) - 9);
 	set_status(msg);
@@ -1789,7 +1805,7 @@ static void draw_title(void)
 	text_bidi(tx, ty0, chat_title, n, 1, 1, 0);
 	{
 		/* a notice from the bridge, or "thinking...", right-aligned */
-		const char *t = notice[0] && !list_loading ? notice : busy ? "thinking..." : 0;
+		const char *t = notice[0] && !list_loading ? notice : busy && !drop_old ? "thinking..." : 0;
 		short tl = t ? strlen(t) : 0;
 		if (t && tl <= maxc - n - 1)	/* whole, or not at all */
 			text(xr - (tl + 1) * cw, ty0, t, tl, 2, 1);
@@ -2171,16 +2187,21 @@ static void draw_input(void)
 	line(x2, y2, x1, y2, 1);
 	line(x1, y2, x1, y1, 1);
 	text(tx0, tyy, prompt, pl, 1, 1);
-	if (natt && !search_mode) {
-		/* what is attached: [NAME.TXT] or [3 files], before the text */
+	if ((natt || held_n) && !search_mode) {
+		/* what is attached, or waits for the reply's end: [NAME.TXT] or
+		   [3 files], before the text */
 		char a[20];
 		short n;
-		if (natt == 1) {
+		if (natt + held_n == 1) {
+			const char *nm = natt ? att_name[0] : held[0], *q;
+			for (q = nm; *q; q++)
+				if (*q == '\\' || *q == ':')
+					nm = q + 1;
 			strcpy(a, "[");
-			strcat(a, att_name[0]);
+			strlcpy_(a + 1, nm, 14);
 			strcat(a, "] ");
 		} else {
-			*put_num(a + 1, natt) = 0;
+			*put_num(a + 1, natt + held_n) = 0;
 			a[0] = '[';
 			strcat(a, " files] ");
 		}
@@ -2192,7 +2213,8 @@ static void draw_input(void)
 		}
 	}
 	if (inlen == 0 && !search_mode) {
-		const char *ph = busy ? "Claude is replying..." : natt ? "Return sends it" : "Reply to Claude...";
+		const char *ph = held_n ? "sent when Claude has answered" : busy && !drop_old ? "Claude is replying..." :
+				 natt ? "Return sends it" : "Reply to Claude...";
 		short n = strlen(ph);
 		if (n > avail)
 			n = avail;
@@ -2484,27 +2506,6 @@ static void answer_show(short id, short button)
 	wind_set(win, WF_TOP, 0, 0, 0, 0);
 }
 
-/* while Claude replies, the commands that would start another job are
-   greyed, and their keys do nothing (the guidelines, 3.1; D19): New chat,
-   Search chats, Attach file..., Account... Reconnect stays, the way out.
-   Items, not titles: the AES draws them only as their menu drops down, so
-   their state is set in the tree itself (menu_ienable, four AES calls,
-   cost a reply's first turn 20 ms on an ST) */
-static void busy_menu(void)
-{
-	static const int cmds[] = { C_NEW, C_FIND, C_ATTACH, C_ACCT };
-	short i;
-	for (i = 0; i < 4; i++) {
-		short o = mbar_object(&mb, cmds[i]);
-		if (o >= 0) {
-			if (busy)
-				mb.tree[o].ob_state |= DISABLED;
-			else
-				mb.tree[o].ob_state &= ~DISABLED;
-		}
-	}
-}
-
 static void answered(void)
 {
 	short top, d;
@@ -2545,6 +2546,15 @@ static void handle_line(char *s)
 		} else if (strchr("CRMPHgcBZ", c)) {
 			return;
 		}
+	}
+
+	if (drop_old) {		/* New chat or Account while a reply came in */
+		if (c == 'S')
+			drop_old = 0;
+		else if (drop_old == 1 && c == 'Y' && n > 1 && f[1][0] == '0')
+			drop_old = 2;
+		else if (drop_old == 1 ? strchr("CRMPHgcBZT", c) != 0 : c == 'C' || c == 'T')
+			return;
 	}
 
 	if (draining && (c == 'S' || c == 'Y')) {
@@ -2799,10 +2809,8 @@ static void handle_line(char *s)
 		{
 			short was = busy;
 			busy = n > 1 && f[1][0] == '1';
-			if (was && !busy)
+			if (was && !busy && drop_old != 2)
 				answered();
-			if (busy != was)
-				busy_menu();
 			if (busy && phase == PH_SEND)
 				set_phase(PH_WORK);
 			else if (!busy)
@@ -3428,8 +3436,8 @@ static void set_window_name(void)
 
 static void do_new_chat(void)
 {
-	if (busy)
-		return;		/* greyed while Claude replies (D19) */
+	drop_old = busy;	/* the reply before goes by unshown */
+	open_code = 0;
 	search_mode = 0;
 	cur_id[0] = 0;
 	strcpy(chat_title, "New chat");
@@ -3446,6 +3454,7 @@ static void do_new_chat(void)
 static void clear_context(const char *title, const char *hint)
 {
 	cur_id[0] = 0;
+	open_code = 0;
 	strlcpy_(chat_title, title, sizeof(chat_title));
 	clear_text();
 	begin_message('I');
@@ -3458,8 +3467,7 @@ static void clear_context(const char *title, const char *hint)
 /* the Account page: plan, usage and when it resets, account details */
 static void do_account(void)
 {
-	if (busy)
-		return;		/* greyed while Claude replies (D19) */
+	drop_old = busy;	/* the reply before goes by unshown */
 	search_mode = 0;
 	clear_context("Account", "Asking claude.ai about your account...");
 	tx_cmd("ACCOUNT", 0, 0);
@@ -3467,8 +3475,6 @@ static void do_account(void)
 
 static void do_search(void)
 {
-	if (busy)
-		return;		/* greyed while Claude replies (D19) */
 	search_mode = 1;
 	nav_pending = -1;
 	inlen = in_cur = in_start = 0;
@@ -3532,8 +3538,13 @@ static void attach_file(const char *path)
 		alert(1, "[1][ClaudeST isn't connected|to the Gateway, so it can't|attach a file now.][ OK ]");
 		return;
 	}
-	if (busy) {
-		alert(1, "[1][Claude is answering: attach|the file when it's done.][ OK ]");
+	if (busy && !open_code) {	/* a chat's reply: after its end */
+		if (held_n + natt >= MAXATT) {
+			alert(1, "[1][claude.ai takes up to 20|files in a chat.][ OK ]");
+			return;
+		}
+		strlcpy_(held[held_n++], path, sizeof(held[0]));
+		dirty |= D_INPUT;
 		return;
 	}
 	if (natt >= MAXATT) {
@@ -3628,8 +3639,6 @@ static void attach_file(const char *path)
 /* File > Attach file...: the GEM file selector, in the current folder */
 static void choose_attach(void)
 {
-	if (busy)
-		return;		/* greyed while Claude replies (D19) */
 	static char path[160], file[16];
 	short drv = (short)Dgetdrv(), button = 0, i;
 	char full[180], *p;
@@ -3675,6 +3684,12 @@ static void submit(void)
 		tx_cmd("FIND", input, 0);
 		search_mode = 0;
 		dirty |= D_SIDEBAR;
+	} else if (held_n) {	/* the files first, after the reply */
+		held_send = 1;
+		strcpy(notice, "Sent when Claude has answered");
+		notice_until = ticks + 250;
+		dirty |= D_TITLE;
+		return;
 	} else if (inlen > 0 || natt) {
 		if (fresh) {		/* not into the chat from our last run */
 			tx_cmd("NEW", "QUIET", 0);
@@ -3689,6 +3704,20 @@ static void submit(void)
 	inlen = in_cur = in_start = 0;
 	input[0] = 0;
 	dirty |= D_INPUT;
+}
+
+/* the files chosen while a chat's reply came in, now it has ended; then
+   the message, if Return was pressed meanwhile */
+static void send_held(void)
+{
+	short i, n = held_n;
+	held_n = 0;
+	for (i = 0; i < n && online; i++)
+		attach_file(held[i]);
+	if (held_send) {
+		held_send = 0;
+		submit();
+	}
 }
 
 static void open_item(short i)
@@ -3717,6 +3746,7 @@ static void open_item(short i)
 		/* the bridge stays in the project, so a new chat is created there */
 	}
 	if (!strcmp(kind, "CHAT") || !strcmp(kind, "CODE")) {
+		open_code = !strcmp(kind, "CODE");
 		strlcpy_(cur_id, it->id, sizeof(cur_id));
 		strlcpy_(want_id, it->id, sizeof(want_id));
 		open_wait = 1;
@@ -5798,6 +5828,13 @@ static void handle_key(short kstate, short kr)
 		dirty |= D_INPUT;
 		return;
 	}
+	if (ascii == 0x08 && !inlen && held_n && !search_mode) {
+		held_n--;		/* one waiting for the reply's end: never sent */
+		if (!held_n)
+			held_send = 0;
+		dirty |= D_INPUT;
+		return;
+	}
 	if (ascii == 0x08 && !inlen && natt && !search_mode) {
 		/* Backspace on an empty line: the last attached file goes; the
 		   bridge says so with an a line, which takes it off the list */
@@ -6466,6 +6503,8 @@ int app_main(void)
 			}
 		}
 		poll_link();
+		if ((held_n || held_send) && !busy)
+			send_held();
 		if (notice[0] && ticks > notice_until) {
 			notice[0] = 0;
 			dirty |= D_TITLE | D_SIDEBAR;

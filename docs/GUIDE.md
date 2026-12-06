@@ -283,10 +283,14 @@ Replies still come in while it is iconified.
   each new step is shown as it comes, stopping at its own first line only
   when it alone is longer than the pane. A chat or session you open is
   taken in while *Loading…* shows, then shown at its end in one go.
-- **While Claude answers,** **New chat**, **Search chats**,
-  **Attach file…** and **Account…** are greyed, and their keys do
-  nothing, until the reply is in. **Reconnect** stays, the way out of a
-  reply that doesn't come.
+- **While Claude answers,** everything still works: type and send,
+  open another chat, **New chat**, **Search chats**, **Attach file…**
+  and **Account…**. A new chat or the Account page shows nothing more of
+  the reply; on claude.ai it runs to its end. A Claude Code session is
+  left to work on at once; in a chat, the command waits for the reply's
+  end on the Gateway, so a new chat's first message or the Account page
+  comes once it is in. A file attached meanwhile shows in the reply line
+  with *sent when Claude has answered*, and goes with your message then.
 
 ## Chats, projects and search
 
@@ -457,6 +461,10 @@ title bar), and the reply line shows it: `[NOTES.TXT]`, or `[2 files]`.
 Type your message and press `Return`, or press `Return` on the empty
 line to send the files alone. The message shows a grey **Attached**
 line for each file, and so do messages with files in chats you open.
+While Claude answers in a chat, a file you pick waits: the reply line
+shows it with *sent when Claude has answered*, and it goes, with your
+message if you pressed `Return`, once the reply is in. `Backspace` on
+the empty line takes it off.
 
 - **What can go:** any file, as on the website: text, pictures, PDFs,
   programs, archives. The limits are claude.ai's: up to 20 files in a

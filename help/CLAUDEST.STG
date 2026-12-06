@@ -199,8 +199,10 @@
     "Sending to the Gateway... 12 KB", "Claude is thinking...", then
     "Receiving from the Gateway... 3 KB" as the reply arrives (in a
     narrow sidebar "Sending 12 KB", "Thinking...", "Receiving 3 KB").
-    While Claude answers, New chat, Search chats, Attach file... and
-    Account... are greyed; Reconnect stays.
+    While Claude answers, everything still works: New chat, Search
+    chats, Attach file... and Account... too. A new chat or the Account
+    page shows nothing more of the reply; on claude.ai it runs to its
+    end. A file picked meanwhile waits for it (see "Attaching files").
   - @{B}The usage:@{b} your plan's nearest limit at the right,
     "Session 30%" or "Week 30%" ("30%" in a narrow sidebar): the
     current session (claude.ai's 5-hour limit) where your plan has
@@ -371,7 +373,10 @@
   [NOTES.TXT], or [2 files]. Type your message and press Return, or
   press Return on the empty line to send the files alone. The message
   shows a grey "Attached" line for each file, and so do messages with
-  files in chats you open.
+  files in chats you open. While Claude answers in a chat, a file you
+  pick waits: the reply line shows it with "sent when Claude has
+  answered", and it goes, with your message if you pressed Return,
+  once the reply is in. Backspace on the empty line takes it off.
 
   @{B}What can go@{b}: any file, as on the website: text, pictures,
   PDFs, programs, archives. The limits are claude.ai's: up to 20 files
