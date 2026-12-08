@@ -93,7 +93,16 @@ typedef struct {
 	const char *(*dsp_rsa_state)(void);
 	void (*dsp_ec)(int use);
 	const char *(*dsp_ec_state)(void);
+	/* since 1.24 (size tells): the bytes come and not yet read */
+	long (*waiting)(struct TLS *t);
 } TLS_OVL;
+
+/* the table as the first TLS.OVLs of this major had it, up to dsp_ec_state:
+   the least a program takes. An entry added since is used only where the
+   overlay's size holds it (TLSOVL_HAS) */
+#define TLSOVL_SIZE_1 ((short)offsetof(TLS_OVL, waiting))
+#define TLSOVL_HAS(o, entry) \
+	((o)->size >= (short)(offsetof(TLS_OVL, entry) + sizeof(((TLS_OVL *)0)->entry)))
 
 /* the program's side (src/tls_ovl.c) */
 

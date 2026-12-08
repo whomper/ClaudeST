@@ -301,7 +301,7 @@ static int begin_prog(int prog, const DSPPROG *pg)
 	unsigned long ext[3];
 	if (pg == 0)
 		return 0;			/* not linked: the CPU's way */
-	lock = (int) trap14_w(104);		/* Dsp_Lock */
+	lock = (short)trap14_w(104);		/* Dsp_Lock: its word, -1 refused */
 	if (lock == -1)
 		return 0;			/* another program has it */
 	held = lock == 0;

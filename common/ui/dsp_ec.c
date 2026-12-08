@@ -9,7 +9,11 @@
  *
  * The first time, the DSP works out RFC 7748's first X25519 example; if
  * it gets it wrong, BearSSL does the curves on the 68030 for the rest of
- * the session.
+ * the session. A job that takes over three times its kind's usual turns
+ * (dsptrust.h) has the example worked out again, and if that is wrong
+ * the DSP is left alone for the session (tls_dsp_distrust: RSA and
+ * Poly1305 too), the job done again on the 68030; src/tls.c does the same
+ * after the server's alert 20 or 47, with recheck() for the log.
  */
 #include <string.h>
 #include <stdio.h>
@@ -23,6 +27,7 @@
 #include "../src/ecdsp.h"
 #include "../atari/dspec.h"
 #include "../src/trail.h"
+#include "../src/dsptrust.h"
 
 static int have_dsp, checked, trusted;
 static unsigned long test_ms;		/* the self-test's, left out of the first job's time */
@@ -68,6 +73,37 @@ static int self_test(void)
 	       !memcmp(u, st_out, sizeof(u));
 }
 
+/* the fewest turns each kind of job (its function) took on the DSP */
+#define KINDS 6
+static struct {
+	void (*fn)(void *);
+	unsigned usual;
+} kinds[KINDS];
+
+static unsigned *usual_of(void (*fn)(void *))
+{
+	int i;
+	for (i = 0; i < KINDS; i++)
+		if (kinds[i].fn == fn || !kinds[i].fn) {
+			kinds[i].fn = fn;
+			return &kinds[i].usual;
+		}
+	return 0;
+}
+
+/* the self-test again, the job's port and note put back */
+static int recheck(void)
+{
+	int ok;
+	if (!have_dsp || !trusted)
+		return 0;
+	ok = self_test();
+	ecdsp_port = &checked_port;
+	ecdsp_note = note;
+	ecdsp_failed = 0;
+	return ok;
+}
+
 static int run(void (*fn)(void *), void *ctx)
 {
 	if (!checked) {
@@ -87,17 +123,38 @@ static int run(void (*fn)(void *), void *ctx)
 	}
 	{
 		int r;
+		unsigned *usual;
+		if (tls_dsp_bad)
+			return 0;
 		TRAIL("ec in");
 		r = trusted && dspec_port.run(fn, ctx);
 		TRAIL("ec out");
-		return r;
+		if (!r)
+			return 0;
+		tls_dsp_jobs++;
+		usual = usual_of(fn);
+		if (usual && dsp_slow(dspec_turns, usual)) {
+			char m[100];
+			unsigned turns = dspec_turns, was = *usual;
+			if (!recheck()) {
+				snprintf(m, sizeof(m), "a curve's job took %u turns, usually %u; its self-test failed",
+					 turns, was);
+				tls_dsp_distrust(m);
+				return 0;	/* the job again on the 68030 */
+			}
+			snprintf(m, sizeof(m), "a curve's job on the DSP took %u turns, usually %u: its self-test "
+				 "passed again", turns, was);
+			conn_log("TLS", " -- ", m, strlen(m));
+		}
+		return 1;
 	}
 }
 
 /* use: a Direct connection, with the DSP ticked; TLS.OVL's entry */
 void falcon_dsp_ec_use(int use)
 {
-	have_dsp = use && dspec_present();
+	have_dsp = use && !tls_dsp_bad && dspec_present();
+	tls_dsp_recheck = have_dsp ? recheck : 0;
 	if (!have_dsp) {
 		ecdsp_port = 0;
 		tls_set_ec(0, 0);
@@ -118,5 +175,5 @@ void falcon_dsp_ec_init(void)
 
 const char *falcon_dsp_ec_state(void)
 {
-	return have_dsp && (!checked || trusted) ? "DSP" : "68030";
+	return have_dsp && !tls_dsp_bad && (!checked || trusted) ? "DSP" : "68030";
 }

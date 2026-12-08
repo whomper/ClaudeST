@@ -20,6 +20,7 @@
 #include "popup.h"
 #include "click.h"
 #include "dirlist.h"
+#include "dirread.h"
 #include "filepick.h"
 #include "fsel.h"
 #include "alert.h"
@@ -221,7 +222,6 @@ static union {
 	char folders[FP_RECENT + 1][44];
 	char type[DL_TYPES][20];
 	char sort[DS_N][16];
-	struct { char buf[4 + DL_NAME + 4], full[FP_PATH + DL_NAME + 2]; } mint;
 	char got[FP_PATH + DL_NAME + 2];	/* (a long name and the folder before it: never cut) */
 	struct { char path[FP_PATH + 4], folder[FP_PATH], name[DL_NAME], full[FP_PATH + DL_NAME]; } sys;
 	struct { char p[FP_PATH + 8], folder[FP_PATH], n[DL_NAME]; } save;
@@ -229,68 +229,10 @@ static union {
 static GRECT lr;			/* the list's rows (inside the well) */
 static short rows, rh, sw;
 
-/* A folder's entries with their long names. TOS gives GEMDOS's 8+3, and on MiNT, in the TOS domain and in the MiNT
-   domain alike, Fsfirst and Fsnext leave out every name that doesn't fit the DTA's 14 bytes: on an ext2 or VFAT
-   drive a folder of long names looked empty or short (a tester, 9 Nov 2026; the hub's rig, FreeMiNT 1.17: of
-   six files, the two that fit 8+3). Where MiNT is (its cookie) the folder is read with Dopendir in its own mode 0
-   (the names as the file system has them, case kept) and Dxreaddir, which gives each entry's kind, size and
-   time in one call; no Pdomain: Fopen takes a long name in either domain (the same rig) and Fsfirst stays what
-   it was elsewhere (TOS, EmuTOS, MagiC). Hidden and system files and names that begin with a dot (hidden on
-   ext2) are left out, as Fsfirst with attribute 0x10 leaves them. 1: read; 0: no MiNT or no Dxreaddir */
-typedef struct {
-	unsigned short mode;
-	long index;
-	short dev, rdev, nlink, uid, gid;
-	long size, blksize, nblocks;
-	unsigned short mtime, mdate, atime, adate, ctime, cdate;
-	short attr, reserved2;
-	long reserved3[2];
-} XATTR;
-#define S_IFMT 0170000
-#define S_IFDIR 0040000
-#define S_IFREG 0100000
-#define S_IFLNK 0120000
-
-static int read_mint(void)
+/* a folder's entry into the list (dir_read's fn): 1 stops it when memory runs out */
+static int dl_entry(void *u, const DR_ENT *e)
 {
-#define buf fs.mint.buf
-#define full fs.mint.full
-	XATTR xa;
-	long h, r, xr = 0;
-	size_t n = strlen(dir_now);
-	int first = 1;
-	snprintf(full, sizeof(full), "%s", dir_now);
-	h = Dopendir(dir_now, 0);
-	if (h < 0)
-		return 0;
-	while ((r = Dxreaddir((short)sizeof(buf), h, buf, &xa, &xr)) == 0) {
-		const char *name = buf + 4;
-		unsigned type = xa.mode & S_IFMT;
-		short at = xa.attr;
-		unsigned short date = xa.mdate, time = xa.mtime;
-		long size = xa.size;
-		first = 0;
-		if (xr < 0 || name[0] == '.' || strlen(name) + n + 1 >= sizeof(full))
-			continue;
-		if (type == S_IFLNK) {		/* a link: what it points to (Fxattr 0 follows it) */
-			snprintf(full + n, sizeof(full) - n, "%s", name);
-			if (Fxattr(0, full, &xa) != 0)
-				continue;
-			type = xa.mode & S_IFMT;
-			at = xa.attr;
-			date = xa.mdate;
-			time = xa.mtime;
-			size = xa.size;
-		}
-		if ((type != S_IFDIR && type != S_IFREG) || (at & 0x06))
-			continue;
-		if (!dl_add(&dl, name, size, date, time, type == S_IFDIR))
-			break;
-	}
-	Dclosedir(h);
-	return r == -49 || !first;	/* (ENMFILES: the end; the first call failing, -32: no Dxreaddir: Fsfirst) */
-#undef buf
-#undef full
+	return !dl_add(&dl, e->name, e->size, e->date, e->time, (e->attr & 0x10) != 0);
 }
 
 static int mint_here(void)
@@ -308,8 +250,6 @@ static int place_dir(const char *d)
 
 static void read_folder(void)
 {
-	char mask[FP_PATH + 4];
-	DTA *old, dta;
 	graf_mouse(BUSYBEE, 0);
 	dl_clear(&dl);
 	in_place = place_dir(dir_now);
@@ -322,17 +262,10 @@ static void read_folder(void)
 			read_folder();
 			return;
 		}
-	} else if (!mint_here() || !read_mint()) {
-		dl_clear(&dl);
-		old = Fgetdta();
-		snprintf(mask, sizeof(mask), "%s*.*", dir_now);
-		Fsetdta(&dta);
-		if (Fsfirst(mask, 0x10) == 0)
-			do {
-				if (!dl_add(&dl, dta.d_fname, dta.d_length, dta.d_date, dta.d_time, (dta.d_attrib & 0x10) != 0))
-					break;
-			} while (Fsnext() == 0);
-		Fsetdta(old);
+	} else {
+		/* long names on MiNT, Fsfirst elsewhere (common's dir_read): what the dialog shows, no hidden or
+		   system files, no dot names */
+		dir_read(dir_now, DR_VISIBLE, dl_entry, 0);
 	}
 	if (IN_PLACE && dl.sort > DS_DATE)
 		dl.sort = DS_NAME;		/* (by name and by date alone there) */
@@ -435,12 +368,23 @@ static void info(void)
 
 /* ---- drawing ---- */
 
+/* the list's cell: the app's text font where it draws the list in one of its
+   own (text_at's), else the AES's. Weak: an app without it lays out as before */
+void filepick_cell(short *w, short *h) __attribute__((weak));
+static short cw_;			/* the cell's width (place's) */
+
 static void place(void)
 {
-	short x, y;
+	short x, y, w = gl_wchar, h = gl_hchar;
 	objc_offset(tree, O_LIST, &x, &y);
-	sw = 2 * gl_wchar;
-	rh = gl_hchar;
+	if (filepick_cell) {
+		filepick_cell(&w, &h);
+		if (w < 4 || h < 6)
+			w = gl_wchar, h = gl_hchar;
+	}
+	cw_ = w;
+	sw = 2 * gl_wchar;			/* (the slider's arrows: the system font's) */
+	rh = h;
 	lr.x = x + 1;
 	lr.y = y + 1;
 	lr.w = tree[O_LIST].ob_width - 2;
@@ -466,7 +410,7 @@ static void draw_obj(short o)
    name (12 cells) is never cut; a long name (MiNT) that doesn't fit ends in "..." */
 static void name_at(short x, short y, const char *name, short stop, short fl)
 {
-	long n = (long)strlen(name), room = (stop - x) / gl_wchar - 1;
+	long n = (long)strlen(name), room = (stop - x) / cw_ - 1;
 	if (room < 12)
 		room = 12;
 	if (n <= room) {
@@ -474,7 +418,7 @@ static void name_at(short x, short y, const char *name, short stop, short fl)
 		return;
 	}
 	text_at(x, y, name, room - 3, (short)room, fl);
-	text_at(x + (short)(room - 3) * gl_wchar, y, "...", 3, 3, fl);
+	text_at(x + (short)(room - 3) * cw_, y, "...", 3, 3, fl);
 }
 
 /* a place's document: its name as shown, without its ".pdf", then its pages and date ("126p 01.12.26"), or in
@@ -513,8 +457,8 @@ static void place_row(DENT *e, short x, short y, short end, short fl)
 			snprintf(right, sizeof(right), "%s", dt);
 	}
 	k = strlen(right);
-	name_at(x + 2 * gl_wchar + 4, y, nm, end - (short)(k + 1) * gl_wchar, fl);
-	text_at(end - (short)k * gl_wchar, y, right, (long)k, (short)k, fl);
+	name_at(x + 2 * cw_ + 4, y, nm, end - (short)(k + 1) * cw_, fl);
+	text_at(end - (short)k * cw_, y, right, (long)k, (short)k, fl);
 }
 #endif
 
@@ -557,7 +501,7 @@ static void row_at(int r, GRECT *clip)
 		short c = e->sel ? 0 : 1, fh = rh >= 12 ? 8 : rh - 3;
 		f.x = x + 1;
 		f.y = y + (rh - fh - 2) / 2 + 2;
-		f.w = gl_wchar + 6;
+		f.w = cw_ + 6;
 		f.h = fh;
 		frame(&f, c);
 		line_col(f.x + 2, f.y - 2, f.x + 5, f.y - 2, c);
@@ -565,17 +509,17 @@ static void row_at(int r, GRECT *clip)
 		if (IN_PLACE && PLACE->shown) {	/* (the place's own names: UTF-8 for the Library, as its documents') */
 			char nm[DL_NAME];
 			PLACE->shown(e->name, nm, sizeof(nm));
-			name_at(x + 2 * gl_wchar + 4, y, nm, lr.x + w - 4 - 8 * gl_wchar, fl);
+			name_at(x + 2 * cw_ + 4, y, nm, lr.x + w - 4 - 8 * cw_, fl);
 		} else
 #endif
-			name_at(x + 2 * gl_wchar + 4, y, e->name, lr.x + w - 4 - 8 * gl_wchar, fl);
+			name_at(x + 2 * cw_ + 4, y, e->name, lr.x + w - 4 - 8 * cw_, fl);
 	} else {
 		dl_size_text(e->size, sz);
-		name_at(x + 2 * gl_wchar + 4, y, e->name, lr.x + w - 4 - (short)(9 + strlen(sz)) * gl_wchar, fl);
-		text_at(lr.x + w - 4 - (short)(9 + strlen(sz)) * gl_wchar, y, sz, (long)strlen(sz), 6, fl);
+		name_at(x + 2 * cw_ + 4, y, e->name, lr.x + w - 4 - (short)(9 + strlen(sz)) * cw_, fl);
+		text_at(lr.x + w - 4 - (short)(9 + strlen(sz)) * cw_, y, sz, (long)strlen(sz), 6, fl);
 	}
 	dl_date_text(e->date, dt);
-	text_at(lr.x + w - 4 - 8 * gl_wchar, y, dt, 8, 8, fl);
+	text_at(lr.x + w - 4 - 8 * cw_, y, dt, 8, 8, fl);
 #ifdef FP_PLACES
 keys:
 #endif
@@ -599,10 +543,16 @@ static void slider(void)
 	s = t;
 	s.h = ah;
 	frame(&s, 1);
-	text_at(s.x + gl_wchar / 2, s.y, "\x01", 1, 1, TX_LTR);
+	/* the arrows are the system font's characters, centred in a box a row
+	   high (the AES's cell: as before) */
+	if (filepick_cell)
+		font_sys_push();
+	text_at(s.x + gl_wchar / 2, s.y + (ah - gl_hchar) / 2, "\x01", 1, 1, TX_LTR);
 	s.y = t.y + t.h - ah;
 	frame(&s, 1);
-	text_at(s.x + gl_wchar / 2, s.y, "\x02", 1, 1, TX_LTR);
+	text_at(s.x + gl_wchar / 2, s.y + (ah - gl_hchar) / 2, "\x02", 1, 1, TX_LTR);
+	if (filepick_cell)
+		font_sys_pop();
 	if (dl.nview > rows) {
 		short ty = t.y + ah, th = t.h - 2 * ah, h = (short)((long)th * rows / dl.nview), y;
 		if (h < 6)

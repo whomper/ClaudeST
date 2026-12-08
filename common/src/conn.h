@@ -125,4 +125,9 @@ extern int conn_stop;
 enum { GATE_SEND = 1, GATE_WAIT, GATE_RECEIVE, GATE_DONE };
 extern void (*conn_phase)(int phase, long bytes);
 
+/* the bytes come on c and not yet read, without reading any: its own
+   buffer's, TLS's (tls_waiting) and the stack's (net_avail). A program
+   behind what the network brings sees them grow */
+long conn_waiting(CONN *c);
+
 #endif

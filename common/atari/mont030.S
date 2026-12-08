@@ -7,7 +7,7 @@
 |                  const uint32_t *m, uint32_t m0i, long len)
 | buf: len+1 words, zero: buf[0] scratch, buf[1..len] the result d
 | (little-endian 32-bit words, as x, y, m). Returns d's high word (0 or 1).
-#ifdef __mcoldfire__
+#if defined(__mcoldfire__) || defined(__mc68060__)
 | The ColdFire's (the FireBee, -mcpu=5475): no 32x32->64 mulu.l, so each
 | product is four 16x16 mulu.w (mul64); no dbra, and a ColdFire's subq
 | sets X, so dbl030's carried loops end on cmp, which leaves X alone. The

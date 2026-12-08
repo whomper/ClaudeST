@@ -568,3 +568,24 @@ void net_close_wait(int slot, int seconds)
 		sting_close_wait(conns[slot].h, (short)seconds);
 	conns[slot].used = 0;
 }
+
+/* the bytes come and not yet read, without reading them (STinG's
+   CNbyte_count, MiNTnet's FIONREAD): 0 none, -1 closed or unknown. A
+   program tells from it whether it is behind what the network brings
+   (EPlay's station: the computer or the station the slower) */
+long net_avail(int slot)
+{
+	if (slot < 0 || slot >= MAXCONN || !conns[slot].used)
+		return -1;
+	if (conns[slot].mintnet) {
+		long avail = 0;
+		if (Fcntl(conns[slot].h, &avail, FIONREAD) < 0 || avail == 0x7fffffffL)
+			return -1;
+		return avail;
+	} else {
+		short n = sting_count(conns[slot].h);
+		if (n == E_NODATA)
+			return 0;
+		return n < 0 ? -1 : n;
+	}
+}

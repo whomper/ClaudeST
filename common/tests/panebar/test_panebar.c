@@ -281,12 +281,27 @@ int main(void)
 
 	/* pressed */
 	{
-		/* the down arrow held for a while, then let go */
-		static const short s[] = { 345, 1, 345, 1, 345, 1, 345, 1, 345, 0 };
+		/* the down arrow held for a while (past the 250 ms pause, the
+		 * button read each 20 ms), then let go */
+		static short s[2 * 20];
+		int i;
+		for (i = 0; i < 20; i++) {
+			s[2 * i] = 345;
+			s[2 * i + 1] = i < 19;
+		}
+		bar.top = 0;
+		press(s, 20);
+		pb_click(&bar, 105, 345, scroll, goto_top);
+		check(nscrolls >= 2 && scrolled[0] == 1 && bar.top > 0, "the down arrow held: a row, then more while held");
+	}
+	{
+		/* a click let go within the pause (or during the step's redraw):
+		 * one row, and the next click is never taken for a hold */
+		static const short s[] = { 345, 1, 345, 1, 345, 0, 345, 1, 345, 0 };
 		bar.top = 0;
 		press(s, 5);
 		pb_click(&bar, 105, 345, scroll, goto_top);
-		check(nscrolls >= 2 && scrolled[0] == 1 && bar.top > 0, "the down arrow held: a row, then more while held");
+		check(nscrolls == 1 && scrolled[0] == 1 && bar.top == 1, "the down arrow clicked: one row, the pause watched");
 	}
 	{
 		/* the up arrow at the top: nothing to do */

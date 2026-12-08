@@ -7,7 +7,7 @@
 |                     const uint32_t *m, uint32_t m0i, long len)
 | d zeroed (br_i31_zero) by the caller; returns dh; d[0] is overwritten
 | (the caller puts m[0] back, as BearSSL's C does).
-#ifdef __mcoldfire__
+#if defined(__mcoldfire__) || defined(__mc68060__)
 | The ColdFire's (the FireBee, -mcpu=5475): no 32x32->64 mulu.l, so each
 | product is four 16x16 mulu.w (mul64), and no movem to -(sp). The same
 | answers (common/tests/coldfire's test_mont31, against BearSSL's C)

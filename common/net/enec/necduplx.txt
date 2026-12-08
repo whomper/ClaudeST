@@ -1,0 +1,62 @@
+NECDUPLX.TTP: the duplex of an EtherNEC or a NetUSBee
+=====================================================
+
+What it is for: the card's chip, an RTL8019AS, takes full or half duplex
+from the small EEPROM (a 93C46) beside it when it is switched on. No
+driver can change it: Realtek's datasheet has the bit (CONFIG3's FUDUP)
+read only, loaded from the EEPROM in every mode. A card in full duplex on
+a switch port that runs half duplex (a switch that auto-negotiates takes a
+10 Mbit/s card as half duplex) loses frames whenever the Atari sends
+while a frame comes in: bad CRCs in NETTEST's TCP runs from the Pi, none
+in UDP, no collisions, and TCP from the Pi at a few KB/s. NECDUPLX changes
+that one bit in the EEPROM, and can put the EEPROM back as it was.
+
+Before you start
+  - Boot without STinG (hold Control while booting, or move STING.PRG
+    out of AUTO): STinG's driver uses the card. NECDUPLX says so and
+    stops if STinG is there.
+  - Copy necduplx.ttp to a floppy or a folder on the hard disk that can
+    be written: NECDUPLX keeps its copy of the EEPROM beside itself.
+
+Look first (changes nothing)
+  Run necduplx.ttp and press Return when the desktop asks for parameters.
+  It shows the chip's ID ("Pp": an RTL8019AS), the card's address, that
+  the chip's page 3 answers, CONFIG3 as the chip has it now, the whole
+  EEPROM (64 words) and its CONFIG3 byte, full or half duplex. The first
+  time, it saves the EEPROM to NECEEPRM.BAK beside the program and reads
+  the file back to check it. Keep NECEEPRM.BAK: it is the card's EEPROM
+  as it came. (A later run never writes over it; it saves that run's
+  EEPROM to NECEEPRM.PRE instead.)
+
+Half duplex
+  Run necduplx.ttp and type HALF. It shows the word it will change, for
+  instance "Word 01: $0050 -> $0010", and asks "Write this into the
+  EEPROM? (Y/N)". Y writes that one word, reads the whole EEPROM back to
+  check it, has the chip load the EEPROM again, and shows CONFIG3 before
+  and after: "CONFIG3 $50 -> $10, half duplex". Then boot with STinG as
+  usual. FULL sets full duplex the same way (for a switch port set by hand
+  to 10 Mbit/s full duplex).
+
+Back as it was
+  Run necduplx.ttp and type RESTORE: it writes NECEEPRM.BAK back into the
+  EEPROM, after the same question, and checks it the same way.
+
+When it won't write
+  It changes nothing, and says why, when: the chip isn't an RTL8019AS; the
+  chip's page 3 doesn't answer as the datasheet says; no EEPROM answers,
+  or it reads all $FF or all $00; the EEPROM doesn't hold the card's
+  address (the one the chip loaded from it), in either byte order; its
+  copy on the disk can't be written and read back the same; or, for
+  RESTORE, NECEEPRM.BAK holds another card's address.
+
+The risk
+  The EEPROM holds the card's address and its settings. NECDUPLX writes
+  only the word with the duplex in it (word 1: CONFIG3 and CONFIG4), and
+  only after the copy on the disk checks out. If the machine stops in
+  the middle of the write, that word may be wrong: run NECDUPLX RESTORE
+  before using the card again.
+
+Send back
+  A photo or a copy of the screen after each run.
+
+Licence: GPL-2.0-or-later. Copyright (C) 2026 AERA | Erez Yaary.

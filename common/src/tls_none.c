@@ -61,3 +61,4 @@ long tls_read(TLS *t, void *buf, long max) { (void)t; (void)buf; (void)max; retu
 long tls_write(TLS *t, const void *buf, long n) { (void)t; (void)buf; (void)n; return -1; }
 void tls_close(TLS *t) { (void)t; }
 const char *tls_describe(TLS *t) { (void)t; return ""; }
+long tls_waiting(TLS *t) { (void)t; return -1; }

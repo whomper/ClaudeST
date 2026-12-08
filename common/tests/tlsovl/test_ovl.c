@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include "plat.h"
 #include "ovl.h"
+#include "tlsovl.h"
 
 void (*pf_idle)(void);
 static int idles, fails;
@@ -576,6 +577,48 @@ static void imports(void)
 	check(!m && im.result == OVL_IMP_DAMAGED, "an import the program hasn't: damaged");
 }
 
+/* TLS_OVL's entries since 1.24 (tlsovl.h): the overlay built here has
+   `waiting` at the end of its table, a pointer its fixups move; the
+   committed TLS.OVL (1.23, until 1.24 is made) hasn't it, and a program
+   takes it all the same and gives tls_waiting -1 (TLSOVL_SIZE_1,
+   TLSOVL_HAS). The 68030's table: 16 bytes of head, then the entries, 4
+   bytes each: `waiting` the 17th, at 80 */
+static void entries(const char *built, const char *committed)
+{
+	long n, m, t, at;
+	unsigned char *file = slurp(built, &n), *old = slurp(committed, &m), *fx;
+	int fixed = 0;
+	TLS_OVL o;
+	if (!file || !old) {
+		check(0, "TLS.OVL read, built and committed");
+		return;
+	}
+	t = be32(file + 2);
+	check((file[28 + 6] << 8 | file[28 + 7]) == 84, "the built table holds `waiting`: 84 bytes");
+	check(be32(file + 28 + 80) != 0 && be32(file + 28 + 80) < (uint32_t)t, "`waiting` points into its code");
+	fx = file + 28 + t + be32(file + 6) + be32(file + 14);
+	at = (long)be32(fx);	/* (as real() walks them: 1 a step of 254 alone) */
+	if (at == 80)
+		fixed = 1;
+	for (fx += 4; at && *fx && at < 80; fx++) {
+		at += *fx == 1 ? 254 : *fx;
+		if (*fx != 1 && at == 80)
+			fixed = 1;
+	}
+	check(fixed, "`waiting` moved by the fixups as the other entries are");
+	check((old[28 + 6] << 8 | old[28 + 7]) >= 80, "the committed TLS.OVL's table: at least TLSOVL_SIZE_1's 80");
+	/* the program's side: TLSOVL_SIZE_1 and TLSOVL_HAS, on this machine's
+	   layout (the overlay's is the 68030's: the same rule, other sizes) */
+	memset(&o, 0, sizeof(o));
+	o.size = TLSOVL_SIZE_1;
+	check(TLSOVL_HAS(&o, dsp_ec_state) && !TLSOVL_HAS(&o, waiting),
+	      "an overlay of the first table: taken, without `waiting` (tls_waiting -1)");
+	o.size = (short)sizeof(TLS_OVL);
+	check(TLSOVL_HAS(&o, waiting), "an overlay of 1.24's table: `waiting` there");
+	free(file);
+	free(old);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc != 2) {
@@ -590,6 +633,7 @@ int main(int argc, char **argv)
 	aligned(argv[1]);
 	pfload(argv[1]);
 	imports();
+	entries(argv[1], "../../tlsovl/tls.ovl");
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
 }

@@ -19,6 +19,7 @@
 #include "../src/conn.h"
 #include "../src/plat.h"
 #include "dsprsa.h"
+#include "dsppoly.h"
 #include "../src/trail.h"
 
 static const unsigned char st_n[128] = {
@@ -74,7 +75,7 @@ static int accel(unsigned char *x, size_t xlen, const unsigned char *n, size_t n
 		conn_log("TLS", " -- ", trusted ? "the DSP passed its self-test" :
 			 "the DSP failed its self-test: RSA on the 68030", trusted ? 28 : 46);
 	}
-	if (!trusted)
+	if (!trusted || tls_dsp_bad)
 		return 0;
 	t0 = pf_ms();
 	TRAIL("rsa in");
@@ -83,6 +84,8 @@ static int accel(unsigned char *x, size_t xlen, const unsigned char *n, size_t n
 	t0 = pf_ms() - t0;
 	/* the time split: the job's own and its turns for GEM (only a real
 	   Falcon's log can tell them apart: Hatari's DSP isn't the chip) */
+	if (ok)
+		tls_dsp_jobs++;
 	if (ok)
 		snprintf(msg, sizeof(msg), "RSA-%u signature on the DSP, %lu ms (%lu ms working, %u turns %lu ms)",
 			 (unsigned)(nlen * 8), t0, t0 - dsprsa_turn_ms, dsprsa_turns, dsprsa_turn_ms);
@@ -95,8 +98,10 @@ static int accel(unsigned char *x, size_t xlen, const unsigned char *n, size_t n
 /* use: a Direct connection, with the DSP ticked; TLS.OVL's entry */
 void falcon_dsp_use(int use)
 {
-	have_dsp = use && dsp_rsa_present();
+	have_dsp = use && !tls_dsp_bad && dsp_rsa_present();
 	tls_rsa_accel = have_dsp ? accel : 0;
+	/* a record's ChaCha20-Poly1305 with its MAC on the DSP (chapol.c) */
+	tls_chapol_accel = have_dsp ? dsppoly_accel : 0;
 }
 
 #ifndef TLSOVL_BUILD
@@ -108,5 +113,5 @@ void falcon_dsp_init(void)
 
 const char *falcon_dsp_state(void)
 {
-	return have_dsp && (!checked || trusted) ? "DSP" : "68030";
+	return have_dsp && !tls_dsp_bad && (!checked || trusted) ? "DSP" : "68030";
 }

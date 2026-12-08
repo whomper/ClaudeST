@@ -25,6 +25,15 @@
  *   bridge -> Atari   'S' cn ok[1]            open result (1 = connected)
  *                     'D' cn len[2] data      received
  *                     'E' cn                  the server closed
+ *
+ * Holes (a network driver that holds interrupts off): C:\FAKESTNG.INF
+ * with a line HOLDMS=N (1 to 50) makes FAKESTNG mask every interrupt (SR
+ * $2700) for N ms each time a packet ('D') has come in, as a driver taking
+ * a frame off its card at IPL 7 would: an app's interrupt (a sound fed
+ * from a timer, say) waits that long, and the 200 Hz clock falls behind.
+ * The time is Timer C's count, read in a loop while the mask is on.
+ * common/tools/machines.py writes the file from network(hold_ms=N), or
+ * from AERA_FAKESTING_HOLDMS=N in the rig's environment.
  */
 #include "tos.h"
 
@@ -129,6 +138,8 @@ static int in_byte(void)
    the machine (a frame takes 100 ms over an ST's serial line), which
    real STinG doesn't, and spoilt ECal's tests/hatari/bgsync_test.py timings */
 static int rx_type = -1, rx_pos, rx_cn;	/* the frame begun, and how far */
+static int hold_ms;			/* HOLDMS= (FAKESTNG.INF): a hole a packet */
+static void hold(void);
 static long rx_left;				/* 'D': data bytes still to come */
 
 static void rx_byte(int c)
@@ -170,9 +181,41 @@ static void rx_byte(int c)
 				conn[rx_cn].head = next;
 			}
 		}
-		if (--rx_left == 0)
+		if (--rx_left == 0) {
 			rx_type = -1;
+			if (hold_ms)
+				hold();
+		}
 	}
+}
+
+/* every interrupt masked for hold_ms: Timer C's count (38400 a second, 192
+   a 200 Hz tick) read in a loop, its steps added up across its reloads */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds"	/* fixed hardware addresses */
+static long sup_hold(void)
+{
+	volatile unsigned char *tcdr = (volatile unsigned char *)0xfffffa23L;
+	long want = hold_ms * 384L / 10, got = 0;
+	unsigned last, c;
+	short sr;
+	__asm__ volatile("move.w %%sr,%0\n\tmove.w #0x2700,%%sr" : "=d"(sr) :: "memory");
+	last = *tcdr;
+	while (got < want) {
+		c = *tcdr;
+		if (c != last) {
+			got += c < last ? last - c : last + 192 - c;	/* (reloaded at 0 to 192) */
+			last = c;
+		}
+	}
+	__asm__ volatile("move.w %0,%%sr" :: "d"(sr) : "memory");
+	return 0;
+}
+#pragma GCC diagnostic pop
+
+static void hold(void)
+{
+	Supexec(sup_hold);
 }
 
 /* What has come, as real STinG's interrupts would have filed it, and a
@@ -186,6 +229,37 @@ static void pump(void)
 	int n = 0;
 	flush(16);
 	while (n < 2048 && in_ready()) {
+		/* a data frame's bytes in a run, straight into its ring: byte by
+		   byte through rx_byte they cost a Falcon-4 some 450 cycles each,
+		   a 128 kbit/s station over http 67 % of the music's rate (the
+		   rest of its CPU the stand-in's), 100 % so. The frame's last
+		   byte still goes through rx_byte (its end, HOLDMS=) */
+		if (rx_type == 'D' && rx_pos >= 3 && rx_left > 1 && rx_cn < NCONN && conn[rx_cn].open) {
+			long hd = conn[rx_cn].head, tl = conn[rx_cn].tail, k = rx_left - 1;
+			short h = io->ibufhd, t = io->ibuftl, sz = io->ibufsiz;
+			unsigned char *rb = conn[rx_cn].buf;
+			const char *ib = io->ibuf;
+			int run = 0;
+			while (k > 0 && h != t && run < 512) {
+				long nx = (hd + 1) & (RXSIZE - 1);
+				if (++h >= sz)
+					h = 0;
+				if (nx != tl) {
+					rb[hd] = (unsigned char)ib[h];
+					hd = nx;
+				}
+				k--;
+				run++;
+			}
+			io->ibufhd = h;
+			conn[rx_cn].head = hd;
+			rx_left -= run;
+			rx_pos += run;
+			n += run;
+			if (tos_hz200() - start >= 4)
+				break;
+			continue;
+		}
 		rx_byte(in_byte());
 		if ((++n & 63) == 0 && tos_hz200() - start >= 4)
 			break;
@@ -423,6 +497,30 @@ static void sup_fastclk(void)
 	*(volatile unsigned char *)0xfffffa23L = 123;	/* timer C's data register */
 }
 
+/* C:\FAKESTNG.INF: HOLDMS=N */
+static void read_inf(void)
+{
+	char b[128], *p;
+	long h = Fopen("C:\\FAKESTNG.INF", 0), n;
+	if (h < 0)
+		return;
+	n = Fread((short)h, sizeof(b) - 1, b);
+	Fclose((short)h);
+	if (n <= 0)
+		return;
+	b[n] = 0;
+	for (p = b; *p; p++)
+		if (p[0] == 'H' && p[1] == 'O' && p[2] == 'L' && p[3] == 'D' && p[4] == 'M' && p[5] == 'S' && p[6] == '=') {
+			int v = 0;
+			for (p += 7; *p >= '0' && *p <= '9'; p++)
+				v = v * 10 + *p - '0';
+			hold_ms = v > 50 ? 50 : v;
+			break;
+		}
+	if (hold_ms)
+		Cconws("FAKESTNG: interrupts held off for HOLDMS= ms a packet\r\n");
+}
+
 long fake_install(long *basepage)
 {
 	long h = Fopen("C:\\FASTCLK", 0);
@@ -431,6 +529,7 @@ long fake_install(long *basepage)
 		Supexec(sup_fastclk);
 		Cconws("FASTCLK: timer C at 312 Hz\r\n");
 	}
+	read_inf();
 	/* a Falcon's AUX port is its SCC; Hatari wires the MFP port (6) */
 	if ((get_cookie(0x5f4d4348L) >> 16) == 3)	/* '_MCH' */
 		trap14_ww(44, 6);			/* Bconmap(6) */

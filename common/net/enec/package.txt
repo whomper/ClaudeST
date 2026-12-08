@@ -1,0 +1,110 @@
+NETUSBEE: a driver, a duplex fix and a network test
+for the EtherNEC and the NetUSBee
+===================================================
+
+For any Atari ST, STE, TT or Falcon with an EtherNEC, or a NetUSBee's
+network side, used with STinG.
+
+What is in the zip
+  aeranec.stx   AERANEC, a STinG driver for the card's chip (an
+                RTL8019AS); NETTEST shows its version. It replaces
+                ENEC.STX, is faster, and counts what the card sees:
+                bad CRCs, collisions, missed frames, and its duplex.
+  necduplx.ttp  NECDUPLX 3: shows whether the card runs in full or half
+                duplex, and changes it where the chip takes it from: the
+                small EEPROM on the card.
+  nettest.ttp   NETTEST 8: measures the network through STinG. Run as
+                "nettest.ttp WEB" it needs nothing but an internet line.
+  readme.txt    This file.
+
+Installing the driver
+  1. In the STING folder (usually C:\STING), rename ENEC.STX to ENEC.STY.
+     STinG loads only files ending .STX, so it stays there, unused.
+  2. Copy aeranec.stx into the STING folder.
+  3. Reboot. The port is still called EtherNet: its address, mask and
+     other settings in STinG's CPX stay as they were.
+  If your STING folder has ENEC3.STX rather than ENEC.STX, rename that one
+  to ENEC3.STY instead: only one driver may answer for the card.
+  To go back: rename AERANEC.STX to AERANEC.STY, ENEC.STY back to
+  ENEC.STX, and reboot.
+
+Checking the duplex (nothing else needed)
+  1. Boot without STinG: hold Control while booting, or move STING.PRG out
+     of the AUTO folder. (STinG's driver uses the card.)
+  2. Copy necduplx.ttp to a floppy or a folder that can be written.
+  3. Run it and press Return when the desktop asks for parameters.
+  It shows the chip, the card's address, its EEPROM and whether the card
+  is in full or half duplex. Nothing is changed. The first time, it saves
+  the EEPROM to NECEEPRM.BAK beside itself: keep that file, it is your
+  card's EEPROM as it came.
+
+The symptom of a duplex mismatch
+  Most switches (and routers) find the card's speed by itself and then
+  run the port in half duplex, because the card can't tell them more. A
+  card whose EEPROM says full duplex then sends whenever it likes, also
+  while the switch is sending to it. The switch sees a collision and cuts
+  its frame short; the card takes the cut frame in as a bad CRC and
+  counts no collision. TCP then waits for each lost frame:
+    - downloads are fast at times and collapse to a few KB/s at others;
+    - pings and slow traffic look fine;
+    - NETTEST shows bad CRCs and no collisions.
+
+The fix
+  Boot without STinG, run necduplx.ttp and type HALF as its parameter.
+  It shows the one EEPROM word it will change and asks before writing.
+  Then reboot with STinG.
+  To undo it: NECDUPLX RESTORE writes NECEEPRM.BAK back.
+  NECDUPLX FULL is only for a switch port set by hand to 10 Mbit/s full
+  duplex: then the card must be in full duplex too.
+
+Testing the network
+  Without a Pi (any Atari on a network with an internet line):
+    Run nettest.ttp and type WEB when the desktop asks for parameters
+    (or press Return alone when it asks for the Pi's address). It
+    downloads 2,000,000 bytes five times over plain HTTP from
+    speed.cloudflare.com (if that doesn't answer, from
+    ipv4.download.thinkbroadband.com), each on a new connection, and
+    shows for each the speed, the longest wait, and the card's own counts
+    (with AERANEC). At the end it says in plain words what it found:
+    "the link is clean", or a duplex mismatch and what to run. The speed
+    also depends on your internet line and the distance to the server:
+    compare runs on the same machine, before and after a change.
+    STinG must reach the internet: a gateway in ROUTE.TAB and a
+    NAMESERVER in DEFAULT.CFG.
+  With a Raspberry Pi (or any computer with Python 3):
+    Run netbench.py there (from the nettest release), then nettest.ttp
+    with the Pi's address. It measures pings, UDP and TCP both ways
+    against your own network, without the internet in between.
+  Everything NETTEST shows is also written to NETTEST.LOG beside it:
+  that file is the one to post when asking for help.
+
+STinG's settings with AERANEC
+  STinG CPX, Delay:                          10
+  STinG Protocols CPX, TCP, MSS:             1460
+  STinG Protocols CPX, TCP, Receive Window:  4380, or 5840 once the card
+                                             is in half duplex
+  Don't set the MSS to 512 or 1024: STinG's TCP.STX 01.35 then stops for
+  good after a while (with any driver).
+
+The risk of writing the EEPROM
+  The EEPROM holds the card's address and settings. NECDUPLX writes only
+  the one word with the duplex in it, only after its copy on the disk has
+  been written and read back, and checks the EEPROM after writing. It
+  refuses when anything doesn't look like an RTL8019AS card with its
+  EEPROM. If the machine is switched off or crashes during the write,
+  that word may be wrong: run NECDUPLX RESTORE before using the card
+  again. You use it at your own risk.
+
+Where the datasheet says it
+  Realtek's RTL8019AS specification: the CONFIG3 register is
+  "Type=R except Bit[2:1]=R/W", so its FUDUP bit (full duplex) can't be
+  written by a driver; and section 6.1 gives "FUDUP: 9346" in every
+  configuration mode, jumper mode too: the bit is loaded from the 93C46
+  EEPROM when the card is switched on. That is why NECDUPLX changes the
+  EEPROM, and why no driver setting can.
+
+Licence
+  GPL-2.0-or-later. Copyright (C) 2026 AERA | Erez Yaary.
+  The source is in the AERA-Atari repository on GitHub:
+  common/net/enec (the driver and NECDUPLX) and common/tests/netbench
+  (NETTEST).

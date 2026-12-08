@@ -104,7 +104,10 @@ short evnt_multi_emu(short flags, short clicks, short mask, short state,
 	if (!emu_arrows())
 		return evnt_multi_(flags, clicks, mask, state, timer, msg, ev);
 	for (;;) {
-		u32 called = tos_ms();
+		/* the clock only where emu_repeat can use it: the first call after
+		   an arrow was handed back (a Supexec a call cost an 8 MHz ST some
+		   0.13 ms each turn, ECal's pairs, 5 Dec 2026) */
+		u32 called = emu_calls == 0 ? tos_ms() : 0;
 		short which;
 
 		if (emu_calls < 2)

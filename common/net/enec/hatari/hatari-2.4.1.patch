@@ -1,0 +1,32 @@
+diff --git a/src/cpu/CMakeLists.txt b/src/cpu/CMakeLists.txt
+index a3d0ce6..6aa3f4b 100644
+--- a/src/cpu/CMakeLists.txt
++++ b/src/cpu/CMakeLists.txt
+@@ -86,5 +86,5 @@ if(CMAKE_COMPILER_IS_GNUCC OR CMAKE_C_COMPILER_ID MATCHES "Clang")
+ 		PROPERTIES COMPILE_FLAGS ${CPUMAIN_CFLAGS})
+ endif()
+ 
+-add_library(UaeCpu ${CPUEMU_SRCS} ${WINUAE_SRCS} custom.c events.c memory.c
++add_library(UaeCpu ${CPUEMU_SRCS} ${WINUAE_SRCS} custom.c events.c memory.c enec.c
+ 		   hatari-glue.c)
+diff --git a/src/cpu/memory.c b/src/cpu/memory.c
+index d3ca848..884151b 100644
+--- a/src/cpu/memory.c
++++ b/src/cpu/memory.c
+@@ -29,6 +29,7 @@ const char Memory_fileid[] = "Hatari memory.c";
+ #include "configuration.h"
+ 
+ #include "newcpu.h"
++#include "enec.h"
+ 
+ 
+ /* Set illegal_mem to 1 for debug output: */
+@@ -1801,6 +1802,8 @@ void memory_init(uae_u32 NewSTMemSize, uae_u32 NewTTMemSize, uae_u32 NewRomMemSt
+ 	ROMmem_bank.mask = ROMmem_mask;
+ 	ROMmem_bank.start = ROMmem_start;
+ 	init_bank ( &ROMmem_bank , ROMmem_size );
++	if (enec_on())		/* an EtherNEC in the cartridge port (enec.c) */
++		map_banks_ce(&enec_bank, 0xFA0000 >> 16, 0x2, 0, CE_MEMBANK_FAST16, CE_MEMBANK_NOT_CACHABLE);
+ 
+ 	/* IO memory: */
+ 	map_banks_ce(&IOmem_bank, IOmem_start>>16, 0x1, 0, CE_MEMBANK_FAST16, CE_MEMBANK_NOT_CACHABLE);	/* [NP] tested on real STF, no bus wait for IO memory */

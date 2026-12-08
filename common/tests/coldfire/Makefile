@@ -201,6 +201,22 @@ $(B)/test_tlsfb.o: test_tlsfb.c rt.h $(C)/src/tlsovl.h $(C)/tlsovl/VERSION | $(B
 $(B)/test_tlsfb: $(B)/test_tlsfb.o $(B)/ovl_cf.o $(B)/libc.o $(B)/rt.o
 	$(LD) -Wl,-N -Wl,--no-warn-rwx-segments -o $@ $^
 
+# tls060.ovl (TLS.OVL's 68060 build) as tlsfb.ovl is tested: loaded and run as
+# 68060 code under qemu -cpu m68060 (make test060)
+B6     := build-060
+$(B6):
+	mkdir -p $@
+$(B6)/%.o: %.c rt.h $(C)/src/tlsovl.h $(C)/tlsovl/VERSION | $(B6)
+	$(CC) $(subst -mcpu=5475,-m68060,$(CF)) -Iinc -DTLS060 -DWANT_VERSION=\"$(TLSVER)\" -c -o $@ $<
+$(B6)/ovl.o: $(C)/src/ovl.c $(C)/src/ovl.h | $(B6)
+	$(CC) $(subst -mcpu=5475,-m68060,$(CF)) -Iinc -I$(C)/tlsovl/src -c -o $@ $<
+$(B6)/rt.o: rt.S | $(B6)
+	$(CC) -m68060 -c -o $@ $<
+$(B6)/test_tlsfb: $(B6)/test_tlsfb.o $(B6)/ovl.o $(B6)/libc.o $(B6)/rt.o
+	$(subst -mcpu=5475,-m68060,$(LD)) -Wl,-N -Wl,--no-warn-rwx-segments -o $@ $^
+test060: $(B6)/test_tlsfb
+	python3 tlsfb_run.py $(B6)/tlsfb $(C)/tlsovl/tls060.ovl $(C)/certs/CACERT.PEM qemu-m68k -cpu m68060 $(B6)/test_tlsfb
+
 # the C files given a ColdFire path, for the 68000 and the 68030 against
 # BASE's (make same)
 CSAME  := atari/gem.c src/ovl.c ui/text.c atari/libc.c src/inflate.c atari/crash.c tlsovl/head.c
@@ -272,4 +288,4 @@ same: | $(B)
 
 clean:
 	rm -rf build
-.PHONY: all test same clean
+.PHONY: all test test060 same clean

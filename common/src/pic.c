@@ -2398,7 +2398,15 @@ static int jout(JDEC *jd, void *bitmap, JRECT *r)
 	for (y = 0; y <= r->bottom - r->top; y++, px += w * 3)
 		memcpy(j->strip + (mul16((unsigned short) y, (unsigned short) j->sw) + r->left) * 3, px, (size_t) w * 3);
 	j->rows = r->bottom - r->top + 1;
-	if (r->right + 1 >= j->sw) {
+	if (r->right + 1 < j->sw) {
+		/* a turn after each block inside a row too: a 560-wide row of
+		   16 x 16 blocks took 945 ms on a stock Falcon's 68030 (the DSP
+		   held by another program) */
+		if (pic_poll != NULL && !pic_poll()) {
+			j->stopped = 1;
+			return 0;
+		}
+	} else {
 		/* the row of blocks is whole */
 		for (y = 0; y < j->rows; y++)
 			if (!sc_row_rgb(j->sc, j->strip + mul16((unsigned short) y, (unsigned short) j->sw) * 3)) {

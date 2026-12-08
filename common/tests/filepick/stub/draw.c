@@ -10,10 +10,16 @@
  * only when they change. scr_fill isn't used: a Falcon's VDI fills as
  * fast (scr_cpu_wins, b3fafbe).
  */
+#include <stdio.h>
 #include <string.h>
+#include "tos.h"
 #include "ui.h"
 #include "text.h"
 
+/* cell.py: with fpt_cell set, each text's box (n cells of fpt_cell) checked against the others drawn on its
+   row since the row was filled: an overlap goes to the console as "FPT cell-overlap X Y" */
+short fpt_cell;
+static short ov_y = -1, ov_n, ov_x0[16], ov_x1[16];
 static short cur_mode = -1, cur_fill = -1, cur_line = -1, cur_tcol = -1, cur_fx = -1, fill_set;
 
 static void mode(short m)
@@ -61,6 +67,7 @@ void *st_ram(long n)
 void fill(GRECT *r, short color)
 {
 	short pxy[4];
+	ov_y = -1;			/* (a row filled: its text drawn again) */
 	if (r->w <= 0 || r->h <= 0)
 		return;
 	pxy[0] = r->x;
@@ -115,12 +122,33 @@ void frame(GRECT *r, short color)
 	v_pline(vdi_h, 5, p);
 }
 
+static void cell_check(short x, short y, long n)
+{
+	short i, x1 = x + (short)n * fpt_cell;
+	if (y != ov_y) {
+		ov_y = y;
+		ov_n = 0;
+	}
+	for (i = 0; i < ov_n; i++)
+		if (x < ov_x1[i] && ov_x0[i] < x1) {
+			char b[48];
+			snprintf(b, sizeof(b), "FPT cell-overlap %d %d\n", x, y);
+			nf_debug(b);
+		}
+	if (ov_n < 16) {
+		ov_x0[ov_n] = x;
+		ov_x1[ov_n++] = x1;
+	}
+}
+
 void text_at(short x, short y, const char *s, long n, short cols, short flags)
 {
 	if (n > cols)
 		n = cols;
 	if (n <= 0)
 		return;
+	if (fpt_cell)
+		cell_check(x, y, n);
 	if (!(cw & 7))
 		x = (x + 3) & ~7;		/* text on a byte: the VDI's fast way */
 	/* plain or bold, black on the white ground: common's fast ways,

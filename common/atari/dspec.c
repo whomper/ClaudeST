@@ -149,7 +149,7 @@ static int run(void (*fn)(void *), void *ctx)
 {
 	int i;
 	unsigned long ago = tls_turn_ms ? pf_ms() - tls_turn_ms : 1000, hz_end;
-	int lock = (int)trap14_w(104);		/* Dsp_Lock */
+	int lock = (short)trap14_w(104);		/* Dsp_Lock: its word, -1 refused */
 	if (lock == -1)
 		return 0;			/* another program has it */
 	/* reset: bit 4 of the sound chip's port A, through the XBIOS (see

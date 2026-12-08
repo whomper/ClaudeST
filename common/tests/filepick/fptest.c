@@ -44,6 +44,21 @@ static void idle(void)
 }
 
 #ifndef FP_OLD
+/* the list's cell (filepick_cell), as an app with a font of its own gives it: 10 x 20 where C:\\FPCELL.TXT is
+   there (cell.py), else the AES's, as an app without it */
+static short cell_w, cell_h;
+extern short fpt_cell;			/* stub/draw.c: the text's boxes checked at this width */
+
+void filepick_cell(short *w, short *h)
+{
+	if (cell_w) {
+		*w = cell_w;
+		*h = cell_h;
+	}
+}
+#endif
+
+#ifndef FP_OLD
 /* A stand-in place (filepick.h's FP_PLACE: the Library's, as EPDF gives it), for place.py: C:\\FPPLACE.TXT there.
    It answers from its fifth poll ("late" in the file: never, connecting all the time; "gone": never, given up;
    "now": at once); its folders are \\ (a folder Manuals, two
@@ -190,6 +205,11 @@ int main(void)
 				break;
 			}
 		}
+	}
+	if (Fopen("C:\\FPCELL.TXT", 0) >= 0) {
+		cell_w = 10;
+		cell_h = 20;
+		fpt_cell = cell_w;
 	}
 	if (Fopen("C:\\FPSYS.TXT", 0) >= 0)		/* the setting "Use the system file selector", for run.py */
 		filepick_system = 1;
