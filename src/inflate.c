@@ -499,8 +499,20 @@ int inflate_gzip(const unsigned char *in, long n, SBUF *out, long max)
 			;
 	if (flg & 2)				/* FHCRC */
 		p += 2;
-	if (end - p < 8)
+	if (p >= end || end - p < 8)
 		return 0;
+	/* gzip ends with the unpacked size (ISIZE, mod 4 GB): room for it at
+	   once, not doubled to it, so a 1 MB answer needs 1 MB at the peak,
+	   not 1 MB and the 1 MB copy it moves from (a CalDAV answer on a
+	   4 MB machine: ECal, 8 Dec 2026). Only a size DEFLATE can reach
+	   (1032 to 1 at most) and within max; without the room, as before */
+	{
+		unsigned long isize = end[-4] | ((unsigned long)end[-3] << 8) |
+		                      ((unsigned long)end[-2] << 16) | ((unsigned long)end[-1] << 24);
+		if (isize && isize / 1032 <= (unsigned long)n && (long)isize > 0 &&
+		    (long)isize <= max - out->len)
+			sb_reserve(out, (long)isize);
+	}
 	return inflate_raw(p, end - p - 8, out, max);
 }
 
