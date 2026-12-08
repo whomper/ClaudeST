@@ -17,6 +17,11 @@ Ports dialog, the same ARP. What it does faster:
     own on the card, so they are written while a big frame goes out;
   - on a 68030 the data cache is off only while the card is touched.
 
+What aeranec-8 (driver 01.06) changes
+  - Nothing in the driver. aeranec.zip is now the whole package: the
+    driver, NECDUPLX 3 and NETTEST 8, with readme.txt on installing them
+    and this file as aeranec.txt (until now that package was netusbee.zip).
+
 What aeranec-7 (driver 01.06) changes
   - On a TT or Falcon, the 200 Hz timer took up to six frames off the
     card inside Timer C's interrupt, at IPL 5, before TOS's handler had

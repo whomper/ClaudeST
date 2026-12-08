@@ -176,6 +176,40 @@ int main(void)
 		free(o.s);
 		checks++;
 	}
+	/* gzip's ISIZE: the answer's room taken once, exactly, not doubled
+	   to it (the peak a 4 MB machine needs for a CalDAV answer); a
+	   claimed size beyond max is not taken, and the answer still comes */
+	{
+		static unsigned char big[300000], gz[400000];
+		long i, c;
+		SBUF o;
+		for (i = 0; i < (long)sizeof(big); i++)
+			big[i] = (unsigned char)("BEGIN:VEVENT\r\nSUMMARY:x\r\n"[i % 26]);
+		c = deflate_raw(big, sizeof(big), gz + 10, sizeof(gz) - 18, 6, 0, 0);
+		check(c > 0, "gzip: deflated");
+		memset(gz, 0, 10);
+		gz[0] = 0x1f; gz[1] = 0x8b; gz[2] = 8;
+		memset(gz + 10 + c, 0, 4);	/* (the CRC isn't checked) */
+		gz[14 + c] = (unsigned char)sizeof(big);
+		gz[15 + c] = (unsigned char)(sizeof(big) >> 8);
+		gz[16 + c] = (unsigned char)(sizeof(big) >> 16);
+		gz[17 + c] = 0;
+		memset(&o, 0, sizeof(o));
+		check(inflate_gzip(gz, c + 18, &o, 1L << 20) == 1 && o.len == (long)sizeof(big) &&
+		      !memcmp(o.s, big, sizeof(big)), "gzip with ISIZE: whole");
+		check(o.cap == o.len + 1, "gzip with ISIZE: room taken once, exactly");
+		free(o.s);
+		memset(&o, 0, sizeof(o));
+		check(inflate_gzip(gz, c + 18, &o, sizeof(big) - 1) == -1,
+		      "gzip with ISIZE over max: refused");
+		free(o.s);
+		gz[17 + c] = 0x7f;		/* a size DEFLATE can't reach from c bytes */
+		memset(&o, 0, sizeof(o));
+		check(inflate_gzip(gz, c + 18, &o, 1L << 20) == 1 && o.len == (long)sizeof(big),
+		      "gzip with a wrong ISIZE: whole all the same");
+		free(o.s);
+	}
+
 	/* damaged: random bytes refused or ended, never a crash (ASan) */
 	{
 		int t;

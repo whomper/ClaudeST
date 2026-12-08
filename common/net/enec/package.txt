@@ -1,6 +1,6 @@
-NETUSBEE: a driver, a duplex fix and a network test
+AERANEC: a driver, a duplex fix and a network test
 for the EtherNEC and the NetUSBee
-===================================================
+==================================================
 
 For any Atari ST, STE, TT or Falcon with an EtherNEC, or a NetUSBee's
 network side, used with STinG.
@@ -16,6 +16,8 @@ What is in the zip
   nettest.ttp   NETTEST 8: measures the network through STinG. Run as
                 "nettest.ttp WEB" it needs nothing but an internet line.
   readme.txt    This file.
+  aeranec.txt   The driver in detail: its settings, what it counts,
+                and the measurements.
 
 Installing the driver
   1. In the STING folder (usually C:\STING), rename ENEC.STX to ENEC.STY.
