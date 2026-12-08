@@ -278,7 +278,7 @@ int dsp_rsa_public(unsigned char *x, size_t xlen, const unsigned char *n, size_t
 	io_out = N;
 
 	TRAIL("rsa digits");
-	lock = (int)trap14_w(104);		/* Dsp_Lock */
+	lock = (short)trap14_w(104);		/* Dsp_Lock: its word, -1 refused */
 	if (lock == -1)
 		return 0;			/* another program has it */
 	/* reset: bit 4 of the sound chip's port A, through the XBIOS, which

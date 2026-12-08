@@ -62,7 +62,8 @@ const TLS_OVL tlsovl = {
 	init, &vars,
 	tls_forget_sessions, tls_load_anchors, tls_anchor_count, tls_free_anchors,
 	tls_start, tls_read, tls_write, tls_close, tls_describe, tls_ec_fast,
-	falcon_dsp_use, falcon_dsp_state, falcon_dsp_ec_use, falcon_dsp_ec_state
+	falcon_dsp_use, falcon_dsp_state, falcon_dsp_ec_use, falcon_dsp_ec_state,
+	tls_waiting
 };
 
 /* ---- the program's, through TLS_HOST ---- */

@@ -384,7 +384,8 @@ void dl_recent_front(char *recent, size_t stride, int n, const char *dir)
 	int k;
 	for (k = 0; k < n - 1 && strcmp(recent + (size_t)k * stride, dir); k++)
 		;
-	for (; k > 0; k--)
-		strcpy(recent + (size_t)k * stride, recent + (size_t)(k - 1) * stride);
-	strcpy(recent, dir);
+	for (; k > 0; k--)	/* (memmove: GCC 13 reads strcpy's bounds as overlapping, -Wrestrict) */
+		memmove(recent + (size_t)k * stride, recent + (size_t)(k - 1) * stride,
+			strlen(recent + (size_t)(k - 1) * stride) + 1);
+	memmove(recent, dir, strlen(dir) + 1);
 }

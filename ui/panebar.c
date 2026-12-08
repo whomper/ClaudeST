@@ -731,7 +731,15 @@ static void arrow_held(const PANEBAR *b, int d, int (*scroll)(long n))
 	long due = 0, n;
 	if (!scroll(d))
 		return;
-	evnt_timer_(250);
+	/* The repeat's pause, the button watched through it: a click let go
+	 * during it (or during the step's redraw, long on an 8 MHz ST) is one
+	 * step, and the next click is never taken for this one held. */
+	last = tos_ms();
+	do {
+		if (!left_down(b, 0))
+			return;
+		evnt_timer_(20);
+	} while (tos_ms() - last < 250);
 	last = tos_ms();
 	while (left_down(b, 0)) {
 		now = tos_ms();

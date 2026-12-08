@@ -56,6 +56,10 @@ and its output (NatFeats, MiNT's boot messages) in WORK/hatari.log.
             read back into WORK/ext2 and listed, names as they are, in
             WORK/ext2.ls (Hatari runs 8 s more at the end, for MiNT to write
             its cache out)
+--vfat DIR  instead of --ext2: a second disk with a FAT16 partition holding DIR's files under their long
+            names (VFAT entries, made with mkfs.fat and mtools' mcopy), which FreeMiNT mounts as D: with
+            VFAT=D in mint.cnf (common's atari/dirread.c, 8 Dec 2026: long names on a VFAT drive). It is not
+            read back
 --mem-prot  FreeMiNT's memory protection on (MEM_PROT=YES in mint.ini, Hatari --mmu on), for a program that
             touches its own memory from an interrupt or while another process runs (PRGFLAGS: private by
             default, bits 4-5; 0x10 is global). The default is off, as before
@@ -83,7 +87,7 @@ build/AESPROBE.PRG (aesprobe.c, make) as PRG says what the AES shows of itself b
 
 Prints the screenshots' names at the end; exits 1 when a step failed.
 """
-import argparse, os, shutil, signal, subprocess, sys, time
+import argparse, os, shutil, signal, struct, subprocess, sys, tempfile, time
 
 # ST scan codes of the keys a "ctrl X" step names (US layout)
 STSCAN = {c: 0x10 + i for i, c in enumerate("qwertyuiop")}
@@ -105,6 +109,29 @@ BASE = os.path.join(HERE, "build", "base")
 def ext2_xfs():
     """FreeMiNT's ext2.xfs (68020 and up), from the archive fetch.py took"""
     return from_archive("ext2.xfs", "driver/xfs/ext2.xfs")
+
+
+def vfat_build(folder, out, size_mb=16):
+    """an MBR disk with one FAT16 partition (type 0x06) holding folder's files under their long names (mkfs.fat,
+    then mtools' mcopy writes the VFAT entries)"""
+    start = 63
+    total = size_mb * 1024 * 1024 // 512
+    with tempfile.TemporaryDirectory() as tmp:
+        part = os.path.join(tmp, "part.fat")
+        with open(part, "wb") as f:
+            f.truncate((total - start) * 512)
+        for cmd in (["mkfs.fat", "-F", "16", "-n", "AERA", part],
+                    ["mcopy", "-s", "-i", part] + [os.path.join(folder, n) for n in sorted(os.listdir(folder))] + ["::"]):
+            r = subprocess.run(cmd, capture_output=True, text=True, env=dict(os.environ, MTOOLS_SKIP_CHECK="1"))
+            if r.returncode:
+                raise RuntimeError("%s: %s" % (cmd[0], (r.stderr or r.stdout).strip()))
+        mbr = bytearray(512)
+        mbr[0x1BE:0x1CE] = struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 0x06, b"\xfe\xff\xff", start, total - start)
+        mbr[0x1FE:0x200] = b"\x55\xaa"
+        with open(out, "wb") as o, open(part, "rb") as f:
+            o.write(mbr)
+            o.write(bytes((start - 1) * 512))
+            shutil.copyfileobj(f, o, 1 << 20)
 
 
 def from_archive(name, member):
@@ -149,6 +176,7 @@ def main():
     ap.add_argument("--setenv", action="append", default=[], metavar="NAME=VALUE")
     ap.add_argument("--cnf", action="append", default=[], metavar="LINE")
     ap.add_argument("--ext2", metavar="DIR")
+    ap.add_argument("--vfat", metavar="DIR")
     ap.add_argument("--start", metavar="PATH")
     ap.add_argument("--aes", default="xaaes", choices=["xaaes", "myaes"])
     ap.add_argument("--machine", default="falcon", choices=["falcon", "tt", "ct60"],
@@ -282,6 +310,15 @@ def run(a):
         shutil.copy(ext2_xfs(), os.path.join(mintdir, ver, "ext2.xfs"))
         img2 = os.path.join(work, "ext2.img")
         ext2img.build(os.path.abspath(a.ext2), img2)
+    vfat_img = None
+    if a.vfat:
+        if a.ext2:
+            sys.exit("run.py: --ext2 or --vfat, not both (one second disk)")
+        vfat_img = os.path.join(work, "vfat.img")
+        vfat_build(os.path.abspath(a.vfat), vfat_img)
+        with open(os.path.join(mintdir, ver, "mint.cnf"), "a") as f:
+            f.write("VFAT=D\n")
+        img2 = vfat_img
     if a.later:
         shutil.copy(os.path.join(HERE, "build", "LATER.PRG"), os.path.join(hd, "LATER.PRG"))
         with open(os.path.join(hd, "LATER.TXT"), "w") as f:
@@ -494,7 +531,7 @@ def run(a):
             fatimg.extract(img, out)
         except Exception as e:  # the disk is for looking at, the run is what counts
             print("could not read the disk back: %s" % e)
-        if img2:
+        if img2 and not vfat_img:
             try:
                 ext2img.extract(img2, os.path.join(work, "ext2"))
                 with open(os.path.join(work, "ext2.ls"), "w") as f:

@@ -85,6 +85,7 @@ long tls_read(TLS *t, void *buf, long max) { return -1; }
 long tls_write(TLS *t, const void *buf, long n) { return n; }
 void tls_close(TLS *t) { }
 const char *tls_describe(TLS *t) { return "TLS 1.2, ECDHE-ECDSA"; }
+long tls_waiting(TLS *t) { return -1; }
 
 /* conn.c's way: a refused try sets conn_tls_retry, the program tries again */
 static int connect_once(const char *host)

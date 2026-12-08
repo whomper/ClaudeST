@@ -19,6 +19,14 @@
 
 static void (*chapol_turn)(void);	/* between pieces; 0: none */
 
+/* a record done elsewhere (atari/dsppoly.c: the MAC on the Falcon's DSP);
+   0 from it, or none: the 68030 does it here */
+int (*tls_chapol_accel)(const void *key, const void *iv, void *data, unsigned long len, const void *aad,
+			unsigned long aad_len, void *tag, int encrypt, void (*turn)(void));
+/* every job done on the DSP (here for the programs that take chapol.c
+   without tls.c: TLSBENCH): tls.h */
+unsigned long tls_dsp_jobs;
+
 static uint32_t cp_le32(const unsigned char *p)
 {
 	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -171,6 +179,8 @@ static void chapol_run(const void *key, const void *iv, void *data, size_t len, 
 {
 	unsigned char pkey[32], foot[16];
 	uint32_t r[5], h[5];
+	if (tls_chapol_accel && tls_chapol_accel(key, iv, data, len, aad, aad_len, tag, encrypt, chapol_turn))
+		return;
 	memset(pkey, 0, sizeof(pkey));
 	ichacha(key, iv, 0, pkey, sizeof(pkey));
 	if (encrypt)

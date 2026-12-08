@@ -502,8 +502,10 @@ int main(int argc, char **argv)
 		check(ov->init(&small) == 0, "and refuses a table too short");
 		check(ov->init(&host) == 1, "then takes the whole one again");
 	}
+#ifndef TLS060
 	check(!strcmp(ov->dsp_rsa_state(), "no DSP (a ColdFire)") && !strcmp(ov->dsp_ec_state(), "no DSP (a ColdFire)"),
 	      "its DSP entries say there is none");
+#endif	/* (tls060.ovl keeps the Falcon DSP's code: a CT63 has one; here none is found) */
 	ov->dsp_rsa(1);
 	ov->dsp_ec(1);
 	check(!ov->ec_fast(), "the curves are not fast (no DSP), so RSA is asked for first");

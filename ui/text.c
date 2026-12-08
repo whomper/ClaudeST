@@ -12,6 +12,8 @@
 static short clip_now[4];
 static int clipping;
 static int fast;			/* the system font, TOS's own VDI */
+static short depth_h = -1;	/* the workstation depth_deep was asked of */
+static int depth_deep;		/* more than 8 planes: the VDI's way */
 static int bold_unclipped;		/* TOS bolds before it clips */
 static short cw = 8, ch = 16;
 
@@ -150,8 +152,20 @@ void text_font(short h, short id, short w, short hgt)
 	   neither keying it on Logbase nor retrying a compare brought it
 	   back, while doing it every call did). An app that sets one font
 	   each redraw calls it once instead (ClaudeST 2.8's way) */
-	(void)h;
-	fast = id == 1 && !get_cookie(0x4E564449L);	/* 'NVDI' */
+	/* the screen's depth, asked once a workstation: on a packed screen
+	   of more than 8 bits (fVDI's, a Falcon's true colour) black is 0
+	   and white all ones, so text_fx's bold, an OR of the text onto
+	   itself, wiped black text on white (EHypView on ARAnyM, 8 Dec 2026):
+	   such a screen takes the VDI's way */
+	if (h != depth_h) {
+		short out[57];
+
+		memset(out, 0, sizeof(out));
+		vq_extnd(h, 1, out);
+		depth_h = h;
+		depth_deep = out[4] > 8;
+	}
+	fast = id == 1 && !depth_deep && !get_cookie(0x4E564449L);	/* 'NVDI' */
 	/* TOS 4.04's VDI bolds a line and then clips it, so a column left
 	   of the clip, not drawn, smears into the clip's first; TOS 1.04's
 	   and EmuTOS's clip first (tests/text). TOS 3.06 is taken to be

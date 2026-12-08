@@ -80,18 +80,32 @@ static void ovl_path(char *path, int n)
 	   file under its standard name): the package's tls.ovl is the ColdFire one, under its standard name */
 	return;
 #endif
-	if (!get_cookie(0x5F43465FL))		/* '_CF_' */
-		return;
 	for (s = path + strlen(path); s > path && s[-1] != '\\' && s[-1] != '/'; s--)
 		;
-	if ((long)(s - path) + 10 < n)
+	if ((long)(s - path) + 11 >= n)
+		return;
+	if (get_cookie(0x5F43465FL)) {		/* '_CF_' */
 		strcpy(s, "tlsfb.ovl");
+		return;
+	}
+	/* a 68060 (CT60, CT63): tls060.ovl where it is beside the program, the
+	   68030 build's 64-bit mulu.l left out (each a trap into the 060's
+	   support package, an exception where there is none: EVideo's 68060
+	   stand-in, 8 Dec 2026); else tls.ovl as before */
+	if (get_cookie(0x5F435055L) >= 60) {	/* '_CPU' */
+		char keep[16];
+		str_copy(keep, s, sizeof(keep));
+		strcpy(s, "tls060.ovl");
+		if (pf_size(path) < 0)
+			strcpy(s, keep);
+	}
 }
 
 int tls_ovl_load(char *err, int errlen)
 {
 	const TLS_OVL *o;
 	char path[200];
+	const char *name;
 	long taken;
 	unsigned long t0;
 	char msg[80];
@@ -122,7 +136,7 @@ int tls_ovl_load(char *err, int errlen)
 	}
 	ovl_flush();		/* its code was written as data */
 	o = image;
-	if (o->magic != TLSOVL_MAGIC || o->size < (short)sizeof(TLS_OVL)) {
+	if (o->magic != TLSOVL_MAGIC || o->size < TLSOVL_SIZE_1) {	/* (an older one: its own entries) */
 		ovl_free(image);
 		image = 0;
 		str_copy(err, "TLS.OVL is damaged: copy it again from the release", errlen);
@@ -136,7 +150,11 @@ int tls_ovl_load(char *err, int errlen)
 		return 0;
 	}
 	ov = o;
-	snprintf(msg, sizeof(msg), "TLS.OVL %.7s loaded, %ld KB, %lu ms", ov->version,
+	/* the file's name in the log (tls060.ovl on a CT63, tlsfb.ovl on a FireBee): a tester's log
+	   says which build ran (8 Dec 2026) */
+	for (name = path + strlen(path); name > path && name[-1] != '\\' && name[-1] != '/'; name--)
+		;
+	snprintf(msg, sizeof(msg), "TLS.OVL %.7s loaded from %.12s, %ld KB, %lu ms", ov->version, name,
 		 (taken + 1023) / 1024, pf_ms() - t0);
 	conn_log("TLS", " -- ", msg, strlen(msg));
 	ov->dsp_rsa(want[0]);
@@ -259,4 +277,13 @@ void tls_close(TLS *t)
 const char *tls_describe(TLS *t)
 {
 	return ov && t ? ov->describe(t) : "";
+}
+
+/* TLS.OVL 1.24's (tls.h); -1 from an older one, which hasn't it: the
+   program then has the stack's count alone (conn_waiting) */
+long tls_waiting(TLS *t)
+{
+	if (!ov || !t || !TLSOVL_HAS(ov, waiting))
+		return -1;
+	return ov->waiting(t);
 }

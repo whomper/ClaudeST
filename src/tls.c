@@ -25,11 +25,13 @@
 #include "util.h"
 #include "tls.h"
 #include "chapol.c"	/* ChaCha20-Poly1305 a piece at a time */
+#include "gcmfast.c"	/* AES-GCM's AES-CTR and GHASH, fast and a piece at a time */
 #ifdef TLS_030
 #include "rsa030.h"
 #endif
 #include "tlsovl.h"
 #include "trail.h"
+#include "dsptrust.h"
 
 /* a turn for GEM between a record's pieces (chapol.c), 40 ms at most
    apart: a 16 KB record took a stock Falcon 370 ms in one go.
@@ -54,8 +56,32 @@ static void turn_after(unsigned long ms)
 	}
 }
 
+/* the read-ahead's size: a record's, so the whole of the next one can
+   come while one is decrypted (halved to 2 KB where memory is short) */
+#ifndef TLS_AHEAD
+#define TLS_AHEAD 16384L
+#endif
+/* the read-ahead's looks at the socket: each one a STinG call (EPlay's
+   https station, 1.19: a look after each of the app's small reads and at
+   each turn of a record, on a link with nothing to overlap, cost it a
+   seventh of its rate). A look that finds nothing doubles the time to the
+   next, counted from its end, up to TLS_AHEAD_SLOW; one that finds bytes
+   brings it back to TLS_AHEAD_GAP */
+#ifndef TLS_AHEAD_GAP
+#define TLS_AHEAD_GAP 10UL
+#endif
+#ifndef TLS_AHEAD_SLOW
+#define TLS_AHEAD_SLOW 320UL
+#endif
+
+/* the connection whose record is being decrypted (pump), for its turns */
+static TLS *ahead_t;
+static void ahead_fill(TLS *t);
+
 static void record_turn(void)
 {
+	if (ahead_t)
+		ahead_fill(ahead_t);
 	turn_after(40);
 }
 
@@ -239,6 +265,16 @@ struct TLS {
 	unsigned char offered_id[32];
 	long got;			/* the answer's bytes read so far */
 	int lost, ended;		/* the socket closed under BearSSL; its end logged */
+	/* bytes read ahead from the socket while a record is decrypted
+	   (ahead_fill, at chapol.c's turns): BearSSL's one buffer holds
+	   one record, and meanwhile STinG's receive window (2920 bytes) was
+	   full and the sender waited, so the network's time and the
+	   decryption's were added, not overlapped. 0: none (no memory) */
+	unsigned char *ahead;
+	long acap, aoff, alen;
+	int aeof;			/* the socket closed while reading ahead */
+	unsigned long apoll, again;	/* its last look's end; the time to the next */
+	unsigned long dsp0;		/* tls_dsp_jobs when the handshake began */
 	unsigned char iobuf[BR_SSL_BUFSIZE_MONO];
 };
 
@@ -857,7 +893,11 @@ static uint32_t rsa_public(unsigned char *x, size_t xlen, const br_rsa_public_ke
 #ifdef TLS_030
 	if (!r) {
 		r = rsa030_public(x, xlen, pk->n, pk->nlen, pk->e, pk->elen);
+#ifdef __mcoldfire__
+		rsa_by = " on the ColdFire";	/* (tlsfb.ovl: rsa030.c's C; the log said 68030, 6 Dec 2026) */
+#else
 		rsa_by = " on the 68030";
+#endif
 	}
 #endif
 	if (!r) {
@@ -1570,6 +1610,68 @@ static const br_x509_class xt_vtable = {
 	sizeof(XTIME), xt_start_chain, xt_start_cert, xt_append, xt_end_cert, xt_end_chain, xt_get_pkey
 };
 
+/* what the socket has, read into t->ahead where it has room, so STinG's
+   window opens again while the CPU works on a record */
+static void ahead_fill(TLS *t)
+{
+	long room, r;
+	unsigned long now;
+	if (!t->ahead || t->aeof)
+		return;
+	now = pf_ms();
+	if (now - t->apoll < t->again)
+		return;
+	if (!t->alen)
+		t->aoff = 0;
+	else if (t->aoff && t->aoff + t->alen > t->acap - 1024) {
+		memmove(t->ahead, t->ahead + t->aoff, (size_t)t->alen);
+		t->aoff = 0;
+	}
+	room = t->acap - t->aoff - t->alen;
+	if (room <= 0)
+		return;
+	r = net_read(t->sock, t->ahead + t->aoff + t->alen, room);
+	t->apoll = pf_ms();
+	if (r < 0)
+		t->aeof = 1;
+	else if (r == 0)
+		t->again = t->again ? (t->again < TLS_AHEAD_SLOW / 2 ? t->again * 2 : TLS_AHEAD_SLOW)
+				    : TLS_AHEAD_GAP;
+	else {
+		t->alen += r;
+		t->again = TLS_AHEAD_GAP;
+	}
+}
+
+/* the socket for BearSSL: what was read ahead first */
+static long sock_read(TLS *t, unsigned char *buf, long len)
+{
+	if (t->alen) {
+		long k = t->alen < len ? t->alen : len;
+		memcpy(buf, t->ahead + t->aoff, (size_t)k);
+		t->aoff += k;
+		t->alen -= k;
+		return k;
+	}
+	if (t->aeof)
+		return -1;
+	/* nothing read ahead: one look at the socket takes all it has, up to
+	   the read-ahead's room, not a record's 5-byte header and then its
+	   body (two STinG calls a record, CNbyte_count and CNget_block each:
+	   a station's small records, some 160 bytes at 128 kbit/s, came at
+	   33 % of the music's rate on Falcon-4:16 through FAKESTNG, 37 % so).
+	   The look is one the read would make anyway: none is added */
+	if (t->ahead && len < t->acap) {
+		long r = net_read(t->sock, t->ahead, t->acap);
+		if (r <= 0)
+			return r;
+		t->aoff = 0;
+		t->alen = r;
+		return sock_read(t, buf, len);
+	}
+	return net_read(t->sock, buf, len);
+}
+
 /* move records between BearSSL and the socket until `want` (a state
    bit) is possible. blocking: wait for it (with a timeout); otherwise
    return after one look at the socket. 1 ok, 0 not yet, -1 closed */
@@ -1601,7 +1703,7 @@ static int pump(TLS *t, unsigned want, int blocking)
 		if (st & BR_SSL_RECVREC) {
 			size_t len;
 			unsigned char *buf = br_ssl_engine_recvrec_buf(eng, &len);
-			long r = net_read(t->sock, buf, (long)len);
+			long r = sock_read(t, buf, (long)len);
 			if (r < 0) {
 				t->lost = 1;
 				br_ssl_engine_close(eng);
@@ -1612,7 +1714,9 @@ static int pump(TLS *t, unsigned want, int blocking)
 					turn_after(10);	/* the engine's step on this piece (a finished
 							   message's PRF: 70 ms) is a stretch of its own */
 				TRAIL("recv");
+				ahead_t = t;	/* a record whole: decrypted in the ack */
 				br_ssl_engine_recvrec_ack(eng, (size_t)r);
+				ahead_t = 0;
 				TRAIL("recv acked");
 				start = pf_ms();
 				/* bytes coming as fast as they are read keep this loop
@@ -1653,6 +1757,53 @@ static int pump(TLS *t, unsigned want, int blocking)
 		/* neither sending nor receiving possible: wait for the app side */
 		return (st & want) ? 1 : 0;
 	}
+}
+
+/* ---------------- the DSP's results, trusted or not ----------------
+ * The DSP56001 does the key exchange (dsp_ec.c), RSA signatures (dsp.c)
+ * and Poly1305 (dsppoly.c), each checked by a self-test the first time.
+ * A DSP that goes wrong later (a Falcon's DSP clock, another program's
+ * code left in it) gives a wrong shared secret or MAC, and the server
+ * answers with alert 20 (bad_record_mac) or 47 (illegal_parameter). After
+ * such an alert on a connection whose work was partly the DSP's, the
+ * curves' self-test is run again for the log, and the DSP is left alone
+ * for the rest of the session: RSA, the curves and Poly1305 on the 68030.
+ * tls_start's *retry says TLS_RETRY_68030, so the app tries again as it
+ * does after any failed connection. dsp_ec.c calls tls_dsp_distrust too,
+ * when a key exchange took over three times its usual turns and the
+ * self-test then failed (src/dsptrust.h). */
+int tls_dsp_bad;
+int (*tls_dsp_recheck)(void);
+
+void tls_dsp_distrust(const char *why)
+{
+	char msg[120];
+	if (tls_dsp_bad)
+		return;
+	tls_dsp_bad = 1;
+	tls_rsa_accel = 0;
+	tls_chapol_accel = 0;
+	tls_set_ec(0, 0);
+	ec_real = ec_impl;		/* the rest of a handshake under way too */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-truncation"	/* why is at most 79: msg cuts it, as meant */
+	snprintf(msg, sizeof(msg), "the DSP gave a wrong result: using the 68030 (%s)", why);
+#pragma GCC diagnostic pop
+	step("%s", msg);
+}
+
+/* the connection's end e: was it the DSP's fault? */
+static int dsp_suspect(TLS *t, int e)
+{
+	char why[80];
+	int alert = e - BR_ERR_RECV_FATAL_ALERT, ok;
+	if (!dsp_alert_suspect(e - BR_ERR_RECV_FATAL_ALERT, tls_dsp_jobs != t->dsp0, tls_dsp_bad))
+		return 0;
+	ok = tls_dsp_recheck ? tls_dsp_recheck() : -1;
+	snprintf(why, sizeof(why), "TLS alert %d after its work%s", alert,
+		 ok < 0 ? "" : ok ? "; its self-test passed again" : "; its self-test failed");
+	tls_dsp_distrust(why);
+	return 1;
 }
 
 TLS *tls_start(int sock, const char *host, int flags, int *retry, char *err, int errlen)
@@ -1699,13 +1850,15 @@ TLS *tls_start(int sock, const char *host, int flags, int *retry, char *err, int
 	ec_timed.supported_curves = ec_impl->supported_curves;
 	br_ssl_engine_set_ec(&t->cc.eng, &ec_timed);
 	/* AES with tables: half the instructions of the constant-time code
-	   on a 68030 (205 a byte for AES-256-GCM against 394), and nobody
-	   times an Atari's cache */
-	br_ssl_engine_set_aes_ctr(&t->cc.eng, &br_aes_big_ctr_vtable);
+	   on a 68030, and nobody times an Atari's cache. AES-GCM's two parts
+	   are gcmfast.c's: AES-CTR with four T-tables in 68030 assembly and
+	   GHASH with Shoup's 8-bit tables, a piece at a time with the
+	   read-ahead's turns (a 16 MHz 68030: a record 933 cycles a byte with
+	   br_aes_big_ctr and br_ghash_ctmul, 323 with these) */
+	br_ssl_engine_set_aes_ctr(&t->cc.eng, &gcm_ctr_vtable);
 	br_ssl_engine_set_aes_cbc(&t->cc.eng, &br_aes_big_cbcenc_vtable, &br_aes_big_cbcdec_vtable);
-	/* AES-GCM's GHASH, chosen rather than left to BearSSL: ctmul is the
-	   fastest measured on the Falcon (50 KB/s, ctmul32 37) */
-	br_ssl_engine_set_ghash(&t->cc.eng, &br_ghash_ctmul);
+	br_ssl_engine_set_ghash(&t->cc.eng, gcm_ghash);
+	gcm_turn = record_turn;
 	br_ssl_engine_set_rsavrfy(&t->cc.eng, rsa_vrfy);
 	br_ssl_client_set_rsapub(&t->cc, rsa_public);
 	br_x509_minimal_set_rsa(&t->xc, rsa_check);
@@ -1749,6 +1902,7 @@ TLS *tls_start(int sock, const char *host, int flags, int *retry, char *err, int
 	record_turn();
 	sigs_known = sigs_checked = rsa_known = rsa_checked = 0;
 	t->hs = 1;
+	t->dsp0 = tls_dsp_jobs;
 	t->sent = t0 = pf_ms();
 	ms_ec = ms_ecdsa = ms_rsa = 0;
 	r = pump(t, BR_SSL_SENDAPP, 1);
@@ -1808,6 +1962,14 @@ TLS *tls_start(int sock, const char *host, int flags, int *retry, char *err, int
 		int e = br_ssl_engine_last_error(&t->cc.eng);
 		if (!e)
 			e = BR_ERR_IO;
+		if (dsp_suspect(t, e)) {
+			if (retry)
+				*retry = TLS_RETRY_68030;
+			explain(e, host, err, errlen);
+			xt_free(&t->xt);
+			free(t);
+			return 0;
+		}
 		/* refused with ChaCha20 only (an alert before any certificate,
 		   or the connection closed with no answer at all, from servers
 		   that don't bother): try again with every cipher. A server
@@ -1830,6 +1992,11 @@ TLS *tls_start(int sock, const char *host, int flags, int *retry, char *err, int
 		free(t);
 		return 0;
 	}
+	/* the read-ahead, as big as a record where there is room (TLS_AHEAD) */
+	for (t->acap = TLS_AHEAD; t->acap >= 2048 && !(t->ahead = malloc((size_t)t->acap)); t->acap /= 2)
+		;
+	if (!t->ahead)
+		t->acap = 0;
 	{
 		br_ssl_session_parameters sp;
 		const char *kx, *ciph;
@@ -1871,9 +2038,10 @@ static void said_end(TLS *t)
 		step("closed by the server with no TLS end (no close_notify) after %ld bytes", t->got);
 	else if (e == BR_ERR_OK)
 		step("closed by the server (close_notify) after %ld bytes", t->got);
-	else if (e >= BR_ERR_RECV_FATAL_ALERT && e < BR_ERR_RECV_FATAL_ALERT + 256)
+	else if (e >= BR_ERR_RECV_FATAL_ALERT && e < BR_ERR_RECV_FATAL_ALERT + 256) {
 		step("closed by the server with TLS alert %d after %ld bytes", e - BR_ERR_RECV_FATAL_ALERT, t->got);
-	else if (e >= BR_ERR_SEND_FATAL_ALERT && e < BR_ERR_SEND_FATAL_ALERT + 256)
+		(void)dsp_suspect(t, e);	/* the app's next connection on the 68030 */
+	} else if (e >= BR_ERR_SEND_FATAL_ALERT && e < BR_ERR_SEND_FATAL_ALERT + 256)
 		step("closed: this side sent TLS alert %d after %ld bytes", e - BR_ERR_SEND_FATAL_ALERT, t->got);
 	else
 		step("closed: TLS error %d after %ld bytes", e, t->got);
@@ -1908,6 +2076,12 @@ long tls_read(TLS *t, void *buf, long max)
 	memcpy(buf, p, len);
 	br_ssl_engine_recvapp_ack(eng, len);
 	t->got += (long)len;
+	/* (no look at the socket here: 1.19 and 1.20 read ahead after each of
+	   the app's reads, and its next tls_read looked again, empty: a STinG
+	   call more for every read. EPlay's https station on Falcon-4:256
+	   through FAKESTNG fell from 55 to 45-50 per cent of the music's rate,
+	   nginx's AES-GCM from 45 to 39-42; without it, 1.18's again. The
+	   read-ahead is the decryption's: chapol.c's turns, record_turn) */
 	return (long)len;
 }
 
@@ -1943,6 +2117,24 @@ void tls_close(TLS *t)
 		return;
 	br_ssl_engine_close(&t->cc.eng);
 	pump(t, 0, 0);
+	free(t->ahead);
 	memset(t, 0, sizeof(*t));
 	free(t);
+}
+
+/* the bytes come and not yet read by the program: the read-ahead's
+   (sock_read takes all the socket has, up to 16 KB, since 1.23: on a
+   station behind, the backlog is there, not in the stack) and the plain
+   text BearSSL holds decrypted. Neither the socket's nor a record half
+   come is counted: net_avail has the socket's. -1 without a connection */
+long tls_waiting(TLS *t)
+{
+	size_t len = 0;
+	long n;
+	if (!t)
+		return -1;
+	n = t->ahead ? t->alen : 0;
+	if (br_ssl_engine_current_state(&t->cc.eng) & BR_SSL_RECVAPP)
+		(void)br_ssl_engine_recvapp_buf(&t->cc.eng, &len);
+	return n + (long)len;
 }

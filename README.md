@@ -86,9 +86,10 @@ These had drifted between the apps; each is now the most complete copy, with eve
 |---|---|---|
 | `src/tls.c/.h` | EFTP (itself ECal + EMail) | ECal's TLS session resumption for EMail; EMail's ChaCha20-first handshake (twice as fast as AES-GCM on a 68030) for ECal and EContact |
 | `src/tls_none.c` | EFTP | the ST editions' stand-in, until TLS.OVL (below); names the Falcon edition from `TLS_FULL_EDITION` |
-| `src/conn.c/.h` | EFTP + EMail | one API: `conn_open(name, host, port, bufsize, sec, err, errlen)` with `bufsize` 0 for `conn_bufsize` (16 KB; EMail lowers it on a small Atari); `SEC_STARTTLS`; EFTP's Stop (`conn_stop`), raw reads (`conn_read`: 0 = closed, -1 = timeout/stopped), `conn_pending`, `conn_close_flush`; ECal's handshake timing; a block-buffered log flushed at each milestone, capped at 256 KB (`conn_log_max`) with a roll-over to `NAME.OLD` (9 Nov 2026; `conn_log_size = pf_handle_size` gives the size from the open handle, else one `pf_size` a run; apps need `pf_seek`, `pf_remove`, `pf_rename`, `pf_size` in `plat.h`), and `conn_log_start("NAME x.y")`, one start line an app may write (`tests/loghold`) |
+| `src/conn.c/.h` | EFTP + EMail | one API: `conn_open(name, host, port, bufsize, sec, err, errlen)` with `bufsize` 0 for `conn_bufsize` (16 KB; EMail lowers it on a small Atari); `SEC_STARTTLS`; EFTP's Stop (`conn_stop`), raw reads (`conn_read`: 0 = closed, -1 = timeout/stopped), `conn_pending`, `conn_close_flush`; ECal's handshake timing; a block-buffered log flushed at each milestone, capped at 256 KB (`conn_log_max`) with a roll-over to `NAME.OLD` (9 Nov 2026; `conn_log_size = pf_handle_size` gives the size from the open handle, else one `pf_size` a run; apps need `pf_seek`, `pf_remove`, `pf_rename`, `pf_size` in `plat.h`), and `conn_log_start("NAME x.y")`, one start line an app may write (`tests/loghold`); `conn_waiting(c)`, the bytes come and not yet read without reading any (its buffer, TLS's `tls_waiting` from TLS.OVL 1.24, -1 from an older one, and the stack's `net_avail`, a weak reference: EPlay's station tells the computer behind from the station slow, 8 Dec 2026; `tests/connwait`, `tests/tlsfiles` ahead, `tests/tlsovl`) |
 | `src/translate.c/.h` | translation service (7 Nov 2026, standards/TRANSLATION-SERVICE.md) | the client of the Pi's translategate: `translate_status`, `translate_languages`, `translate_piece` (one request of up to 8 KB UTF-8), and `translate_atari` (Atari text in and out, split at paragraph ends, a turn before each piece, nothing partial on a failure). Plain HTTP/1.0 on `conn.c`; an app calls it only with Translate On. The text and the answer never reach `conn_logfile`. Tests: `tests/translate` (stand-in network, 83 checks). 4.3 KB on a 68000 |
 | `ui/badge.c/.h` | EPlay (its bar's badges, 0.27) | a small boxed label in the system font's 6 x 6 ("44.1 KHZ", "DSP", the Hebrew keyboard's badge), so every app's badges look alike: made once as its text changes into a one-plane form from the Line-A font's glyphs, box and all, and drawn with one transparent raster copy (on a stock Falcon 750 us against the VDI's 4,950). `badge_init(vdi_h, text_h)`, `badge_draw(&b, x, y, rh, s, pen, clip)`; where the font isn't TOS's the text is the VDI's (`badge_vdi` says so). Tests: `tests/badge` (the form on the build machine; `BADGECMP.PRG` against the VDI's own drawing, byte for byte) |
+| `ui/transport.c/.h` | EPlay (its bar's controls; for EVideo, 6 Dec 2026) | a player's controls, so every player's look and work alike: Previous, 10 s back, Play/Pause, 10 s forward and Next round the middle (their size from the font's cell, `ch`), the times either side of the position, the speaker and the volume. `tp_colours(flags)` takes the pens (`tp_pen[TP_BAR]` .. `TP_HDR`): the theme in pens 16 to 22 on 65536 colours (`tp_colours_back()` gives them back), a standard palette's own or the nearest on 256, the nearest of 16, black and white on a mono screen or with `TPC_MONO` on any; `tp_init(pool, words, sysfont)` the ST RAM its masks are drawn from (about 100 words at a VGA's cell) and the app's switch to the system font for the times; `tp_layout(&controls, &volume)`, `tp_area`, `tp_hit(x, y)` (`TP_PREV` .. `TP_VOL`), `tp_pos_at(x)` (0 to 1000), `tp_vol_at(x, max)`; `tp_begin(&clip)`, `tp_draw(TPP_PLAY \| TPP_NAV \| TPP_TIME \| TPP_VOL, &state)` with the state in a `TP_STATE` (playing, loaded, can_prev, can_next, can_skip, the button held, live; the place and the length in ms; the volume and its most), `tp_end()`. One cache of the VDI's attributes: an app drawing round them uses `tp_box`, `tp_line`, `tp_text` or calls `tp_forget()`. `tp_mask_disc` and `tp_mask_draw` for an app's own round signs. Tests: `tests/transport` (the layout, the masks, the pens, what each state draws, against a VDI into memory; ASan and UBSan); EPlay's `tests/hatari/bar_shots.py` (its bar the same, pixel for pixel, before and after the move, on Falcon-4:256, Falcon-4:16, Falcon:65536 and the STE's mono) |
 | `ui/textsel.c/.h` | text selection in a read-only view (7 Nov 2026, EMail's "Translate..." on highlighted words) | a model with no AES or VDI call: the selection as logical (line, column) pairs, press/double/triple click/drag/Shift+click, the lines to redraw (`ts_dirty`), the screen runs of a line (`ts_rects`, with the app's `runs` for a mixed Hebrew/Latin line), `ts_inside` for the right-click, `ts_text` (a wrapped line joined with a space), a generation number so a selection of rebuilt lines is never drawn, `ts_autoscroll`. The app gives `line`, `col_at`, `x_of` callbacks, so fixed grids, proportional and vector fonts fit. Tests: `tests/textsel` |
 
 An app provides `net_close_wait()` in its `plat.h` (declared; the code is in `atari/net_tos.c`).
@@ -264,9 +265,15 @@ looks for the needle's first letter before comparing the rest (`tests/istr`).
 68000 code). `pf_wopen`, `pf_wwrite` and `pf_wclose` save a file a piece at a time, as `pf_save`
 does in one (`tests/futil`).
 A TLS connection takes a turn for GEM (`pf_idle`) every 40 ms wherever it works long: a record's
-ChaCha20-Poly1305 in 2 KB pieces (`src/chapol.c`, `tests/chapol` against BearSSL's), the DSP's
+ChaCha20-Poly1305 in 2 KB pieces (`src/chapol.c`, `tests/chapol` against BearSSL's), an AES-GCM
+record's AES-CTR and GHASH the same way (`src/gcmfast.c`: four T-tables, the rounds in 68030 assembly,
+`atari/gcm030.S`, and Shoup's 8-bit GHASH tables; `tests/gcm` against BearSSL's), the DSP's
 curves (`atari/dspec.c`, back to user mode between commands) and RSA (`atari/dsprsa.c`, the answer
 waited for in user mode), the chain's certificates, and a record that trickles in.
+A server's alert 20 or 47 after a connection whose work was partly the DSP's, or a curve's job that
+took over three times its usual turns with its self-test then wrong, leaves the DSP alone for the
+session (`tls_dsp_distrust`, `src/dsptrust.h`, `tests/dsptrust`, `tests/tlsfiles`'s dsp case): RSA,
+the curves and Poly1305 on the 68030, the connection tried again (`TLS_RETRY_68030`).
 
 ## People from EContact (17 Oct 2026)
 
@@ -473,6 +480,182 @@ Tried with EFTP 1.48's code, EFTP.PRG linked with TLS.OVL: 201,199 bytes (1.48: 
 resuming the session (`secure_test.py ftps`, all passed: a 4,150 ms handshake against 4,125 ms with
 the TLS built in); the same program on the 1 MB ST through the gateway (`secure_test.py sftp`,
 `net_test.py`, all passed); without TLS.OVL, "TLS.OVL is missing" and no crash.
+
+## Sound (5 Dec 2026, from EPlay)
+
+EPlay's sound layer, for every program that plays sound (EVideo first): `atari/snd.c/.h` (the
+Falcon's matrix and its 16-bit DMA through the XBIOS's sound calls, the TT's and the STE's 8-bit DMA
+at their registers, an external clock on the DSP port measured, and all of it put back as it was
+found), `atari/sndfb.c` (the same calls over the XBIOS's sound calls alone: the FireBee, a Milan's
+GSXB, a Vampire's 68080), `atari/feed.c/.h` and `feed.S` (a tick from the MFP's Timer A that feeds
+the ring from memory, so nothing the sound needs waits on GEM), `atari/feedfb.c` (that tick from
+GEM's turns where there is no interrupt), `atari/ym.c/.h` (the YM2149 written from the tick, the
+keyboard's click and the bell off meanwhile), `atari/sndroute.h` (where the matrix sends a sound:
+the codec only on a clock it can play), `atari/sndcall.h` (the XBIOS's sound calls and their
+numbers) and `atari/xalloc.h` (`Mxalloc` where TOS has it, `Malloc` on a TOS that hasn't: an ST's
+ring). EPlay 1.70's code, the names `snd_*`, `feed_*`, `ym_*`; nothing of EPlay's own is in it (its
+DSP decoder, its playlist, the FDI).
+
+The external clock's measure (220 ms of the DMA counted at `snd_init`'s first `snd_take`) only
+while `snd_ext_use` is 1: a program that plays at the Falcon's own rates alone sets it to 0 before
+`snd_init`, and starts that much sooner (EVideo, 7 Dec 2026: 430 ms to 120 on a Falcon).
+
+What a program does with it (EVideo's ring: `snd_open_raw`):
+
+| Need | Calls |
+|---|---|
+| the sound, or a clear "busy" | `snd_init(&why)` once at the start: 0 when the machine has no DMA sound (`snd_fail` `SND_FAIL_NODMA`) or the XBIOS's sound is held (`SND_FAIL_BUSY`), `why` a sentence for an alert in the program's own words. Then `snd_take()` before playing: 0 when another program holds the sound system (`Locksnd`); the program says so and does not retry by itself. `snd_give()` when it stops. The sound is held only while it plays |
+| what the machine plays | `snd_formats()`: `SND_S8_MONO`, `SND_S8_STEREO` (signed 8-bit), `SND_S16_STEREO` (16-bit big-endian); a Falcon all three, a TT or an STE the 8-bit two, the XBIOS's sound alone 16-bit stereo. `snd_rate_list(&rates)`: the DMA's own rates, highest first (a Falcon 49,170 to 8,195 Hz, an STE 50,066 to 6,258, a TT down to 12,517, the FireBee 49,170); `snd_open_raw` takes a Falcon's external clock's rate (`snd_ext_rate`, 0: none) as well |
+| a ring of its own, in the DMA's form | `snd_open_raw(rate, form, frames)` (ST RAM, silent, stopped; taken again only for a larger one), then `snd_room()`, `snd_raw_ptr(&n)` (bytes: n frames there before the ring's end) and `snd_wrote(n)`; `snd_play()`; `snd_close()` |
+| the DMA's place as the clock | `snd_played()`: the DMA's frames since the open, 32 bits, only ever up, a plain read outside the tick; brought up to date by `snd_update()` from the tick (`feed_on(tick, hz)`), and where the sound is the XBIOS's alone by `snd_poll()` and `feed_poll()` from GEM's turn (there it steps with the 200 Hz clock between `Buffptr`'s words: 5 ms) |
+| pause and resume | `snd_pause()`: the DMA stopped where it is, the ring turned so that what was written plays first, the sound given back (`snd_give`). `snd_resume()`: taken again (0: another program has it, still paused), set up again (the codec's volume as it was), played on; `snd_played()` kept, `snd_paused()` |
+| silence where it falls behind | `snd_quiet(lead)` from the tick: with fewer than `lead` frames written ahead, silence up to it, never the ring's old sound. A stretch counts once in `snd_underruns` (until the program writes again), its frames in `snd_silent`: the program's own place is `snd_played() - snd_silent` |
+| everything given back | `snd_exit()` at the end (the ring, the matrix's registers, the 8-bit DMA's, the codec's adder); and however the program ends (a crash, a MiNT signal it can hear), `term_install()` once at the start (`atari/term.c/.h`, below): its terminate handler calls `feed_term()`, `ym_term()` and `snd_term()` where they are linked, so that a crash leaves no DMA running, no Timer A taken, no sound locked |
+
+EPlay's own rings (`snd_open`: 16-bit frames at the file's rate, `snd_ptr`, resampled to the 8-bit
+DMA's rate by `snd_wrote`; `snd_put8_raw`) are there too; a program uses one kind or the other.
+
+**The terminate handler** (`atari/term.c/.h`, 6 Dec 2026, EPlay's term.c made the family's):
+`term_install()` puts a handler on the terminate vector (etv_term, `Setexc(0x102)`) on crash.h's chain,
+before or after `crash_install`. Its entry has an XBRA header (`'AETM'`). It runs once, in supervisor
+mode, however the program ends: a Pterm, a crash after the catcher's report, or under MiNT a signal the
+process can hear (SIGTERM, SIGBUS, SIGILL; never SIGKILL). It takes itself off the vector (out of the
+XBRA chain when another hooked it after). Then, in this order: `feed_term()` and `ym_term()` (the tick
+stopped first), the program's own `term_app()` (a weak hook: EPlay's DSP and its host port; after the
+tick, which could otherwise turn its interrupt on again), and `snd_term()`. Each of the three is called only
+where it is linked (weak references) and only if it was set up. No AES or VDI; `snd_term`'s Unlocksnd is the one
+XBIOS call. NatFeats: "AERA term: the tick and the sound put away". `tests/term`: the walk off the vector
+on the build machine (`make test`); TERMSND.PRG (`make prg`, `run.py`) plays sound in a child that
+crashes (TOS 4.04, TOS 1.62), quits with everything running, or is killed under FreeMiNT (SIGTERM,
+SIGBUS, SIGILL). The parent then finds Timer A, the DMA and the sound free, and plays.
+
+**The volume** (`atari/sndvol.c`, in snd.h; 6 Dec 2026, EPlay's play.c without its ReplayGain and FDI):
+0 silent to `SND_VOL_MAX` (24) full, 0 dB, logarithmic as EPlay's (decided 17 Nov 2026):
+- `snd_vol_att(v)` gives the steps of 1.5 dB down, to 18 dB, then 3 dB to 39, then 6 dB to 60.
+- `snd_gain_of(att)` gives a step's Q15 gain.
+- `snd_set_att(att, mute)` sets the hardware's share of an attenuation (1.5 dB steps, any size: a program's
+  own cut added, EPlay's ReplayGain on the STE's LMC) and returns the gain left for the samples (32768: as
+  they are; 0: silent; a program's boost goes on it). `snd_set_volume(v)` is
+  `snd_set_att(snd_vol_att(v), v <= 0)`. Call either at each change and after each `snd_take`/`snd_resume`.
+  The share:
+  - the STE: its LMC1992, all of it;
+  - the TT: the samples, all of it;
+  - a Falcon's own sound: the samples, all of it, the codec at 0 dB (its attenuation is the DAC's
+    alone, not the DSP port's; EPlay, 16 Nov 2026);
+  - the XBIOS's sound alone: the codec to 22.5 dB, the rest on the samples.
+- `snd_scale(p, bytes, form, gain)` puts that gain on a raw ring's bytes as they are written. Signed 8-bit
+  goes through a table made at each new gain; 16-bit uses a 16 x 16 multiply below 32768, and over it (a
+  program's own gain on top, EPlay's ReplayGain) it clips. At 32768 nothing is touched. The 8-bit table is
+  made again at each new gain, so no caller sets a new gain each block while a volume glides.
+
+On an 8 MHz 68000 (`tests/sndvol`, VOLT.PRG): a second of 8-bit mono at 12.5 kHz takes 77 ms, the table
+15 ms at each new gain; 8-bit stereo at 25 kHz takes 308 ms; 16-bit stereo at 49 kHz takes 1.5 s, beyond
+the ST, which never plays it (the STE's whole volume is its LMC1992's). `tests/sndvol`: the steps, the
+split per machine and the scaling on the build machine (`make test`).
+
+Weak hooks, as `gem_emu.c` does `evnt_multi_emu`: `snd_exit_hook()` runs in `snd_exit` before the
+sound is given back (EPlay's FDI lines put back), `snd_is_080()` says a Vampire's 68080 (EPlay's
+test in its decoder); empty or 0 when the program has none. A program with its own work at the
+matrix (EPlay's DSP and FDI, its `snddsp.c`) has `sndcall.h`, `snd_connect(DSPXMIT, ext, pre)` (its
+play routed as the DMA's are), `snd_open_to(rate, ext, feed)` (the ring to the DSP's receive),
+`snd_ext_measure()`, `snd_rates`/`snd_prescales`, `snd_put_regs()` and `snd_port_digital` (1 when
+something digital is on the DSP port: the codec kept silent on its clock).
+
+Built three ways: `-DSND_XB_ONLY` (the FireBee's build: `sndfb.c` and `feedfb.c` as `snd.o` and
+`feed.o`, no `snd.c`), `-DSND_68000` (an STE's build: `snd.c` with no XBIOS-only path, the 68000's
+way of writing the 8-bit ring), or neither (`snd.c` and `feed.c`, with `sndfb.c` and `feedfb.c` built
+again as `sndxb.o` with `-DSND_XB_IN` and `feedxb.o` with `-DFEED_XB_IN`, chosen at `snd_init`). The
+tick's functions are `HOT_CODE` (`src/hotcode.h`), so a program links with
+`-Wl,--sort-section=name`. The tick runs in an interrupt: no TOS, GEM or VDI call in it.
+
+Tests: `tests/snd` (`make test`): `sndroute.h` against a model of the Falcon's matrix (each
+destination keeps its source until a Devconnect names it; the codec on an FDI's clock plays noise);
+`route.py`, every Devconnect in `snd.c` that names the codec on the external clock through it (a
+program runs it on its own file too: `route.py --plays 2 common/atari/snd.c atari/snddsp.c`); and
+`test_raw.c`, `snd.c`'s own ring turn and `snd_quiet` against a model of the ring (the turn at every
+place for 1, 2 and 4 bytes a frame; a stretch of silence counted once). `make prg` and `run.py`:
+`RAWT.PRG` from `C:\AUTO` on an STE (TOS 1.62), a TT (3.06), a Falcon (4.04) and the FireBee stand-in,
+each form at a rate of the machine's: frames numbered as written, the frame the DMA reads at its
+place against `snd_played()` (within 16 frames, a 200 Hz tick's on the XBIOS's sound alone), before
+a pause and after the resume; the count still and the sound free while paused; `snd_quiet`'s
+silence played, one underrun (5 Dec 2026: all passed). EPlay's rigs play through the rest on the
+Falcon, the STE, the TT and the FireBee stand-in.
+
+## The media library (6 Dec 2026, from EPlay)
+
+EPlay's library, for every program that browses a media server (EVideo first): `src/medialib.c/.h`
+(the table of adapters, list lines, the text of requests), `src/libjf.c/.h` (Jellyfin) and
+`src/json.c/.h` (the JSON reader that walks an answer in place). An adapter makes requests
+(`ML_REQ`: path, Authorization, body) and reads the answers; the app sends them, as its network is
+its own. `medialib.h` names no adapter: an app registers those it links at its start
+(`ml_register(&ml_jellyfin)`, at most `ML_MAX`) and gives its name and version (`ml_app("EVideo",
+"0.4")`), which the server is told. Kinds: music (artist, album, playlist, song), the Podcasts
+tab's, and video (series, season, episode as `MK_SHOW`, film, other video), each with what it plays
+as (`MM_AUDIO`, `MM_VIDEO`, `MM_NONE` for a folder of others). Lists: music's, `MQ_SERIES`,
+`MQ_MOVIES`, a series' seasons and a season's episodes (`MQ_IN`), and `MQ_RESUME` (those stopped
+part way, audio or video). An item carries where it was stopped (`resume_ms`) and `played`;
+`details` reads one with its words (a film's story); `report(id, at_ms, ended)` tells the server
+where play stopped (Jellyfin: `POST /Sessions/Playing/Stopped` with `PositionTicks`; one that ended,
+`POST /UserPlayedItems/{id}`), 0 for a server that keeps no place. `stream` gives audio's address,
+MP3 at the account's kbit/s; a video has none: it plays through the Gateway's video service by its
+id and the account's token (`jf=`), so the key never goes into an address. Jellyfin's paths are
+10.9's and later's. `tests/medialib`: the table with a stand-in adapter beside Jellyfin, every
+request, answers in Jellyfin's shape read, then every answer cut short at every length and changed
+at random, under AddressSanitizer and as 68000 code under qemu-m68k.
+
+**The window's logic** (`ui/libwin.c/.h`, 6 Dec 2026, EPlay's): the tabs and Find, the path with
+<< Back, the rows (a picture and two lines, or the gallery's tiles), the paging, the buttons Open,
+Play, Add, Close (Played on a tab whose source has it), what a click or a key does. No C library:
+everything outside it goes through the `ML_HOST` the app gives (drawing, the window's title and
+slider, requests, files, alerts, and `play(lines, items, n, ML_REPLACE or ML_ADD)` for the app's
+list), so EPlay keeps it in LIBRARY.OVL and EVideo links it; the app's GEM side calls it through
+`ML_WINOPS` (`ml_winops`, or the overlay's copy). The tabs are the app's table, `ML_TAB { name,
+what, media, src }`: EPlay's Artists, Albums, Playlists, Songs and Podcasts; a video viewer's
+Continue watching (`MQ_RESUME`, `MM_VIDEO`), Movies, Shows, each one row. What holds others opens
+(artist, album, playlist, series, season, podcast); what has media plays, the item handed over with
+its place (`resume_ms`); an album, a playlist or a season also plays whole where the app keeps a
+list (`ML_HOST`'s `list` 1, EPlay's). An app that plays one item at a time (`list` 0, EVideo's) has
+no Add button, Play only on what has media, and `play()` given one item with `ML_REPLACE`. A video's
+row says how much of it was seen in words of its own (`V_DONE`, `V_PART`; EPlay's for now, the
+owner's to choose). `report(line, at_ms,
+ended)` tells the line's server where it stopped. A tab's rows can come from a source of the app's
+side (`ML_SOURCE`): the podcasts (`ui/libpod.c/.h`, `ml_podcasts`, with `src/pod.c/.h`, the
+podcasts and what has been heard of them, and `src/rss.c/.h`, a feed read as it comes); an app
+that names no source links none of it. `tests/libwin`: EPlay's window cases with its tabs, the
+podcasts, a video viewer's tabs (resume, films, a series' seasons and episodes, a season played,
+places reported), an app that plays one item at a time, a stand-in adapter that lists songs alone, and 20000 clicks, keys, scrolls and
+sizes at random, under AddressSanitizer; `test_pod.c` and `test_rss.c` as EPlay's.
+
+**The window on GEM** (`ui/libgem.c/.h`, 6 Dec 2026, EPlay's `libhost.c`): the `ML_HOST` an app
+gives, made once from its `ML_GEMDEF` (its name and version, tabs, title, its settings and the INF's
+place for the window, its list, its log, its drawing's `forget` and font hooks, and where the
+window's logic is: `&ml_winops`, or its overlay's). The window and its messages, the redraws asked in
+one turn drawn once, a press and its double click timed as `click.c` does, the slider; keys only
+when it is on top, Control's left to the app. The rows' pictures are fetched one a turn after the
+rows, unpacked by `pic.c` at their size, and made once into the screen's own form: in true colour
+each pixel as the VDI describes it (`src/scrfmt.c/.h`, EPlay's, with `tests/scrfmt`), else dithered
+to the pens as the VDI has them at that moment and blitted a pen at a time; on 256 colours the pens a
+picture holds (`picpens.h`, 192 on) are left out. An app that sets pens calls
+`mlg_palette_changed()`, and the pictures are made again from the pens as they are then. Requests and
+documents go through `src/http.c`; the app's `feed` hook (its sound) is called every 30 ms while one
+waits, as `pf_idle`, which is given back after. `mlg_signin` names the Atari to the server once
+(`atari-` and eight hex digits). `tests/libgem`: the host test against a stand-in AES and VDI, a
+scripted network and a stand-in window logic; `run.py` runs MLTEST.PRG (`make prg`: the window, its
+logic and `libjf.c` linked as EVideo links them) against a stand-in Jellyfin of its own through
+FAKESTNG: the sign-in's POST, the rows asked with its key, the row's picture in the screen's
+colours, an artist, album and song opened and played, a series, season and episode, the sound fed
+while the requests waited, a wrong password refused, on a Falcon with 256 colours and an STE in mono.
+
+**The HTTP client** (`src/http.c/.h`, 6 Dec 2026): EUpdate's, the better base (kept connections and
+a second try on a new one, chunks and their trailer, gzip, redirects to addresses of thousands of
+characters, every length bounded, the rate limit, a download to a sink 16 KB at a time, the
+Gateway's proxy form), with EPlay's needs folded in: a POST with its body, `Content-Type` and
+`Content-Length` (a redirect after it is a GET, but for 307 and 308; the body is not logged), an
+`Authorization` sent to its own host only and never past a redirect, `Accept: */*` for any
+document, a sink that says it has enough (`HTTP_SINK_ENOUGH`: done, the connection closed), and a
+wait's most per request. The request is zeroed in memory once sent. EUpdate and EWeb move onto it
+later. `tests/http`: EUpdate's cases and EPlay's against a scripted network, under
+AddressSanitizer.
 
 ## Coming next
 
