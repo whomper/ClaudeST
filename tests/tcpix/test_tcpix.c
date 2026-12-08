@@ -172,6 +172,16 @@ int main(void)
 		check("24 Intel", &f, 0xf800, "0000ff");
 		seen_back("24 Intel (B G R)", &f, 24);
 	}
+	/* fVDI's ARAnyM driver at 24 bits: its places a long's top three bytes
+	   (red at 8, green 16, blue 24), the bytes B G R */
+	{
+		static const short at[4] = { 8, 16, 24, 0 };
+		info_of(info, 24, at, n888, 0, 0);
+		tc_form(&f, 24, info);
+		check("24 fVDI (B G R, a long's top bytes)", &f, 0xf800, "0000ff");
+		check("24 fVDI (B G R, a long's top bytes)", &f, 0x07e0, "00ff00");
+		check("24 fVDI (B G R, a long's top bytes)", &f, 0x001f, "ff0000");
+	}
 	/* 32 bits with none: 00RRGGBB */
 	tc_form(&f, 32, NULL);
 	check("32", &f, 0xffff, "00ffffff");

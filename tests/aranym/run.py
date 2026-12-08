@@ -145,8 +145,9 @@ def read_back(img, out):
     swap(plain)
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
+    # (MiNT leaves the FAT's clean bit off, and mtools then reads nothing without MTOOLS_SKIP_CHECK)
     subprocess.run(["mcopy", "-s", "-n", "-i", plain + "@@1M", "::*", out], check=False,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(os.environ, MTOOLS_SKIP_CHECK="1"))
     os.remove(plain)
 
 
@@ -205,7 +206,12 @@ class Run:
         return path
 
     def at(self, x, y):
+        """the pointer to (x, y): ARAnyM takes the host's pointer as moves, and the first move into its
+        window is lost, so it is moved a pixel off first and then to the place (a click with the pointer
+        left where it was opened nothing: EBackup, 8 Dec 2026)"""
         self.window()
+        self.x("mousemove", "--window", self.win, int(x) + 1, int(y) + 1)
+        time.sleep(0.1)
         self.x("mousemove", "--window", self.win, x, y)
 
     def step(self, s):
@@ -223,7 +229,11 @@ class Run:
             self.at(w[1], w[2])
             time.sleep(0.2)
             b = "3" if op == "rclick" else "1"
-            self.x("click", "--repeat", "2" if op == "dclick" else "1", "--delay", "120", b)
+            for i in range(2 if op == "dclick" else 1):
+                self.x("mousedown", b)	# held long enough for the AES to see it pressed
+                time.sleep(0.08)
+                self.x("mouseup", b)
+                time.sleep(0.12)
         elif op == "drag":
             self.at(w[1], w[2])
             time.sleep(0.2)
@@ -306,10 +316,16 @@ def main():
                     break
         else:
             time.sleep(a.wait or 60)
-        time.sleep(3)		# (MiNT's cache written out)
+        time.sleep(3)		# (MiNT's cache written out; ARAnyM then stopped with SIGTERM, below)
     finally:
-        p.kill()
-        p.wait()
+        # SIGTERM first: ARAnyM closes its disk image and writes what it holds; a kill lost the last
+        # directory change (a rename's: pf_save's NAME.INF stayed NAME.IN$, EBackup, 8 Dec 2026)
+        p.terminate()
+        try:
+            p.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
         machines.xvfb_stop(xvfb)
     read_back(img, os.path.join(work, "out"))
     text = r.text()
@@ -320,6 +336,8 @@ def main():
              if n.lower() == "crash.log"]
     if crash:
         fails.append("CRASH.LOG: %s" % crash[0])
+    if not os.listdir(os.path.join(work, "out")):
+        fails.append("the disk read back nothing (mtools): no CRASH.LOG check was made")
     for f in fails:
         print("FAIL " + f)
     print("aranym/run.py: %s" % ("%d failed" % len(fails) if fails else "passed"))
