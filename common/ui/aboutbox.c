@@ -713,6 +713,27 @@ static void cpu_bold(short x, short y, short w)
 		}
 }
 
+/* more than 8 planes: a packed screen (fVDI on a card, a Falcon's true
+   colour), where black is 0 and white all ones, so an OR of black text
+   onto itself wipes it (the name, "Created by" and OK vanished at 32
+   bits on the gate's row 5, EBackup, 8 Dec 2026): the VDI's bold there.
+   Asked once a workstation */
+static int deep_screen(void)
+{
+	static short h = -1;
+	static int deep;
+
+	if (vdi_h != h) {
+		short out[57];
+
+		memset(out, 0, sizeof(out));
+		vq_extnd(vdi_h, 1, out);
+		h = vdi_h;
+		deep = out[4] > 8;
+	}
+	return deep;
+}
+
 /* bold as TOS draws it, but plain text and its box ORed onto itself a
    pixel to the right (common/ui/text.c's text_fx: the same pixels, on an
    ST a third of vst_effects' time); NVDI's own bold elsewhere */
@@ -732,7 +753,7 @@ static void text_b(short x, short y, const char *s, short n, short flags)
 			cpu_bold(x, y, (short)(n * cw));
 		return;
 	}
-	if ((flags & TX_BOLD) && !get_cookie(0x4E564449L)) {	/* 'NVDI' */
+	if ((flags & TX_BOLD) && !get_cookie(0x4E564449L) && !deep_screen()) {	/* 'NVDI' */
 		MFDB scr;
 		short p[8];
 		text_at(x, y, s, n, n, (flags & ~TX_BOLD) | TX_LTR);

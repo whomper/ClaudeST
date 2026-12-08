@@ -793,6 +793,12 @@ int snd_take(void)
 		return 0;
 	locked = 1;
 	Supexec(keep_regs);
+	/* the DSP port's clock only on a Falcon ('_MCH' 3, a CT60's too): ARAnyM
+	   ($0005) names the Falcon's sound in _SND, but its DMA runs at its own
+	   48.5 kHz whatever clock it is given, read as the FDI's 48 kHz (the
+	   gate's row 5, 8 Dec 2026) */
+	if (!ext_measured && snd_ext_use && (get_cookie(0x5F4D4348L) >> 16) != 3)
+		ext_measured = 1;
 	if (!ext_measured && snd_ext_use) {
 		/* (another program had it at the start; not with snd_ext_use 0:
 		   the 220 ms of the measure, Timer A counting, spared at a

@@ -45,13 +45,22 @@ static int from_info(const short *info, short bytes, short n[4], short at[4][8])
 {
 	static const short base[4] = { 16, 32, 48, 64 };
 	uint32_t used = 0;
-	short c, j, k;
+	short c, j, k, low = 32, off = 0;
+	/* a pixel of 3 bytes whose places are a long's top three (8 to 31):
+	   fVDI's ARAnyM driver at 24 bits (red at 8, green 16, blue 24: the
+	   bytes B G R), read as those bytes (8 Dec 2026) */
+	for (c = 0; c < 4; c++)
+		for (j = 0; j < info[8 + c] && j < 8; j++)
+			if (info[base[c] + j] >= 0 && info[base[c] + j] < low)
+				low = info[base[c] + j];
+	if (bytes == 3 && low >= 8 && low < 32)
+		off = 8;
 	for (c = 0; c < 4; c++) {
 		n[c] = info[8 + c];
 		if (n[c] < (c < 3) || n[c] > 8)
 			return 0;
 		for (j = 0; j < n[c]; j++) {
-			short p = info[base[c] + j];
+			short p = (short) (info[base[c] + j] - off);
 			if (p < 0 || p >= bytes * 8 || (used >> p & 1))
 				return 0;
 			used |= 1UL << p;
