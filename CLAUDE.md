@@ -50,7 +50,9 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
      "The regression gate's six"), on real TOS images and NVDI (never EmuTOS as evidence), each named in the
      report with `describe()`: the reference configuration (`Falcon-4:256` + NVDI), `Falcon-4:16`, `ST:mono`
      (TOS 1.04), `TT:ttmed`, MiNT + XaAES on a 32-bit screen (row 5, decided 8 Dec 2026, AERA-Atari 5ee1613b:
-     `common/tests/aranym/run.py WORK CLAUDEST.PRG --copy FILES... --steps "..."`, ARAnyM's 68040 with
+     `common/tests/aranym/run.py WORK CLAUDEST.PRG --copy FILES... --steps "..." --expect "QUITSTEP out of
+     the AES"` (with NATFEATS=1 in the INF; common 915b6cd7: without it a bus error under MiNT, an XaAES
+     alert only, reads as passed), ARAnyM's 68040 with
      EmuTOS 1.4, FreeMiNT 1.17.0, XaAES and fVDI at 800x600x32, failing on a CRASH.LOG or a bus or address
      error; `apt install aranym`; EmuTOS is this row's one exception to real TOS; also `--depth 16` and
      `--depth 24`, as ClaudeST keeps screen areas at the screen's own depth, the tooltip's; the TT stays in
