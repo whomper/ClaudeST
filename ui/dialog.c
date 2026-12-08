@@ -2228,7 +2228,11 @@ static short modal(OBJECT *tree, short start, short cancel, int save)
 		align16(tree, &x);
 		save = screen_save(&s, x, y, w, h);
 		form_dial(FMD_START, x, y, w, h);
-		objc_draw(tree, 0, 8, x, y, w, h);
+		/* the CPU's way where it can, as dlg_open draws (EBackup's Backup set
+		   dialog: 335 ms on an 8 MHz ST through objc_draw, 8 Dec 2026) */
+		graf_mouse(M_OFF, 0);
+		fast_draw(tree, x, y, w, h, 1);
+		graf_mouse(M_ON, 0);
 	}
 	trace(tree);
 	r = dlg_do(tree, start, cancel);
