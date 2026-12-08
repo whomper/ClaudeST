@@ -371,6 +371,14 @@ static void quit_step(const char *what)
 {
 	char path[160];
 	long fh;
+	/* the emulator's console too, only with NATFEATS=1 (a rig's INF): row
+	   5's ARAnyM rig takes "QUITSTEP out of the AES" as the clean quit
+	   (--expect, common 915b6cd7; a bus error under MiNT shows only as an
+	   XaAES alert) */
+	strlcpy_(path, "QUITSTEP ", sizeof(path));
+	strlcpy_(path + 9, what ? what : "ClaudeST " APP_VERSION " quits", sizeof(path) - 10);
+	strcat(path, "\n");
+	nf_debug(path);
 	if (!log_on)
 		return;
 	strlcpy_(path, home_dir, sizeof(path));
