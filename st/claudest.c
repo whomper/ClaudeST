@@ -2549,16 +2549,26 @@ static void handle_line(char *s)
 	if (want_id[0]) {	/* the chat before: its text unshown */
 		if (c == 'C' && n > 1 && !strcmp(f[1], want_id)) {
 			want_id[0] = 0;
-		} else if (c == 'S' || (c == 'Y' && n > 1 && f[1][0] == '0')) {
+		} else if (c == 'S') {
 			want_id[0] = 0;
+		} else if (c == 'Y' && n > 1 && f[1][0] == '0') {
+			/* the end of the reply before (a Code session followed, a
+			   chat's answer): its title, its id and its command's S
+			   still come before this chat's lines, and that S had ended
+			   the opening, so this chat came in line by line (9 Dec
+			   2026) */
+			want_id[0] = 0;
+			drop_old = 2;
 		} else if (strchr("CRMPHgcBZ", c)) {
 			return;
 		}
 	}
 
-	if (drop_old) {		/* New chat or Account while a reply came in */
-		if (c == 'S')
+	if (drop_old) {		/* New chat, Account or another chat while a reply came in */
+		if (c == 'S') {
 			drop_old = 0;
+			draining = 1;	/* the reply before's command ends: not this chat's */
+		}
 		else if (drop_old == 1 && c == 'Y' && n > 1 && f[1][0] == '0')
 			drop_old = 2;
 		else if (drop_old == 1 ? strchr("CRMPHgcBZT", c) != 0 : c == 'C' || c == 'T')
