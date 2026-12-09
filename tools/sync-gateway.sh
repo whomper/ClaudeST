@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 AERA | Erez Yaary
-# Bring gateway/ up to date with the AERA gateways for the Raspberry Pi
+# Bring gateway/ up to date with the AERA Gateway
 # (github.com/whomper/AERA-Gateway, branch gateway: its gateway/ folder).
 # Change them there, never here: a change made only in this copy drifts
 # again.

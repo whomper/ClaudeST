@@ -2,67 +2,77 @@
 
 <img src="docs/icon.png" width="96" align="right" alt="ClaudeST icon: a terminal window with Claude's orange spark and a green prompt">
 
-A native GEM client for [claude.ai](https://claude.ai) on the Atari ST, STE, Mega ST/STE, TT,
-Falcon and FireBee, through the AERA Gateway (a Raspberry Pi or any Linux computer on your network).
+Talk to Claude on your Atari. ClaudeST puts claude.ai in a proper GEM window on your ST, STE, TT,
+Falcon, CT60 or FireBee: the same account, the same chats, and Claude's answers streaming in as it writes.
 
 **Highlights**
 
-- **Like the website:** your chats, projects and search; replies stream in; right-click menus.
-- **Claude Code sessions:** read them, reply, and follow them as they work.
-- **Artifacts:** view them and save them to disk.
-- **Attach files** of any kind, or drop them on the window.
-- **Model, effort and usage** at a glance in the title bar and status area.
-- **Hebrew and fonts:** right-to-left text, a Hebrew keyboard, any fixed-width GDOS font.
-- **From a 1 MB ST to a TT or Falcon,** on any screen from 640×200, monochrome or colour.
-- **The FireBee:** its own package, built for the ColdFire.
+- **Claude, as on the website:** your chats, projects and search, from the same account you use on
+  claude.ai; pick Opus, Sonnet or Haiku and how hard it thinks from the chip by the reply line.
+- **Claude Code, from an ST:** open your Claude Code sessions, watch each step as Claude works, and
+  answer it when it waits for you, with the same dots as claude.ai.
+- **Keep what Claude makes:** save its artifacts to disk, from a Python script to a Word cover letter,
+  under a proper 8.3 name.
+- **Send it anything:** attach text, pictures, PDFs or archives, or drop a file on the window from
+  Thing, jinnee or Gemini; **Edit ▸ Copy Claude's answer** has it ready to paste into EMail.
+- **Hebrew, right to left:** chats in Hebrew read the right way round, with English and numbers kept in
+  order, and `F10` turns any Atari keyboard into a Hebrew one.
+- **Never in your way:** type, open another chat or start a new one while Claude is still answering;
+  your plan's usage and when it resets are always in the corner.
+- **Your Atari, whichever it is:** a 1 MB ST in monochrome, a TT, a Falcon in true colour, a Falcon
+  with a CT60 or CT63, or a FireBee with a build of its own; under TOS, EmuTOS, MagiC or MiNT.
 
 ![ClaudeST on a Falcon in 256 colours](docs/falcon-colour.png)
 
 ## Getting started
 
-Download the latest `claudest-x.y.zip` from **[Releases](../../releases/latest)** and unpack it:
+Download the latest `claudest-x.y.zip` from **[Releases](../../releases/latest)** (on a FireBee,
+`claudest-x.y-firebee.zip`) and unpack it:
 
 | File | What it is |
 |---|---|
-| `CLAUDEST.PRG` | the program, for every ST, STE, TT and Falcon |
+| `CLAUDEST.PRG` | the program |
 | `CLAUDEST.HYP`, `CLAUDEST.REF` | the help, for EHypView or ST-Guide |
 | `CLAUDEST.RSC`, `CLSTNV.RSC` | the desktop icon (`CLSTNV.RSC` for NVDI's own palette) |
 
-1. Set up the Gateway with [AERA-Gateway](https://github.com/whomper/AERA-Gateway#getting-started) and
-   your claude.ai [session key](docs/GUIDE.md#1-get-your-claudeai-session-key).
-2. From the release's `claudest-x.y.zip`, copy `CLAUDEST.PRG`, `CLAUDEST.HYP` and `CLAUDEST.REF` into one folder on the Atari and run it. On a FireBee, use the `-firebee.zip` package.
-3. Choose **Options ▸ Settings…** (`Ctrl+,`) and type the Gateway's address (port 2323). The status line shows *Online* with a green dot.
+1. Set up the [AERA Gateway](https://github.com/whomper/AERA-Gateway#getting-started), with its `claude`
+   recipe and your claude.ai [session key](docs/GUIDE.md#1-get-your-claudeai-session-key).
+2. Copy `CLAUDEST.PRG`, `CLAUDEST.HYP` and `CLAUDEST.REF` into one folder on the Atari and run it.
+3. Choose **Options ▸ Settings…** (`Ctrl+,`) and type the AERA Gateway's address (port 2323). The status line
+   shows *Online* with a green dot.
 
 **Needs:** TOS 1.04 or newer, EmuTOS or MiNT; 640×200 or larger; about 370 KB free RAM; STinG with a
 network (Ethernet or WiFi); a claude.ai account or an Anthropic API key.
+[Installing](docs/GUIDE.md#installing) has every step and why.
 
-Under TOS, put `FOLDR100.PRG` first in `AUTO`; with STinG, set `STING.CPX`'s Delay to 10 on a Falcon
-or TT, 25 to 50 on an ST. [Installing](docs/GUIDE.md#installing) has every step and why.
-
-## The Gateway
+## The AERA Gateway
 
 An 8 MHz 68000 can't do modern HTTPS, so the AERA apps reach the internet through
-[AERA-Gateway](https://github.com/whomper/AERA-Gateway#readme), a small set of services on a Raspberry Pi or
-any Linux computer on your network. ClaudeST's bridge is one of them: ClaudeST reaches it over STinG, and the
-bridge talks to claude.ai for it ([how](docs/GUIDE.md#how-it-reaches-claudeai)).
+[the AERA Gateway](https://github.com/whomper/AERA-Gateway#readme) on your network. ClaudeST's bridge is
+part of it: ClaudeST reaches the AERA Gateway over STinG, and the bridge talks to claude.ai for it
+([how](docs/GUIDE.md#how-it-reaches-claudeai)).
 
 ## Building
 
 ```sh
 sudo apt install gcc-m68k-linux-gnu python3 zip   # Debian/Ubuntu; no MiNTLib needed
 make                         # binary/CLAUDEST.PRG, and the FireBee's binary/fb/CLAUDEST.PRG
-make test                    # the bridge's tests and the right-to-left layout's
 make help HCP=/path/to/hcp   # binary/CLAUDEST.HYP and .REF (common/tools/build-hcp.sh DIR builds hcp)
 make dist                    # dist/claudest-x.y.zip and -firebee.zip, as on the Releases page
 ```
 
-A release: `tools/bump.py`, push, then **Actions > Release > Run workflow**. [More](docs/GUIDE.md#building), and the
-[source's layout](docs/GUIDE.md#source-layout).
+[More](docs/GUIDE.md#building).
+
+## Source
+
+`st/` is the Atari program, `help/` its help, `gateway/` a read-only copy of the AERA Gateway (the bridge),
+and `common/` the family's shared code from AERA-Atari. The [source's layout](docs/GUIDE.md#source-layout)
+has the rest.
 
 ## Tests
 
-`make test` runs the bridge's tests and the right-to-left layout's; the Hatari rigs are in the
-[guide](docs/GUIDE.md#the-hatari-rigs).
+`make test` runs the bridge's tests, the right-to-left layout's and the ColdFire's; the Hatari rigs are in
+the [guide](docs/GUIDE.md#the-hatari-rigs).
 
 ## Licence
 
@@ -79,4 +89,4 @@ Interactive. `common/` also carries [BearSSL](common/third_party/bearssl) (MIT) 
 
 ---
 
-Part of **AERA** for Atari: [ECal](https://github.com/whomper/ECal) · [EContact](https://github.com/whomper/EContact) · [EMail](https://github.com/whomper/EMail) · [EFTP](https://github.com/whomper/EFTP) · [EHypView](https://github.com/whomper/EHypView) · [ClaudeST](https://github.com/whomper/ClaudeST) · [EWeb](https://github.com/whomper/EWeb) · [EUpdate](https://github.com/whomper/EUpdate) · [EPDF](https://github.com/whomper/EPDF) · 8-bit: [EDOS](https://github.com/whomper/EDOS) · [EFTP_XL](https://github.com/whomper/EFTP_XL) · Gateway: [AERA-Gateway](https://github.com/whomper/AERA-Gateway)
+Part of **AERA** for Atari: [ECal](https://github.com/whomper/ECal) · [EContact](https://github.com/whomper/EContact) · [EMail](https://github.com/whomper/EMail) · [EFTP](https://github.com/whomper/EFTP) · [EHypView](https://github.com/whomper/EHypView) · [ClaudeST](https://github.com/whomper/ClaudeST) · [EWeb](https://github.com/whomper/EWeb) · [EUpdate](https://github.com/whomper/EUpdate) · [EPDF](https://github.com/whomper/EPDF) · [EBackup](https://github.com/whomper/EBackup) · [EPlay](https://github.com/whomper/EPlay) · [EVideo](https://github.com/whomper/EVideo) · 8-bit: [EDOS](https://github.com/whomper/EDOS) · [EFTP_XL](https://github.com/whomper/EFTP_XL) · Gateway: [AERA-Gateway](https://github.com/whomper/AERA-Gateway)

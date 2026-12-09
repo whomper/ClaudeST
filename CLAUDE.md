@@ -105,7 +105,7 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
     the next phase starts when the owner says so;
   - priorities and conflicts between programs or sessions (through the AERA Orchestrator, with its options and
     recommendation);
-  - packages on the Pi and ports.
+  - packages on the AERA Gateway and ports.
 
   How it is made is the team's, without asking: code, structure, shared code, tests, measurements,
   fixes, docs and releases inside an approved phase.
@@ -171,8 +171,8 @@ Until the owner ends it:
   session, and bring it here with `tools/sync-gateway.sh`. ClaudeST says
   what the `claude` recipe needs (packages, settings, the unit, port 2323).
 - Commit and push to `main`. A change to the Atari side rides the next release (Fewer releases, above);
-  when it goes out (the Pi takes the bridge from AERA-Gateway's release, never from `main`), give the
+  when it goes out (the AERA Gateway takes the bridge from AERA-Gateway's release, never from `main`), give the
   user the release's link and say
-  whether the Pi needs `./update-pi.sh` in its AERA-Gateway folder.
+  whether the AERA Gateway needs `./update-pi.sh` in its AERA-Gateway folder.
 - Run `make test` (the bridge's tests and the layout's) and build (`make`)
   before pushing.

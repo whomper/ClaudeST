@@ -24,9 +24,10 @@ chats from the bridge's demo backend (`tools/docshots.py` takes them).
 
 ## Installing
 
-ClaudeST has two parts: the bridge, on the Gateway (a Raspberry Pi or
-any Linux computer on your network), and the program on the Atari. Set
-up the Gateway first.
+ClaudeST has two parts: the bridge, on the AERA Gateway on your network,
+and the program on the Atari. Set up the AERA Gateway first
+([AERA-Gateway](https://github.com/whomper/AERA-Gateway#readme) says what
+it runs on).
 
 Give the Gateway a fixed IP address, for example with a DHCP
 reservation in your router, so that ClaudeST always finds it. Give the
@@ -38,8 +39,8 @@ the Gateway and **192.168.1.60** for the Atari; use your own.
 newer, EmuTOS or MiNT, or a FireBee (with the FireBee package); a 640×200 or larger screen, monochrome or
 colour; about 370 KB of free RAM (ClaudeST makes do with 260 KB, keeping
 less of a long chat); STinG with a working network (Ethernet or WiFi);
-a Raspberry Pi, or any Linux computer, on the same
-network; a claude.ai account, or an Anthropic API key.
+the AERA Gateway on the same network; a claude.ai account, or an
+Anthropic API key.
 
 ### How it reaches claude.ai
 
@@ -82,7 +83,7 @@ never unreleased code (its README's
 has the details). In your home folder on the Gateway:
 
 ```sh
-sudo apt install -y git      # Raspberry Pi OS Lite only: it comes without git
+sudo apt install -y git      # only where git isn't installed yet
 git clone https://github.com/whomper/AERA-Gateway.git
 cd AERA-Gateway
 ./update-pi.sh

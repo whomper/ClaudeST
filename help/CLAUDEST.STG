@@ -57,8 +57,8 @@
 @{U}Getting started@{u}
 
   An 8 MHz 68000 can't do the encryption claude.ai needs, so a small
-  program, the @{B}bridge@{b}, runs on a Raspberry Pi (or any Linux
-  computer) on your network and talks to claude.ai for the Atari:
+  program, the @{B}bridge@{b}, runs on the AERA Gateway on your
+  network and talks to claude.ai for the Atari:
 
     Atari (CLAUDEST.PRG) <-- STinG --> Gateway (bridge) <--> claude.ai
 
@@ -68,7 +68,7 @@
       or MiNT, a screen of 640 x 200 or more, about 370 KB free RAM
       (it makes do with 260 KB, keeping less of a long chat)
     - STinG with a working network (Ethernet or WiFi)
-    - A Raspberry Pi, or any Linux computer, on the same network
+    - The AERA Gateway on the same network
     - A claude.ai account (or an Anthropic API key)
     - Under TOS: Atari's FOLDR100.PRG first in AUTO, renamed for more
       room (FOLDR400.PRG). TOS halts with "OUT OF INTERNAL MEMORY"
@@ -81,9 +81,9 @@
   Give the Gateway a fixed address (a DHCP reservation in your router), and
   the Atari too unless the bridge accepts any address (--atari any).
 
-  @{U}On the Gateway@{u}, in your home folder (the first line on Raspberry
-  Pi OS Lite only, which comes without git; put the Atari's address
-  in place of 192.168.1.60):
+  @{U}On the Gateway@{u}, in your home folder (the first line only
+  where git isn't installed yet; put the Atari's address in place of
+  192.168.1.60):
 
       sudo apt install -y git
       git clone https://github.com/whomper/AERA-Gateway.git
