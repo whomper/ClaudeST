@@ -481,6 +481,18 @@ the empty line takes it off.
   text file as it is, a picture or PDF as one, and any other file in
   base64, which Claude can decode into a file in the session.
 
+### Saving a chat's files
+
+In a chat you open, each file is a grey line: **Attached** and its name
+for the files you attached, **File** and its name for the files Claude
+made (a script, a Word document, a picture). Click the line, or
+right-click it and choose **Save to disk…**: the *Save file as* dialog
+opens with an 8.3 name, and the file comes from claude.ai through the
+Gateway. Text is saved in the Atari character set with CR/LF line ends;
+pictures, PDFs and other files unchanged. Where claude.ai keeps only an
+attached file's text, its text is what you get. This needs Gateway 1.73
+or later; with an older one the lines are grey text only.
+
 ## From other programs
 
 A file handed to ClaudeST while it runs, by a desktop such as Thing,

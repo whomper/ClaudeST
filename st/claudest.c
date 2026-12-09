@@ -163,6 +163,16 @@ static short status_y;
 static char *tb;
 static long tlen, tcap;
 
+/* the open chat's files (f lines, Gateway 1.73 on): each a grey paragraph
+   whose mark is at OFF in tb, saved by its ID with SAVE FILE and FETCH
+   FILE (decided 9 Dec 2026: the files you attached and those Claude made) */
+#define MAXFILES 24
+static struct {
+	long off;
+	char id[16];
+} cfile[MAXFILES];
+static short ncfile;
+
 typedef struct {
 	long off;
 	short len;
@@ -246,6 +256,7 @@ static short pick_x;
 
 /* saving an artifact: SAVE -> F <name> -> file selector -> FETCH -> D.. G */
 static char save_id[40];
+static const char *save_kind = "ARTIFACT";	/* or FILE, a file of the chat */
 static short save_fd = -1;
 static long save_bytes;
 
@@ -739,6 +750,15 @@ static void trim_buffer(void)
 	forget_shown();
 	memmove(tb, tb + cut, tlen - cut);
 	tlen -= cut;
+	{
+		short i, k = 0;
+		for (i = 0; i < ncfile; i++)
+			if (cfile[i].off >= cut) {
+				cfile[k] = cfile[i];
+				cfile[k++].off -= cut;
+			}
+		ncfile = k;
+	}
 	reply_off = reply_off >= cut ? reply_off - cut : -1;
 	rewrap_all();
 	top_line = nlines;
@@ -803,6 +823,7 @@ static void clear_text(void)
 {
 	forget_shown();
 	tlen = 0;
+	ncfile = 0;
 	nlines = 0;
 	top_line = 0;
 	reply_off = -1;
@@ -2559,7 +2580,7 @@ static void handle_line(char *s)
 			   2026) */
 			want_id[0] = 0;
 			drop_old = 2;
-		} else if (strchr("CRMPHgcBZ", c)) {
+		} else if (strchr("CRMPHgcfBZ", c)) {
 			return;
 		}
 	}
@@ -2571,7 +2592,7 @@ static void handle_line(char *s)
 		}
 		else if (drop_old == 1 && c == 'Y' && n > 1 && f[1][0] == '0')
 			drop_old = 2;
-		else if (drop_old == 1 ? strchr("CRMPHgcBZT", c) != 0 : c == 'C' || c == 'T')
+		else if (drop_old == 1 ? strchr("CRMPHgcfBZT", c) != 0 : c == 'C' || c == 'T')
 			return;
 	}
 
@@ -2676,7 +2697,7 @@ static void handle_line(char *s)
 			nitems++;
 		}
 		break;
-	case 'F':			/* F <name>: where to save the artifact? */
+	case 'F':			/* F <name>: where to save the artifact or file? */
 		if (n > 1 && save_id[0])
 			choose_save_file(f[1]);
 		break;
@@ -2758,6 +2779,24 @@ static void handle_line(char *s)
 		append(&m, 1);
 		if (n > 1)
 			append(f[1], strlen(f[1]));
+		append("\n", 1);
+		break;
+	}
+	case 'f': {			/* f <id> <label> : a file of the chat, saveable */
+		char m = MK_GREY;
+		if (tlen > 0 && tb[tlen - 1] != '\n')
+			append("\n", 1);
+		append(&m, 1);		/* (a full buffer is trimmed first) */
+		if (n > 2 && strlen(f[1]) < sizeof(cfile[0].id)) {
+			if (ncfile == MAXFILES) {	/* the oldest goes */
+				memmove(cfile, cfile + 1, (MAXFILES - 1) * sizeof(cfile[0]));
+				ncfile--;
+			}
+			cfile[ncfile].off = tlen - 1;
+			strcpy(cfile[ncfile++].id, f[1]);
+		}
+		if (n > 2)
+			append(f[2], strlen(f[2]));
 		append("\n", 1);
 		break;
 	}
@@ -4905,6 +4944,7 @@ static void context_menu(short i, short x, short y)
 			open_item(i);
 		else if (r == 1) {
 			strlcpy_(save_id, it->id, sizeof(save_id));
+			save_kind = "ARTIFACT";
 			tx_cmd("SAVE", "ARTIFACT", it->id);
 		}
 		return;
@@ -4983,6 +5023,7 @@ static void choose_save_file(const char *name)
 	short ok, i;
 	long fd;
 
+	spec.title = save_kind[0] == 'F' ? "Save file as" : "Save artifact as";
 	if (!save_dir[0]) {
 		save_dir[0] = 'A' + (char)Dgetdrv();
 		save_dir[1] = ':';
@@ -5026,7 +5067,7 @@ static void choose_save_file(const char *name)
 	strcpy(notice, "Saving...");
 	notice_until = ticks + 250;
 	dirty |= D_TITLE;
-	tx_cmd("FETCH", "ARTIFACT", save_id);
+	tx_cmd("FETCH", save_kind, save_id);
 }
 
 static short hexval(char c)
@@ -5395,11 +5436,50 @@ static void tip_poll(short events)
 	}
 }
 
+/* the file of the chat on the text pane's row at MY, else -1 */
+static short file_hit(short mx, short my)
+{
+	short li, i;
+	long p;
+	if (!ncfile || mx < tx || mx >= tx + tw || my < ty || my >= ty + rows * ch)
+		return -1;
+	li = top_line + (my - ty) / ch;
+	if (li >= nlines || (lines[li].kind & L_TYPE) != L_GREY)
+		return -1;
+	for (p = lines[li].off; p > 0 && tb[p - 1] != MK_GREY && tb[p - 1] != '\n'; p--)
+		;
+	for (i = 0; i < ncfile; i++)
+		if (cfile[i].off == p - 1)
+			return i;
+	return -1;
+}
+
+/* save a file of the chat: the bridge suggests a name (F), then the Save
+   dialog, as for an artifact */
+static void save_file(short i)
+{
+	if (save_fd >= 0) {
+		alert(1, "[1][A file is being saved:|save this one when it's done.][ OK ]");
+		return;
+	}
+	strlcpy_(save_id, cfile[i].id, sizeof(save_id));
+	save_kind = "FILE";
+	tx_cmd("SAVE", "FILE", cfile[i].id);
+}
+
 static void handle_rclick(short mx, short my)
 {
 	short i = list_hit(mx, my);
-	if (i >= 0)
+	if (i >= 0) {
 		context_menu(i, mx, my);
+		return;
+	}
+	i = file_hit(mx, my);
+	if (i >= 0) {
+		static const char *file_menu[1] = { "Save to disk..." };
+		if (menu_popup(mx, my, my, file_menu, 1) == 0)
+			save_file(i);
+	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -5589,6 +5669,11 @@ static void handle_click(short mx, short my)
 				set_menu_target(-1);
 			}
 		}
+		return;
+	}
+	i = file_hit(mx, my);
+	if (i >= 0) {		/* a file of the chat: saved, as a click on claude.ai's file card */
+		save_file(i);
 		return;
 	}
 	if (my >= ty && my < ty + th) {
