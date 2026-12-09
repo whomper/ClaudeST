@@ -53,11 +53,13 @@ INSTALLER = "/usr/local/bin/aera-gateway"      # update-pi.sh's link to the rele
 
 # the services: key -> its unit
 UNITS = {"mail": "emailgate", "dav": "ecalgate", "ftp": "eftpgate", "web": "webgate", "pdf": "pdfgate",
-         "translate": "translategate", "radio": "radiogate", "update": "updategate", "dash": "dashgate",
-         "claude": "claude-st"}
-CHANGE = ("mail", "dav", "ftp", "web", "pdf", "translate", "radio", "update", "dash")   # ClaudeST's bridge: its own recipe
-LOCAL = ("dav", "ftp", "web", "radio", "update")                  # those with --allow-local
-VERBOSE = ("dav", "ftp", "web", "pdf", "translate", "radio", "update", "dash")         # those with -v
+         "translate": "translategate", "radio": "radiogate", "update": "updategate", "video": "videogate",
+         "backup": "backupgate", "dash": "dashgate", "claude": "claude-st"}
+CHANGE = ("mail", "dav", "ftp", "web", "pdf", "translate", "radio", "update", "video",
+          "backup", "dash")                                               # ClaudeST's bridge: its own recipe
+LOCAL = ("dav", "ftp", "web", "radio", "update", "video")         # those with --allow-local
+VERBOSE = ("dav", "ftp", "web", "pdf", "translate", "radio", "update", "video", "backup",
+           "dash")   # those with -v
 LOG_LINES = 200
 MAX_REQUEST = 8192
 MAX_TEXT = 64 << 10

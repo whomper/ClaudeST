@@ -81,6 +81,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aeragate  # noqa: E402
+import word  # noqa: E402
 
 VERSION = "1.0"
 PIECE = 65536
@@ -99,6 +100,7 @@ class Config:
     tmp = None
     verbose = False
     translator = os.path.join(os.path.dirname(os.path.abspath(__file__)), "translateclient.py")
+    word = None                         # a word.Converter: Word files made PDFs first (decided 3 Dec 2026)
 
 
 # the options EConvert has, each as aerapdf's flag; values checked
@@ -113,6 +115,7 @@ OPTIONS = {
     "translate": ("--translate", None),     # a language, ISO 639-1
     "thumbs": ("--thumbs", ("1",)),         # each page's preview (EPDF 2.33; decided 15 Nov 2026)
     "keep": ("--keep-original", ("1",)),    # each page's original kept, /AERA /Original (EPDF 2.50; 29 Nov 2026)
+    "truecolour": ("--true-colour", ("1",)),   # true-colour screen's pages (EPDF 2.60; decided 8 Dec 2026)
     # Faster display (EPDF 2.41; decided 17 Nov 2026): the Atari's screen's
     # pens by hardware register (2 to 256, 6 hex digits each), EPDF's text
     # column in pixels and a pixel's height to its width x 16; each picture
@@ -160,7 +163,7 @@ def flags(query):
         if k == "double":
             if v == "0":
                 out.append("--normal-pages")
-        elif k in ("thumbs", "keep"):
+        elif k in ("thumbs", "keep", "truecolour"):
             out.append(flag)
         else:
             out += [flag, v]
@@ -313,9 +316,14 @@ class Handler(BaseHTTPRequestHandler):
             self.note(400, got, 0, " (cut off)")
             return
         with open(src, "rb") as f:
-            if not f.read(1024).lstrip(b"\x00\t\n\r ").startswith(b"%PDF-"):
-                self.reply(415, "pdfgate: not a PDF\n", got)
-                return
+            is_pdf = f.read(1024).lstrip(b"\x00\t\n\r ").startswith(b"%PDF-")
+        is_word = not is_pdf and word.word_file(src)
+        if not is_pdf and not is_word:
+            self.reply(415, "pdfgate: not a PDF\n", got)
+            return
+        if is_word and (Config.word is None or not Config.word.available()):
+            self.reply(503, "pdfgate: no LibreOffice on the Gateway\n", got)
+            return
         if not self.wait_turn():
             self.close_connection = True
             self.note(499, got, 0, " (the Atari went away while waiting)")
@@ -323,7 +331,11 @@ class Handler(BaseHTTPRequestHandler):
         t0 = time.monotonic()
         tr = {}
         try:
-            status, text = self.run(args, src, dst, t0, tr, password)
+            status, text = 200, None
+            if is_word:
+                status, text, src = self.from_word(src, work)
+            if status == 200:
+                status, text = self.run(args, src, dst, t0, tr, password)
         finally:
             Config.jobs.release()
         if status == 499:
@@ -363,6 +375,26 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 return False
         return True
+
+    def from_word(self, src, work):
+        """a Word document made a PDF by aera-word (LibreOffice), under the
+        same name for aerapdf: (200, None, the PDF), or (status, "pdfgate:
+        why", None); "0/1000" every 20 seconds while it works"""
+        os.mkdir(os.path.join(work, "word"))
+        made = os.path.join(work, "word", os.path.basename(src))
+
+        def beat():
+            self.wfile.write(b"HTTP/1.1 102 Processing\r\nX-Progress: 0/1000\r\n\r\n")
+            self.wfile.flush()
+        try:
+            Config.word.to_pdf(src, made, beat=beat)
+        except OSError:
+            return 499, "pdfgate: the Atari went away\n", None
+        except word.WordError as e:
+            why = str(e)
+            status = 503 if why.startswith("no LibreOffice") else 504 if "too long" in why else 422
+            return status, "pdfgate: %s\n" % why, None
+        return 200, None, made
 
     def run(self, args, src, dst, t0, tr, password=None):
         """aerapdf on src: (200, None), or (status, "pdfgate: why"); tr gets
@@ -483,6 +515,8 @@ def parser():
     ap.add_argument("--jobs", type=int, default=1, help="conversions at once")
     ap.add_argument("--tmp", help="where the PDFs are kept while they are converted")
     ap.add_argument("--translator", default=Config.translator, help="aerapdf's translator (translateclient)")
+    ap.add_argument("--no-word", action="store_true",
+                    help="Word files not taken (the Pi has no LibreOffice for them: install pdf --no-word)")
     ap.add_argument("-v", "--verbose", action="store_true")
     return ap
 
@@ -498,6 +532,7 @@ def main(argv=None):
     Config.tmp = a.tmp
     Config.translator = os.path.abspath(a.translator)
     Config.verbose = a.verbose
+    Config.word = None if a.no_word else word.Converter()
     srv = ThreadingHTTPServer((a.bind, a.port), Handler)
     srv.daemon_threads = True
     aeragate.say("pdfgate %s listening on %s:%d" % (VERSION, a.bind, a.port))

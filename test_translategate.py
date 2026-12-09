@@ -227,16 +227,13 @@ class FakeModel:
         self.fed = []
 
     def encode(self, s, out_type=str):
-        return s.split()
-
-    def decode(self, toks):
-        return " ".join(toks)
+        return ["▁" + w for w in s.split()]       # SentencePiece's pieces, each word marked
 
     def translate_batch(self, toks, **kw):
         class Hyp:
             def __init__(self, h):
                 self.hypotheses = [h]
-        self.fed += [" ".join(t) for t in toks]
+        self.fed += ["".join(t).replace("▁", " ").strip() for t in toks]
         return [Hyp([w.upper() for w in t] * (2 if len(t) == 1 else 1)) for t in toks]
 
 
@@ -268,6 +265,29 @@ class ArgosShapeTest(unittest.TestCase):
         self.assertTrue(tg.short("Re: the old Falcon"))
         self.assertFalse(tg.short("Thanks,"))
         self.assertFalse(tg.short("one two three four five"))
+
+
+class PiecesTest(unittest.TestCase):
+    """the answer's pieces as words: the package's SentencePiece model is the
+    source language's, and its decode left U+2581 between the target's words"""
+    def test_marks_are_spaces(self):
+        toks = ["▁D", "ear", "▁customer", ",", "▁we", "▁have", "▁received", "."]
+        self.assertEqual(tg.pieces_text(toks), "Dear customer, we have received.")
+        self.assertEqual(tg.pieces_text(["▁", "▁The", "▁end"]), "The end")
+
+    def test_translate_has_no_marks(self):
+        class Marks(FakeModel):
+            def decode(self, toks):         # as the source's model did with the target's pieces
+                return "▁".join(toks)
+
+            def translate_batch(self, toks, **kw):
+                return [type("H", (), {"hypotheses": [[w.upper() for w in t]]}) for t in toks]
+        eng = tg.Argos.__new__(tg.Argos)
+        m = Marks()
+        eng.pair = {("nl", "en"): (m, m)}
+        got = eng.translate(["wij hebben uw aanvraag ontvangen."], "nl", "en")
+        self.assertEqual(got, ["WIJ HEBBEN UW AANVRAAG ONTVANGEN."])
+        self.assertNotIn("▁", got[0])
 
 
 class Slow(tg.StandIn):

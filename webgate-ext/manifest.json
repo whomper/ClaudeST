@@ -1,10 +1,12 @@
 {
   "manifest_version": 3,
   "name": "webgate",
-  "version": "1.6",
+  "version": "1.7",
+  "minimum_chrome_version": "111",
   "description": "AERA-Gateway's web service: each page this browser opens for EWeb, after its scripts have run, sent back to webgate on this Pi as a snapshot.",
   "permissions": ["tabs", "cookies", "scripting", "alarms", "declarativeNetRequest"],
   "host_permissions": ["<all_urls>"],
   "background": {"service_worker": "background.js"},
-  "content_scripts": [{"matches": ["http://*/*", "https://*/*"], "js": ["content.js"], "run_at": "document_idle"}]
+  "content_scripts": [{"matches": ["http://*/*", "https://*/*"], "js": ["main.js"], "run_at": "document_start", "world": "MAIN"},
+                      {"matches": ["http://*/*", "https://*/*"], "js": ["content.js"], "run_at": "document_idle"}]
 }

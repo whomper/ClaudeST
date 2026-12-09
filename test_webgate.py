@@ -108,6 +108,13 @@ class Upstream(BaseHTTPRequestHandler):
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(data)
+        elif self.path == "/file.pdf":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Length", str(len(BIG)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(BIG)
         elif self.path == "/big":
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
@@ -220,6 +227,25 @@ class ProxyTest(unittest.TestCase):
         import io
         from PIL import Image
         return Image.open(io.BytesIO(data))
+
+    def test_a_file_through_the_browser_comes_plain(self):
+        """with the Pi's browser on, a file (a PDF, a download) isn't sent to
+        it: a HEAD says what it is, and it comes the plain way, whole (a fault
+        reported 7 Dec 2026: the browser saved it, and the answer came only
+        after 60 s); a page still goes to the browser (none runs here: it
+        doesn't finish)"""
+        wait = webgate.Config.snapshot_wait
+        webgate.Config.browser, webgate.Config.snapshot_wait = True, 0.5
+        self.addCleanup(setattr, webgate.Config, "browser", False)
+        self.addCleanup(setattr, webgate.Config, "snapshot_wait", wait)
+        Upstream.seen.clear()
+        r, data, _ = self.ask("GET", "/file.pdf", {"X-Gateway-Snapshot": "1"})
+        self.assertEqual((r.status, r.getheader("Content-Type")), (200, "application/pdf"))
+        self.assertEqual(data, BIG)
+        self.assertEqual([(m, p) for m, p, _, _ in Upstream.seen], [("HEAD", "/file.pdf"), ("GET", "/file.pdf")])
+        r, data, _ = self.ask("GET", "/page", {"X-Gateway-Snapshot": "1"})
+        self.assertEqual(r.status, 504)
+        self.assertTrue(data.startswith((b"webgate: the browser didn't finish", b"webgate: the Gateway's browser isn't listening")), data)
 
     @unittest.skipUnless(PICS, "needs Pillow")
     def test_picture_made_smaller(self):
@@ -1460,6 +1486,162 @@ class CheckSite(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+class PressTest(unittest.TestCase):
+    """presses in a snapshot (EWeb's protocol, decided 7 Dec 2026): the
+    snapshot names its page (X-Gateway-Press-Page), POST
+    http://webgate/press hands the press to the extension (a stand-in
+    here), and its answer goes to EWeb as what changed, GO and the page it
+    went to (kept for that Atari's next snapshot request of it), 409 or 404"""
+
+    @classmethod
+    def setUpClass(cls):
+        webgate.Config.browser = True
+        webgate.Config.allow_local = True       # example.com without a name server here
+        webgate.Config.snapshot_wait = 5
+        cls.ext = ThreadingHTTPServer(("127.0.0.1", 0), webgate.ExtHandler)
+        cls.ext.daemon_threads = True
+        threading.Thread(target=cls.ext.serve_forever, daemon=True).start()
+        cls.gw = ThreadingHTTPServer(("127.0.0.1", 0), webgate.Handler)
+        cls.gw.daemon_threads = True
+        threading.Thread(target=cls.gw.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        for s in (cls.ext, cls.gw):
+            s.shutdown()
+            s.server_close()
+        webgate.Config.browser = False
+        webgate.Config.allow_local = False
+        webgate.Config.snapshot_wait = 60
+
+    def extension(self, answer):
+        """one turn of webgate-ext: what it is asked, then answer (a dict)"""
+        c = http.client.HTTPConnection("127.0.0.1", self.ext.server_address[1], timeout=30)
+        c.request("GET", "/next")
+        w = json.loads(c.getresponse().read())
+        c.request("POST", "/snapshot?id=" + w["id"], body=json.dumps(answer).encode(),
+                  headers={"Content-Type": "application/json"})
+        c.getresponse().read()
+        c.close()
+        return w
+
+    def send(self, method, url, body=None, headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.gw.server_address[1], timeout=30)
+        self.addCleanup(c.close)
+        c.request(method, url, body=body, headers=headers or {})
+        r = c.getresponse()
+        return r, r.read()
+
+    def press(self, answer, body="page=ab12-cd&el=3", headers=None):
+        seen = []
+        t = threading.Thread(target=lambda: seen.append(self.extension(answer)))
+        t.start()
+        h = {"Content-Type": "application/x-www-form-urlencoded"}
+        h.update(headers or {})
+        r, data = self.send("POST", "http://webgate/press", body, h)
+        t.join()
+        return seen[0], r, data
+
+    def test_the_snapshot_names_its_page(self):
+        for token, header in (("ab12-cd", "ab12-cd"), ("not a token!", None), ("", None)):
+            t = threading.Thread(target=lambda: self.extension(
+                {"url": "https://example.com/forum", "title": "T", "html": "<p>x", "press": token}))
+            t.start()
+            r, _ = self.send("GET", "https://example.com/forum", headers={"X-Gateway-Snapshot": "1"})
+            t.join()
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.getheader("X-Gateway-Press-Page"), header)
+
+    def test_what_changed(self):
+        html = '<div id=nav class=open><a href="#" data-gw-press=9>Quick links \u05e9</a></div>'
+        said = []
+        with unittest.mock.patch.object(webgate.Config, "verbose", True), \
+                unittest.mock.patch.object(webgate.aeragate, "say", said.append):
+            w, r, data = self.press({"url": "https://example.com/forum", "changes": [
+                {"path": "1.0", "tag": "DIV", "html": html},
+                {"path": "1.x", "tag": "p", "html": "<p>a bad path</p>"},
+                {"path": "1.2", "tag": "<script>", "html": "<p>a bad name</p>"},
+                {"path": "1.3.1", "tag": "li", "html": "<li>two</li>"}]},
+                headers={"Cookie": "member=7; cf_clearance=abc"})
+        self.assertEqual(w["press"], {"page": "ab12-cd", "el": 3})
+        self.assertEqual(w["url"], "")
+        self.assertEqual(w["cookies"], [{"name": "member", "value": "7"}])
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.getheader("Content-Type"), "application/x-gateway-changes")
+        b = html.encode("utf-8")
+        self.assertEqual(data, b"EWEB-CHANGES 1\nR 1.0 div %d\n%s\nR 1.3.1 li 12\n<li>two</li>\n" % (len(b), b))
+        log = "\n".join(said)
+        self.assertIn("example.com", log)
+        self.assertIn("a press: 2 changed", log)
+        for secret in ("ab12", "1.0", "Quick", "nav", "member"):
+            self.assertNotIn(secret, log)
+
+    def test_gzip(self):
+        _, r, data = self.press({"url": "https://example.com/", "changes": [{"path": "1", "tag": "body",
+                                                                            "html": "<body>x</body>"}]},
+                                headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(r.getheader("Content-Encoding"), "gzip")
+        self.assertEqual(gzip.decompress(data), b"EWEB-CHANGES 1\nR 1 body 14\n<body>x</body>\n")
+
+    def test_another_page_nothing_there(self):
+        _, r, _ = self.press({"gone": True, "url": "https://example.com/other"})
+        self.assertEqual(r.status, 409)
+        _, r, _ = self.press({"none": True, "url": "https://example.com/forum"})
+        self.assertEqual(r.status, 404)
+        _, r, _ = self.press({"url": "https://example.com/forum", "changes": []})
+        self.assertEqual(r.status, 404)
+
+    def test_asked_wrongly(self):
+        for body in ("page=ab12&el=x", "page=no+token!&el=1", "el=1", "page=ab12&el=1234567890"):
+            r, _ = self.send("POST", "http://webgate/press", body,
+                             {"Content-Type": "application/x-www-form-urlencoded"})
+            self.assertEqual(r.status, 400, body)
+            self.assertIsNone(webgate.BRIDGE.wanted)
+
+    def test_went_to_a_page(self):
+        """GO: the page it went to, kept for this Atari's next snapshot
+        request of that address (the browser not asked again), once"""
+        _, r, data = self.press({"url": "https://example.com/next", "title": "N",
+                                 "html": "<!DOCTYPE html><title>N</title><p>next", "press": "ef56"})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(data, b"EWEB-CHANGES 1\nGO https://example.com/next\n")
+        r, data = self.send("GET", "https://example.com/next", headers={"X-Gateway-Snapshot": "1"})
+        self.assertEqual(r.status, 200)
+        self.assertIn(b"<p>next", data)
+        self.assertEqual(r.getheader("X-Gateway-Press-Page"), "ef56")
+        self.assertEqual(r.getheader("X-Gateway-Snapshot-URL"), "https://example.com/next")
+        self.assertIsNone(webgate.PRESSED.take("127.0.0.1", "https://example.com/next"))
+
+    def test_kept_for_that_address_only_and_not_long(self):
+        p = webgate.Pressed()
+        p.keep("192.168.1.5", "https://example.com/a", {"html": "x"})
+        self.assertIsNone(p.take("192.168.1.6", "https://example.com/a"))
+        self.assertIsNone(p.take("192.168.1.5", "https://example.com/b"))
+        with unittest.mock.patch.object(webgate.time, "monotonic", return_value=time.monotonic() + 61):
+            self.assertIsNone(p.take("192.168.1.5", "https://example.com/a"))
+        p.keep("192.168.1.5", "https://example.com/a", {"html": "x"})
+        self.assertEqual(p.take("192.168.1.5", "https://example.com/a"), {"html": "x"})
+
+    def test_went_home_refused(self):
+        """7.3: a press that went into the home network isn't shown"""
+        webgate.Config.allow_local = False
+        try:
+            _, r, _ = self.press({"url": "http://192.168.1.1/", "title": "router", "html": "<p>router"})
+        finally:
+            webgate.Config.allow_local = True
+        self.assertEqual(r.status, 403)
+        self.assertIsNone(webgate.PRESSED.take("127.0.0.1", "http://192.168.1.1/"))
+
+    def test_no_browser(self):
+        webgate.Config.browser = False
+        try:
+            r, _ = self.send("POST", "http://webgate/press", "page=ab12&el=1",
+                             {"Content-Type": "application/x-www-form-urlencoded"})
+        finally:
+            webgate.Config.browser = True
+        self.assertEqual(r.status, 404)
 
 
 class CheckTest(unittest.TestCase):
