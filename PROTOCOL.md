@@ -66,7 +66,7 @@ All commands are one letter.
 | `B` | Line break / new paragraph. |
 | `H` `<text>` | A bold heading line. |
 | `c` `<text>` | A line of a code block (since 1.41), shown in blue; the bridge sends it only to ClaudeST 1.41 and later (by `HELLO`'s version), and `P` lines to older ones. |
-| `f` `<id>` `<label>` | A file of the chat (since 2.25, Gateway 1.73; to older ClaudeSTs a `g` line with the label): "Attached NAME" for one you attached, "File NAME" for one Claude made. ClaudeST shows it grey, and a click on it saves it (`SAVE FILE <id>`). |
+| `f` `<id>` `<label>` | A file of the chat (since 2.25, Gateway 1.85; to older ClaudeSTs a `g` line with the label): "Attached NAME" for one you attached, "File NAME" for one Claude made. ClaudeST shows it grey, and a click on it saves it (`SAVE FILE <id>`). |
 | `g` `<text>` | A grey line (since 1.38): a run of tool calls in a Code session, folded into one line as claude.ai shows it ("Ran 2 commands", or the step's own description). |
 | `Z` | End of message. |
 | `Y` `0`\|`1` | Claude is (not) replying. |

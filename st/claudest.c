@@ -163,7 +163,7 @@ static short status_y;
 static char *tb;
 static long tlen, tcap;
 
-/* the open chat's files (f lines, Gateway 1.73 on): each a grey paragraph
+/* the open chat's files (f lines, Gateway 1.85 on): each a grey paragraph
    whose mark is at OFF in tb, saved by its ID with SAVE FILE and FETCH
    FILE (decided 9 Dec 2026: the files you attached and those Claude made) */
 #define MAXFILES 24

@@ -490,7 +490,7 @@ right-click it and choose **Save to disk…**: the *Save file as* dialog
 opens with an 8.3 name, and the file comes from claude.ai through the
 Gateway. Text is saved in the Atari character set with CR/LF line ends;
 pictures, PDFs and other files unchanged. Where claude.ai keeps only an
-attached file's text, its text is what you get. This needs Gateway 1.73
+attached file's text, its text is what you get. This needs Gateway 1.85
 or later; with an older one the lines are grey text only.
 
 ## From other programs
