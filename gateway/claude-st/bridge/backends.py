@@ -9,6 +9,7 @@ api       - the official Anthropic API; chats and projects are stored locally.
 demo      - canned data, no network. For trying the Atari side out.
 """
 import base64
+import hashlib
 import html
 import json
 import logging
@@ -338,6 +339,7 @@ def event_id(ev):
 
 
 GREY = "\x01"       # starts a line the Atari shows in grey (atari_text.Formatter)
+FILE = "\x02"       # starts a line naming a file in a chat: FILE id TAB label (atari_text.Formatter)
 
 
 def _plural(n, word):
@@ -750,6 +752,48 @@ class Backend:
 
     def forget_artifact_data(self, artifact_id):
         """The Atari has the file now: let go of any copy held for it."""
+
+    # -- the files in an open chat: those you attached and those Claude
+    # made, each a FILE line in get_chat's text, saved on the Atari by its
+    # id (SAVE FILE, FETCH FILE; decided 9 Dec 2026) ---------------------
+    def _chat_files(self):
+        if "_files" not in self.__dict__:
+            self._files = {}
+        return self._files
+
+    def _file_line(self, label, key, **src):
+        """A FILE line for a file in a chat; SRC says where its bytes are
+        (text, data, a path in the chat's file store, urls), kept under a
+        short id. At most 500 are kept: an older one opens again with its
+        chat."""
+        fid = "F" + hashlib.sha1(key.encode("utf-8", "replace")).hexdigest()[:12]
+        files = self._chat_files()
+        if fid not in files and len(files) >= 500:
+            files.pop(next(iter(files)))
+        files[fid] = dict(src)
+        return "\n\n" + FILE + fid + "\t" + label
+
+    def chat_file_name(self, file_id):
+        """The 8.3 name to suggest before saving a file of a chat."""
+        f = self._chat_files().get(file_id)
+        if not f:
+            raise RuntimeError("The Gateway no longer has that file in mind: open the chat again.")
+        return artifact_filename(f["name"], path=f["name"])
+
+    def chat_file(self, file_id):
+        """-> (8.3 file name, text or bytes) for a file of a chat: text goes
+        to the Atari's character set with CR/LF ends, bytes as they are."""
+        name = self.chat_file_name(file_id)
+        f = self._chat_files()[file_id]
+        if f.get("text") is not None:
+            log.info("a chat's file: from its attachment text, %d characters", len(f["text"]))
+            return name, f["text"]
+        if f.get("data") is not None:
+            return name, f["data"]
+        return name, self._chat_file_bytes(f)
+
+    def _chat_file_bytes(self, f):
+        raise RuntimeError("The %s backend can't fetch that file." % self.name)
 
     def remember_effort(self, chat_id, effort):
         """A new chat was created with this effort."""
@@ -1628,7 +1672,7 @@ class ClaudeAiBackend(Backend):
         out = []
         for m in self._current_branch(conv):
             role = "U" if m.get("sender") == "human" else "A"
-            out.append((role, _text_of(m) + _attached(m)))
+            out.append((role, _text_of(m) + self._files_of(chat_id, m)))
         self._harvest_artifacts(conv)
         if conv.get("workspace_upgraded"):
             out = self._moved_messages(chat_id, conv, out)
@@ -1964,6 +2008,75 @@ class ClaudeAiBackend(Backend):
         keys = sorted(arts, key=lambda k: (arts[k]["when"], arts[k].get("created", "")), reverse=True)
         return [(k, arts[k]["title"], False, arts[k]["when"] or None) for k in keys]
 
+    def _files_of(self, cid, m):
+        """FILE lines for a message's files: those attached to it (where
+        claude.ai keeps only their text, the text) and those Claude made
+        (computer:// links, present_files), each one saveable by its id"""
+        out, seen = [], set()
+        for key in ("attachments", "files", "files_v2"):
+            for f in m.get(key) or []:
+                name = isinstance(f, dict) and (f.get("file_name") or f.get("name"))
+                if not name or name in seen:
+                    continue
+                seen.add(name)
+                src = {"name": name, "conv": cid, "path": "/mnt/user-data/uploads/" + name, "urls": []}
+                if key == "attachments" and f.get("extracted_content") is not None:
+                    src["text"] = f["extracted_content"]
+                for k in ("document_asset", "preview_asset"):
+                    a = f.get(k)
+                    if isinstance(a, dict) and a.get("url"):
+                        src["urls"].append(a["url"])
+                if f.get("preview_url"):
+                    src["urls"].append(f["preview_url"])
+                uid = f.get("file_uuid") or f.get("uuid") or f.get("id") or name
+                out.append(self._file_line("Attached " + name, "%s:%s" % (cid, uid), **src))
+        if m.get("sender") != "human":
+            content = m.get("content")
+            blocks = content if isinstance(content, list) else []
+            texts = [m.get("text") or ""] + [b.get("text") or "" for b in blocks if b.get("type") == "text"]
+            paths = [unquote(p) for t in texts for p in _FILE_LINK.findall(t)]
+            for b in blocks:
+                if b.get("type") == "tool_use" and b.get("name") == "present_files":
+                    inp = b.get("input") or {}
+                    got = inp.get("filepaths") or inp.get("paths") or inp.get("files") or []
+                    paths += [p for p in ([got] if isinstance(got, str) else got) if isinstance(p, str)]
+            for path in paths:
+                if path in seen:
+                    continue
+                seen.add(path)
+                out.append(self._file_line("File " + os.path.basename(path), "%s:%s" % (cid, path),
+                                           name=os.path.basename(path), conv=cid, path=path, urls=[]))
+        return "".join(out)
+
+    def _chat_file_bytes(self, f):
+        """A chat's file from claude.ai: an upload from its own asset (a
+        PDF's document, a picture's preview), else from the chat's file
+        store (a file Claude made, or one put on its computer)"""
+        tried = []
+        for url in f.get("urls") or []:
+            # claude.ai's own only: self.http sends the session key with every
+            # request, so a URL to any other host (or plain http) is never
+            # asked for (guideline 7.3)
+            if url.startswith("/") and not url.startswith("//"):
+                url = "https://claude.ai" + url
+            elif not url.startswith("https://claude.ai/"):
+                tried.append("not claude.ai's")
+                continue
+            r = self.http.get(url, timeout=60)
+            if r.status_code == 200 and r.content:
+                log.info("a chat's file: from its asset URL, %d bytes", len(r.content))
+                return r.content
+            tried.append("HTTP %s" % r.status_code)
+        if f.get("path"):
+            try:
+                data = self._download({"conv": f["conv"], "path": f["path"]})
+                log.info("a chat's file: from the chat's file store, %d bytes", len(data))
+                return data
+            except RuntimeError:
+                tried.append("not in the chat's file store")
+        # (no file name: the bridge's log takes this text too, guideline 7.3)
+        raise RuntimeError("claude.ai would not hand over that file (%s)." % ("; ".join(tried) or "no source"))
+
     def _download(self, a):
         """The bytes of a file Claude made in a conversation's file store."""
         from urllib.parse import quote
@@ -1975,8 +2088,8 @@ class ClaudeAiBackend(Backend):
             if r.status_code == 200:
                 return r.content
             last = r.status_code
-        raise RuntimeError("claude.ai would not hand over %s (HTTP %s)."
-                           % (os.path.basename(a["path"]), last))
+        # (no file name: the bridge's log takes this text too, guideline 7.3)
+        raise RuntimeError("claude.ai would not hand over that file (HTTP %s)." % last)
 
     def _artifact_bytes(self, a):
         """A file made by a script is downloaded when needed and held only
@@ -2340,9 +2453,15 @@ class DemoBackend(Backend):
                       "## Getting started\n\nLoad a program with `Dsp_LoadProg()` and "
                       "talk to it through the host port.")]},
             "d2": {"title": "Fix my GFA BASIC loop", "project": None, "messages": [
-                ("U", "Why is my FOR loop so slow in GFA BASIC?"),
+                ("U", "Why is my FOR loop so slow in GFA BASIC?" + self._file_line(
+                    "Attached LOOP.LST", "d2:loop", name="LOOP.LST",
+                    text="FOR i=1 TO 1000\n  PLOT i,100\nNEXT i\n")),
                 ("A", "Use integer variables (`i%`) instead of floats, and compile it "
-                      "with the GFA compiler:\n\n```\nFOR i%=1 TO 1000\n  PLOT i%,100\nNEXT i%\n```")]},
+                      "with the GFA compiler:\n\n```\nFOR i%=1 TO 1000\n  PLOT i%,100\nNEXT i%\n```"
+                      + self._file_line("File loop_fast.lst", "d2:fast", name="loop_fast.lst",
+                                        text="FOR i%=1 TO 1000\n  PLOT i%,100\nNEXT i%\n")
+                      + self._file_line("File timing.png", "d2:png", name="timing.png",
+                                        data=b"\x89PNG\r\n\x1a\n" + bytes(range(256))))]},
             "d3": {"title": "Ideas for a demoscene intro", "project": None, "unread": True, "messages": [
                 ("U", "Give me three ideas for a 4KB intro."),
                 ("A", "1. A rotozoomer with a Claude spark\n2. Raster bars synced to YM music\n"

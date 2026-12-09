@@ -105,6 +105,7 @@ class Formatter:
     """Turns (possibly streamed) Markdown into protocol ops:
     ("P", text) append text, ("B",) line break, ("H", text) heading line,
     ("g", text) a grey line (a line starting with \\x01: a tool step).
+    ("f", id, label) a file of the chat (a line \\x02 id TAB label).
     STYLES (ClaudeST 1.41 on): ("c", text) a line of a code block, and
     inline code between INL marks."""
 
@@ -121,6 +122,9 @@ class Formatter:
         """A complete line (without newline)."""
         if line.startswith("\x01") and not self.in_code:
             return [("g", self._in(line[1:]))]      # a grey line (a tool step)
+        if line.startswith("\x02") and not self.in_code:
+            fid, _, label = line[1:].partition("\t")   # a file of the chat
+            return [("f", fid, label)]
         m = _FENCE.match(line)
         if m:
             self.in_code = not self.in_code
@@ -160,7 +164,7 @@ class Formatter:
                     self.at_line_start = False
                 else:
                     s = p.lstrip()
-                    if not s or s[0] in "#-*+`_>\x01" or len(p) < 4 and s[0].isdigit():
+                    if not s or s[0] in "#-*+`_>\x01\x02" or len(p) < 4 and s[0].isdigit():
                         return ops
             cut = len(p)
             while cut > 0 and p[cut - 1] in "*_`[":

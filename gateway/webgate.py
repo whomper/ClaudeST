@@ -149,6 +149,22 @@ a snapshot. The cookies the site sets then (a login) stay in the
 browser; a cookie of EWeb's the site has changed is the site's. Any
 other POST goes the plain way. Nothing of the form is logged.
 
+Presses in a snapshot (--browser; EWeb's protocol, decided 7 Dec 2026,
+EWeb's docs/DESIGN.md): a snapshot names the page as it stands in the
+browser's tab (X-Gateway-Press-Page), and marks each element the page's
+scripts take a press of (data-gw-press=N: a menu's button, a tab, Quick
+links). EWeb POSTs http://webgate/press, page=TOKEN&el=N, with its
+cookies for the page's site (handed to the browser as for a page, and
+taken out after); webgate-ext clicks the element in the tab, waits for
+the page to be quiet, and webgate answers with what changed
+(application/x-gateway-changes: "EWEB-CHANGES 1", then for each part a
+line "R PATH TAG BYTES" and its HTML, cleaned as a snapshot is), with
+"GO URL" when the press went to another page (its snapshot kept for that
+Atari's next snapshot request of URL, 60 s at most), 409 when the tab is
+on another page, 404 when there is no such element or nothing changed.
+The log names the host and the outcome, never the page, the element or
+what changed.
+
 Live view (--browser), for what a snapshot can't do (a CAPTCHA, a login
 made by scripts): EWeb opens http://webgate/live (webgate keeps the name
 for itself), a page with a picture of the browser's screen as a picture
@@ -887,6 +903,37 @@ class Bridge:
 
 BRIDGE = Bridge()
 
+# presses in a snapshot (EWeb's protocol, decided 7 Dec 2026)
+PRESS_PAGE = re.compile(r"[0-9A-Fa-f-]{1,23}\Z")
+PRESS_TYPE = "application/x-gateway-changes"
+PRESS_MOST = 32         # parts of a page a press's answer names at most
+
+
+class Pressed:
+    """the page a press went to, as the browser shows it: kept for the one
+    Atari that pressed, for its next snapshot request of that very
+    address within KEEP seconds, so that the browser doesn't open it again"""
+    KEEP = 60
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.kept = {}          # Atari's address -> (url, snapshot, when)
+
+    def keep(self, who, url, snap):
+        with self.lock:
+            self.kept[who] = (url, snap, time.monotonic())
+
+    def take(self, who, url):
+        with self.lock:
+            k = self.kept.get(who)
+            if k is None or k[0] != url or time.monotonic() - k[2] > self.KEEP:
+                return None
+            del self.kept[who]
+            return k[1]
+
+
+PRESSED = Pressed()
+
 
 class Answer:
     """an answer to send the Atari as it is: status, reason, header
@@ -1199,6 +1246,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.for_browser and u.hostname == "webgate" and u.path == "/prefetch":
             self.prefetch(body)
             return
+        if not self.for_browser and u.hostname == "webgate" and u.path == "/press":
+            self.press(body)
+            return
         if not self.for_browser and u.hostname == "webgate" and u.path in ("", "/"):
             # what this webgate takes: X-Gateway-Translate: 1 (EWeb sends
             # the header only to a webgate that says so, which takes it out)
@@ -1223,7 +1273,8 @@ class Handler(BaseHTTPRequestHandler):
         self.where = "%s://%s:%d" % (u.scheme, u.hostname, port)
         path = (u.path or "/") + ("?" + u.query if u.query else "")
         if not self.for_browser and self.headers.get("X-Gateway-Snapshot") == "1" and \
-                (self.command == "GET" or self.command == "POST" and self.form_for_browser()):
+                (self.command == "GET" and self.a_page(u, port, path) or
+                 self.command == "POST" and self.form_for_browser()):
             self.snapshot(u, body)
             return
         want = self.picture_ask()
@@ -1617,6 +1668,32 @@ class Handler(BaseHTTPRequestHandler):
         return kind == "application/x-www-form-urlencoded" and page.scheme in ("http", "https") and \
             bool(page.hostname)
 
+    def a_page(self, u, port, path):
+        """is what the address gives a page for the browser to show? A HEAD
+        asks first (a fault reported 7 Dec 2026: a 2 MB file opened through
+        the Pi's browser, which saved it and never settled, an answer only at
+        snapshot_wait's 60 s): a file, a picture or plain text comes the
+        plain way, as EWeb shows or saves it; a page, a redirect, a check or
+        anything the HEAD doesn't say goes to the browser as before"""
+        headers = {k: v for k, v in self.headers.items()
+                   if k.lower() not in HOP_BY_HOP and not k.lower().startswith("x-gateway-")}
+        headers["Host"] = u.netloc.rsplit("@", 1)[-1]
+        try:
+            conn = UP.get(u.scheme, u.hostname, port)
+            conn.request("HEAD", path, headers=headers)
+            resp = conn.getresponse()
+            resp.read()
+            if resp.will_close:
+                UP.drop(u.scheme, u.hostname, port)
+        except (OSError, http.client.HTTPException, aeragate.HomeNetwork):
+            UP.drop(u.scheme, u.hostname, port)
+            return True
+        if not 200 <= resp.status < 300:
+            return True
+        ctype = (resp.getheader("Content-Type") or "").split(";")[0].strip().lower()
+        attach = (resp.getheader("Content-Disposition") or "").strip().lower().startswith("attachment")
+        return not attach and (ctype in ("", "text/html", "application/xhtml+xml") or ctype.endswith("+xml"))
+
     def snapshot(self, u, body=None):
         """the page as the Pi's browser shows it, after its scripts ran; for
         a form (a POST), the page after it, the form sent by the browser
@@ -1626,6 +1703,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self.browser_may_open(self.path):
             return
+        if self.command == "GET":
+            kept = PRESSED.take(self.client_address[0], self.path)
+            if kept is not None:
+                # the page a press went to, as the browser shows it now
+                self.send_snap(kept, self.path, " (the page a press went to)")
+                return
         more, why = {}, " (a snapshot)"
         if self.command == "POST":
             page = self.headers.get("Referer")
@@ -1681,8 +1764,82 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Gateway-Snapshot-URL", snap.get("url") or url)
+        if PRESS_PAGE.match(str(snap.get("press") or "")):
+            # the page as it stands in the browser's tab, whose presses
+            # are done there (POST http://webgate/press)
+            self.send_header("X-Gateway-Press-Page", snap["press"])
         self.end_headers()
         self.wfile.write(body)
+
+    def press(self, body):
+        """POST http://webgate/press, page=TOKEN&el=N (EWeb's protocol,
+        decided 7 Dec 2026: EWeb's docs/DESIGN.md, "Presses in a
+        snapshot"): element N of the snapshot TOKEN, which the page's
+        scripts take a press of (data-gw-press), clicked in the browser's
+        tab. The answer: what changed (application/x-gateway-changes), GO
+        and the address it went to (whose snapshot is kept for the Atari's
+        next snapshot request of it), 409 when the tab is on another page,
+        404 when there is no such element or nothing changed (the click is
+        then EWeb's own). The log names the host and the outcome only"""
+        if not Config.browser:
+            self.reply(404, "webgate: presses need the Gateway's browser (webgate --browser)\n")
+            return
+        q = dict(parse_qsl((body or b"").decode("ascii", "replace")))
+        page, el = q.get("page", ""), q.get("el", "")
+        if not PRESS_PAGE.match(page) or not el.isdigit() or len(el) > 9:
+            self.reply(400, "webgate: expected page=TOKEN&el=N\n")
+            return
+        more = {"press": {"page": page, "el": int(el)}}
+        cookies = browser_cookies(self.headers.get_all("Cookie") or [])
+        if cookies:
+            more["cookies"] = cookies
+        got = BRIDGE.ask("", Config.snapshot_wait, **more)
+        if got is None:
+            self.reply(504, "webgate: %s\n" % BRIDGE.why())
+            return
+        host = urlsplit(str(got.get("url") or "")).hostname or "-"
+        self.where = host
+        if got.get("gone"):
+            self.reply(409, "webgate: the browser is on another page\n")
+            return
+        if got.get("html") is not None:
+            # it went to a page (or changed more than a part says): its
+            # snapshot kept for the Atari, which asks for it next; only an
+            # address the browser may open (7.3)
+            url = str(got.get("url") or "")
+            if not self.browser_may_open(url, quiet=True):
+                self.reply(403, "webgate: won't show that page\n")
+                return
+            PRESSED.keep(self.client_address[0], url, got)
+            out = b"EWEB-CHANGES 1\nGO " + url.encode("utf-8", "replace") + b"\n"
+            self.send_body(200, out, PRESS_TYPE)
+            self.note(200, len(out), " (a press: GO)")
+            return
+        changes = got.get("changes") or []
+        out = [b"EWEB-CHANGES 1\n"]
+        for c in changes[:PRESS_MOST] if isinstance(changes, list) else []:
+            try:
+                path, tag, html = str(c["path"]), str(c["tag"]), str(c["html"]).encode("utf-8")
+            except (KeyError, TypeError):
+                continue
+            if not re.fullmatch(r"\d+(\.\d+)*", path) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9:_-]{0,40}", tag):
+                continue
+            out.append(b"R %s %s %d\n" % (path.encode(), tag.lower().encode(), len(html)) + html + b"\n")
+        if len(out) == 1:
+            self.reply(404, "webgate: nothing to press there\n")
+            return
+        data = b"".join(out)
+        packed = "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+        self.send_response(200)
+        self.send_header("Content-Type", PRESS_TYPE)
+        if packed:
+            data = gzip.compress(data, 6)
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+        self.note(200, len(data), " (a press: %d changed)" % (len(out) - 1))
 
     def pass_on(self, resp, conn, u, port, first=b"", extra=()):
         """the answer to the Atari as it comes, a piece at a time (first:

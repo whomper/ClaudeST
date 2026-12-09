@@ -1,9 +1,10 @@
-# The AERA gateways for the Raspberry Pi
+# The AERA Gateway, service by service
 
 Servers on the internet want encrypted connections today (TLS, SSH), and
 an Atari can't make them at a usable speed, or at all. So the AERA
-programs talk plainly to a Raspberry Pi on your home network, and the Pi
-makes the secure connection onwards:
+programs talk plainly to the AERA Gateway on your home network (a
+Raspberry Pi, or Docker on a NAS, PC or Mac), and the Gateway makes the
+secure connection onwards:
 
 ```
 Atari (EMail)    --plain IMAP, SMTP, POP3--> Pi  emailgate --TLS-->   imap.gmail.com, smtp.gmail.com
@@ -12,7 +13,7 @@ Atari (ECal,     --plain HTTP, proxy form--> Pi  ecalgate  --HTTPS--> caldav.icl
 Atari (EFTP)     --plain FTP-->              Pi  eftpgate  --FTPS-->  ftp.example.org
                                                            --SFTP-->  my.server.net
 Atari (EWeb)     --plain HTTP, proxy form--> Pi  webgate   --HTTPS--> any web site
-Atari (EConvert, --a PDF, plain HTTP-->      Pi  pdfgate   (converted on the Pi, nothing onwards)
+Atari (EConvert, --a PDF, plain HTTP-->      Pi  pdfgate   (converted on the Gateway, nothing onwards)
        EPDF)
 Atari (EMail,    --text, plain HTTP-->       Pi  translategate (a local engine, nothing onwards)
        EWeb, EPDF)
@@ -22,10 +23,10 @@ Atari (ClaudeST) --STinG-->                Pi  claude-st --HTTPS--> claude.ai
 
 One program, `aera-gateway`, sets them all up, brings them up to date and
 says how they are. Any computer with Raspberry Pi OS (bullseye or newer),
-Debian or Ubuntu and Python 3.9 or newer will do, and one Pi can run all
+Debian or Ubuntu and Python 3.9 or newer will do, and one Gateway can run all
 of them.
 
-| Service  | For                 | Program on the Pi          | Port(s) on the Pi                        |
+| Service  | For                 | Program on the Gateway     | Port(s) on the Gateway                   |
 |----------|---------------------|----------------------------|------------------------------------------|
 | `mail`   | EMail               | `emailgate.py`             | 143 IMAP, 587 SMTP, 110 POP3             |
 | `dav`    | ECal and EContact   | `ecalgate.py`              | 8180                                     |
@@ -83,7 +84,7 @@ Pi up from AERA-Gateway's own copy, as here: `update-pi.sh` keeps it at
 the latest release, and the copies of this folder inside the apps are
 for their tests. Each gateway runs as a service of its own (`emailgate`,
 `ecalgate`, `eftpgate`, `webgate`, `claude-st`) under a user of its own
-with no access to the rest of the Pi, starts now and at every boot, and
+with no access to the rest of the Gateway, starts now and at every boot, and
 `install` prints what to type into the Atari program.
 
 In each Atari program, the Gateway's address (not its name: plain TOS
@@ -151,12 +152,12 @@ which EMail can't do.
 
 In EMail, Options > Accounts: the Gateway's IP address as the server (plain
 TOS with STinG can't always look up names on the home network), port 143
-for IMAP (110 for POP3), and the Pi again as the outgoing server on port
+for IMAP (110 for POP3), and the Gateway again as the outgoing server on port
 587, with your usual mail login. When the gateway can't help (it can't
 reach the provider, or the provider's certificate doesn't check out),
 EMail's alert says so in a line that starts with "emailgate:".
 
-When the usual ports are taken on the Pi, give others and type them into
+When the usual ports are taken on the Gateway, give others and type them into
 EMail instead: `--ports 2143,2587,2110` (IMAP, SMTP, POP3).
 
 **Coming from EMail 1.x?** Its gateway was an stunnel set-up.
@@ -179,7 +180,7 @@ caldav.icloud.com to a server of its own, and every subscription is
 somewhere else), so ecalgate can reach any of them. The Atari sends each
 request in proxy form, `GET https://host/path HTTP/1.1`, and ecalgate:
 
-- checks the server's certificate against the Pi's root certificates;
+- checks the server's certificate against the Gateway's root certificates;
 - keeps one connection per server open, so a sync doesn't pay for a TLS
   handshake per request;
 - asks for compressed answers and unpacks them, and turns chunked answers
@@ -199,7 +200,7 @@ your network: `http://GATEWAY_IP:8180/` answers "ecalgate X.Y is running".
 `--allow-local` lets it reach servers on your home network too (a
 Radicale or Nextcloud at home); `--port N` gives it another port; `-v`
 logs every request (the server, never the address's path: a private
-feed's address is its password). A Pi that only goes out through a proxy:
+feed's address is its password). A Gateway that only goes out through a proxy:
 ecalgate follows `HTTPS_PROXY`; put it in the service with
 `sudo systemctl edit ecalgate` (an `Environment=` line), and
 `aera-gateway` keeps it.
@@ -223,7 +224,7 @@ To the Atari, eftpgate is an ordinary FTP server that does everything
 EFTP likes (exact sizes and UTC times in MLSD, REST to resume both ways,
 MFMT to keep dates, UTF-8 names, passive mode). On the way it:
 
-- checks FTPS servers' certificates against the Pi's root certificates,
+- checks FTPS servers' certificates against the Gateway's root certificates,
   and resumes the TLS session on every data connection (vsftpd, FileZilla
   Server and others insist on that);
 - remembers an SSH server's key the first time (in
@@ -232,18 +233,55 @@ MFMT to keep dates, UTF-8 names, passive mode). On the way it:
   there. `update` and `remove` never touch that file;
 - turns line ends for text files on SFTP, which has no text mode: CR LF
   on the Atari, LF on the server;
-- keeps the server's connection awake while EFTP keeps the Pi's.
+- keeps the server's connection awake while EFTP keeps the Gateway's.
 
 In EFTP, Options > Settings > **Secure**: Gateway = the Gateway's IP
 address, port 2121. Then give your sites their real server names and
 choose FTPS or SFTP as their Protocol in File > Sites. Falcon mode
-doesn't need the Pi for FTPS (EFTP.PRG on a Falcon or TT does TLS
+doesn't need the Gateway for FTPS (EFTP.PRG on a Falcon or TT does TLS
 itself); SFTP always goes through it.
 
 `--allow-local` lets it reach servers at home (a NAS). A NAS whose FTPS
-certificate comes from its own CA: copy the CA's certificate to the Pi
+certificate comes from its own CA: copy the CA's certificate to the Gateway
 and give `--cafile /path/to/ca.pem`. `-v` logs every command (never the
 passwords).
+
+### The Library
+
+The family's documents, kept on the Gateway: searched, and sent to the Atari
+optimised by the same converter as EPDF's. eftpgate serves it on the
+FTP port, 2121 (not pdfgate's 8380), once it is turned on, after `pdf`:
+
+```
+sudo aera-gateway install pdf
+sudo aera-gateway install ftp --library /srv/library [--library-password]
+```
+
+In EPDF, File > Open... shows the Library beside the drives, at the
+Gateway's address from Options > Settings... > Gateway (`LIBPORT=` in
+EPDF's settings for a port other than 2121). EFTP reaches it by logging
+in as `library`. A JPEG in the Library opens in EPDF as a one-page PDF,
+and can be inserted into another document; other pictures stay as they
+are. Word files (.doc, .docx) open in EPDF too, made PDFs by LibreOffice
+on the Gateway, and their text is found by the Library's search; EConvert and
+EPDF can send one to the Gateway to convert. `install pdf` installs
+LibreOffice (about 300 MB) for them; `install pdf --no-word` leaves it
+out. A document replaced by a save keeps its last 5 versions in the
+Library's trash.
+
+With `install ftp --library /srv/library --share`, the
+Library's folder is also shared with the PCs and Macs at home, as
+`\\GATEWAY_IP\Library` (Windows) or `smb://GATEWAY_IP/Library` (Mac), by
+Samba. **The share has no password: anyone on the home network can open
+and change the Library through it.** Files copied in show on the Atari
+within a minute. `--no-share` takes the share off again.
+
+A media server's folders (Jellyfin's music and videos) can be shared
+the same way, to be managed from the PCs and Macs:
+`sudo aera-gateway install ftp --media Music=/home/USER/Music --media Video=/home/USER/Video`.
+The same rules apply: no password, the home network only. What you copy
+in is the folder owner's, so the media server sees it as the rest.
+`--no-media` takes them off.
 
 ## web: EWeb's gateway
 
@@ -252,7 +290,7 @@ sudo aera-gateway install web
 ```
 
 EWeb's ST edition can't make secure connections at a usable speed, and
-some sites take only TLS 1.3, so EWeb sends every request to the Pi in
+some sites take only TLS 1.3, so EWeb sends every request to the Gateway in
 plain HTTP, in proxy form (`GET https://host/path HTTP/1.1`), and
 webgate makes it, checking the server's certificate (TLS 1.2 or 1.3). The
 answer goes back as it came: the server's gzip or deflate as they are
@@ -296,13 +334,13 @@ Some sites are made by their scripts, and EWeb can't run those. With
 sudo aera-gateway install web --browser
 ```
 
-the Pi runs Chromium for EWeb, full screen in a screen of its own (Xvfb,
+the Gateway runs Chromium for EWeb, full screen in a screen of its own (Xvfb,
 no monitor needed), with webgate's extension. EWeb then gets a page as
 it stands after its scripts ran (a snapshot), and `http://webgate/live`
 in EWeb shows the browser's screen: a click on the picture clicks on
-the Pi, typing types there, for the logins and CAPTCHAs a snapshot can't
+the Gateway, typing types there, for the logins and CAPTCHAs a snapshot can't
 do. The picture is as wide as EWeb's page and three of its screens
-tall, so EWeb scrolls through it without asking the Pi again; only a
+tall, so EWeb scrolls through it without asking the Gateway again; only a
 click, or scrolling past the third screen, brings a new one. The
 browser's profile, with any logins, stays in `/var/lib/webgate/browser`.
 
@@ -315,13 +353,13 @@ stays in the browser: webgate never sends its cookies or passes itself
 off as the browser, so a picture the check refuses stays out. A check
 that wants a click is ticked in live view.
 
-It needs a Pi with 2 GB of memory or more (Chromium takes about 400 MB
+It needs a Gateway with 2 GB of memory or more (Chromium takes about 400 MB
 with one page) and installs Chromium, Xvfb and xdotool (about 600 MB).
 It runs as webgate's own user, as two more services, `webgate-screen`
 and `webgate-browser`, and the browser goes out only
 through webgate, so the home-network rule holds for it too: nothing at
 home without `--allow-local`, whatever a name's answer says, and no
-files from the Pi. `install web --no-browser` turns it off again.
+files from the Gateway. `install web --no-browser` turns it off again.
 
 On Ubuntu (Lubuntu and the like, a laptop as the gateway), Chromium is
 a snap, which snapd starts only from its user's own systemd: there the
@@ -332,6 +370,17 @@ webgate's systemd runs without anyone logged in (`loginctl
 enable-linger webgate`). The profile is then in
 `/var/lib/webgate/snap/chromium/common/browser`, and the snap's own
 confinement is the browser's sandbox. The same command sets it all up.
+
+### Logins through the Gateway's browser
+
+With `install web --browser`, EWeb can open a page in the Gateway's own
+Chromium (View > Through the Gateway's browser): for sites behind
+Cloudflare's check, and for logging in to them. **A login made through it,
+in live view or by a form sent from EWeb, stays in that
+browser on the Gateway** until you sign out on the site or the browser's
+profile is cleared. The cookies EWeb hands it for a page are
+used for that page only and never kept. The Gateway's log never names a
+page's address, a form's fields or a cookie.
 
 ## pdf: EConvert's and EPDF's converter
 
@@ -346,7 +395,7 @@ pdfgate converts it with aerapdf and sends the converted PDF back: the
 same file, byte for byte, that EConvert writes on a Falcon with the same
 settings, because aerapdf is EConvert's own converter (EPDF's source,
 copied into `pdf/` by `tools/sync-pdf.sh` at a named EPDF commit) built
-for the Pi. `install pdf` builds it (a few minutes; it installs gcc and
+for the Gateway. `install pdf` builds it (a few minutes; it installs gcc and
 make if they aren't there) and puts its fonts beside it in
 `/opt/aera-gateway-pdf`. `install all` includes it.
 
@@ -385,7 +434,7 @@ a Raspberry Pi with 4 GB of memory or more and the 64-bit Raspberry Pi OS
 (`uname -m` says aarch64; CTranslate2 isn't made for the 32-bit one): the
 models take about 500 MB loaded and stay loaded, so a short text (a
 subject, a few words) is answered in a second or two. translategate may
-take 1.5 GB at most, and when memory runs out on the Pi the kernel stops a
+take 1.5 GB at most, and when memory runs out on the Gateway the kernel stops a
 browser's page or a conversion before it. `--languages en,de,he` names the
 languages to have (Hebrew added here; a language left out is removed):
 each one to and from English, and the others through English (Hebrew to
@@ -471,7 +520,7 @@ sudo aera-gateway install dash
 From a browser on your Mac or PC: `http://GATEWAY_IP:8888/`. One page,
 read-only: each service running or not, its connections today and since
 it started, the Ataris that came and where they went, the settings (never
-a password or a key) and the Pi's memory, disk, load and temperature. It
+a password or a key) and the Gateway's memory, disk, load and temperature. It
 refreshes itself. The gateways tell it who connected through aeragate;
 the counts start again when it starts. The home network may see it, or
 only the computers named with `--allow`. `install all` includes it, for
@@ -486,7 +535,7 @@ each service's statistics, settings and log, its settings changed (who may
 connect, servers at home, every request logged) and a Restart button. The
 changes go through `aera-gateway` itself, so a service that doesn't answer
 afterwards gets its settings before back; ports aren't changed there. The
-browser asks you to trust the Pi's own certificate the first time. Details: [docs/SERVICES.md](../docs/SERVICES.md#dash-the-dashboard).
+browser asks you to trust the Gateway's own certificate the first time. Details: [docs/SERVICES.md](../docs/SERVICES.md#dash-the-dashboard).
 
 ## claude: ClaudeST's bridge
 
@@ -530,7 +579,7 @@ ended:
 sudo journalctl -u emailgate -n 30        or ecalgate, eftpgate, webgate, claude-st; -f to watch
 ```
 
-- **The Atari can't connect at all.** Ping the Pi from the Atari. Check
+- **The Atari can't connect at all.** Ping the Gateway from the Atari. Check
   the address and port typed into the program against what `install`
   printed. With `--allow`, the Atari's address must be the one given
   (`status` shows it): an Atari whose address changed (DHCP) is turned
@@ -541,9 +590,9 @@ sudo journalctl -u emailgate -n 30        or ecalgate, eftpgate, webgate, claude
   it: `sudo ss -ltnp '( sport = :N )'`. Stop that program, or give the
   gateway other ports (`--ports`, `--port`) and type those into the
   Atari program.
-- **EMail says "emailgate: ...", or EWeb "webgate: ...".** The Pi
+- **EMail says "emailgate: ...", or EWeb "webgate: ...".** The Gateway
   couldn't reach the server, or its certificate didn't check out: the
-  line says which. Check the server names in `status`, and that the Pi
+  line says which. Check the server names in `status`, and that the Gateway
   itself is online.
 - **The provider refuses the login.** That is between EMail and your
   provider: most want an app password (see mail above).
@@ -563,7 +612,7 @@ sudo journalctl -u emailgate -n 30        or ecalgate, eftpgate, webgate, claude
 
 ## Keeping it private
 
-Between the Atari and the Pi nothing is encrypted, as on every network in
+Between the Atari and the Gateway nothing is encrypted, as on every network in
 the 1990s: keep the gateways on your home network and never forward their
 ports on your router.
 
@@ -582,7 +631,7 @@ ports on your router.
 - Their journals (`sudo journalctl -u emailgate`) say who connected where
   and why a connection ended; never what went through (your passwords
   do).
-- If the Pi's firewall (ufw) is on, `install` lets the Atari in on the
+- If the Gateway's firewall (ufw) is on, `install` lets the Atari in on the
   gateway's ports (or the private networks, without `--allow`); if it
   can't add a rule, it says which and stops.
 

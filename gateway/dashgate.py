@@ -22,8 +22,9 @@ Where the numbers come from:
     the kernel gives it (SO_PASSCRED): any other user's are dropped;
   - ClaudeST's bridge, which doesn't use aeragate: its connections, as the
     kernel lists them (/proc/net/tcp);
-  - systemd (on a Raspberry Pi) or aera-gateway-run (in a container): each
-    service's state and its settings, from its command line.
+  - systemd (on a Raspberry Pi, and in the Docker image, which is the same
+    Gateway: decided 6 Dec 2026): each service's state and its settings,
+    from its command line.
 The counts start again when dashgate starts (decided 10 Nov 2026).
 
 Who may see it: the home network, or with --allow only those addresses
@@ -71,6 +72,8 @@ SERVICES = [
      [8480]),
     ("radio", "radiogate", "radiogate.py", "EPlay", "web radio as MP3", [8580]),
     ("update", "updategate", "updategate.py", "EUpdate", "HTTP to GitHub's HTTPS", [8680]),
+    ("video", "videogate", "videogate.py", "EVideo", "videos in the Atari's own frames", [8780]),
+    ("backup", "backupgate", "backupgate.py", "EBackup", "backups kept as versions", [8980]),
     ("claude", "claude-st", "claude_bridge.py", "ClaudeST", "STinG to claude.ai", [2323]),
 ]
 BY_KEY = {s[0]: s for s in SERVICES}
@@ -83,9 +86,9 @@ class Config:
     bind = "0.0.0.0"
     allow = []
     socket = "/run/aera-dash/events.sock"
-    container = False                   # in aera-gateway-run's container, not under systemd
+    docker = False                      # in the Docker image (under its systemd, as on a Pi)
+    container_file = "/run/systemd/container"
     units = "/etc/systemd/system"
-    run_status = "/run/aera-gateway/services.json"
     models = "/opt/translategate/models"
     opt = HERE
     proc = "/proc"
@@ -341,16 +344,6 @@ def from_systemd(run=subprocess.run):
     return out
 
 
-def from_container():
-    """{key: {state, since, args}} as aera-gateway-run writes them"""
-    try:
-        with open(Config.run_status) as f:
-            d = json.load(f)
-    except (OSError, ValueError):
-        return {}, None
-    return {k: v for k, v in d.get("services", {}).items() if k in BY_KEY}, d.get("started")
-
-
 def languages():
     try:
         names = sorted(os.listdir(Config.models))
@@ -410,7 +403,7 @@ def computer():
     except (OSError, KeyError, ValueError):
         pass
     try:
-        st = os.statvfs("/data" if Config.container and os.path.isdir("/data") else "/")
+        st = os.statvfs("/data" if Config.docker and os.path.isdir("/data") else "/")
         out["disk_total"] = st.f_blocks * st.f_frsize
         out["disk_used"] = (st.f_blocks - st.f_bfree) * st.f_frsize
     except OSError:
@@ -474,10 +467,7 @@ def gateway_version():
 
 def status(stats, host_header="", found=None, started=None, peers=None):
     if found is None:
-        if Config.container:
-            found, started = from_container()
-        else:
-            found = from_systemd()
+        found = from_systemd()
     peers = tcp_peers() if peers is None else peers
     services, live_ips = [], set()
     for key, user, script, apps, speaks, _ in SERVICES:
@@ -507,7 +497,7 @@ def status(stats, host_header="", found=None, started=None, peers=None):
         started = min(since) if since else None
     return {
         "gateway": {"version": gateway_version(), "dashgate": VERSION, "address": own_address(host_header),
-                    "where": "container" if Config.container else "systemd", "model": model(),
+                    "where": "container" if Config.docker else "systemd", "model": model(),
                     "since": started, "now": time.time(), "port": Config.port,
                     "admin_port": Config.admin_port or None},
         "services": services,
@@ -1268,7 +1258,7 @@ def service_body(key, d, found, sess, log, said):
     user = BY_KEY[key][1]
     args = (found.get(key) or {}).get("args") or []
     o, pos = opts(args)
-    st = unit_stats(user) if not Config.container else {}
+    st = unit_stats(user)
     word = STATE.get(s["state"], ("", s["state"]))[1]
     facts = [("State", word + (" since " + when(s["since"]) if s.get("since") else "")),
              ("For", s["apps"]), ("What it does", s["speaks"]),
@@ -1291,7 +1281,7 @@ def service_body(key, d, found, sess, log, said):
                           for k, v in sets) or "<dt>Settings</dt><dd>its defaults</dd>"
     csrf = esc(sess["csrf"])
     change = ""
-    if key in dashadmin.CHANGE and not Config.container:
+    if key in dashadmin.CHANGE:
         allow = ", ".join(x for a in o.get("--allow", []) for x in a.split(",") if x) or "any"
         boxes = ""
         if key in dashadmin.LOCAL:
@@ -1313,7 +1303,7 @@ def service_body(key, d, found, sess, log, said):
                   % (esc(key), csrf, esc(allow), boxes, note))
     restart = ('<form method="post" action="/s/%s" class="inline"><input type="hidden" name="csrf" value="%s">'
                '<input type="hidden" name="do" value="restart"><button class="btn" type="submit">Restart '
-               '%s</button></form>' % (esc(key), csrf, esc(user))) if not Config.container else ""
+               '%s</button></form>' % (esc(key), csrf, esc(user)))
     result = ""
     if said:
         result = ('<section class="card"><h2>%s</h2><pre class="mono small">%s</pre></section>'
@@ -1381,7 +1371,7 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
                 return self.go("/")
             return self.send(200, admin_page("AERA-Gateway admin", "Sign in to see and change the services",
                                              login_body()))
-        found, started = (from_container() if Config.container else (from_systemd(), None))
+        found, started = from_systemd(), None
         d = status(self.stats, self.headers.get("Host", ""), found, started)
         if path == "/":
             return self.send(200, admin_page("AERA-Gateway admin", "Each service's statistics, settings and log",
@@ -1390,11 +1380,8 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
         if not m or m.group(1) not in BY_KEY or m.group(1) not in found:
             return self.send(404, "dashgate: no such page\n", "text/plain; charset=utf-8")
         key = m.group(1)
-        if Config.container:
-            log = "In a container, the log is the container's: docker logs."
-        else:
-            ok, log = self.admin.ask({"do": "log", "key": key})
-            log = log or ("(nothing yet)" if ok else "")
+        ok, log = self.admin.ask({"do": "log", "key": key})
+        log = log or ("(nothing yet)" if ok else "")
         said, sess["said"] = sess.get("said"), None
         said = said if said and said[0] == key else None
         self.send(200, admin_page(BY_KEY[key][1], "%s, on AERA-Gateway" % BY_KEY[key][3],
@@ -1446,7 +1433,7 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             self.admin.sign_out(token)
             return self.go("/", "aera_admin=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0")
         m = re.fullmatch(r"/s/([a-z]+)", path)
-        if not m or m.group(1) not in BY_KEY or Config.container:
+        if not m or m.group(1) not in BY_KEY:
             return self.send(404, "dashgate: no such page\n", "text/plain; charset=utf-8")
         key = m.group(1)
         if f.get("do") == "restart":
@@ -1519,7 +1506,6 @@ def parser():
     ap.add_argument("--allow", action="append", default=[],
                     help="only this address may see it (more: repeat); default: the home network")
     ap.add_argument("--socket", default="/run/aera-dash/events.sock", help="where the gateways tell it")
-    ap.add_argument("--container", action="store_true", help="in aera-gateway-run's container, not under systemd")
     ap.add_argument("--admin-port", type=int, default=0, help="the admin pages' HTTPS port (none by default)")
     ap.add_argument("--admin-cert", default=Config.admin_cert, help="their certificate")
     ap.add_argument("--admin-key", default=Config.admin_key, help="its key")
@@ -1531,7 +1517,11 @@ def main(argv=None):
     a = parser().parse_args(argv)
     Config.port, Config.bind, Config.socket = a.port, a.bind, a.socket
     Config.allow = [x for v in a.allow for x in v.split(",") if x]
-    Config.container, Config.verbose = a.container, a.verbose
+    Config.verbose = a.verbose
+    try:
+        Config.docker = slurp(Config.container_file).strip() == "docker"    # (systemd's own record)
+    except OSError:
+        pass
     Config.admin_port, Config.admin_cert, Config.admin_key = a.admin_port, a.admin_cert, a.admin_key
     stats = Stats()
     Handler.stats = stats
@@ -1544,8 +1534,7 @@ def main(argv=None):
     def poll():
         while True:
             try:
-                claude.poll(ports("claude", (from_container()[0] if Config.container else {}).get(
-                    "claude", {}).get("args"))[0])
+                claude.poll(ports("claude", None)[0])
             except Exception:       # (the dashboard goes on without ClaudeST's counts)
                 pass
             time.sleep(3)

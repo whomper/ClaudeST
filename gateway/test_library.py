@@ -24,6 +24,7 @@ import unittest.mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import eftpgate  # noqa: E402
 import library  # noqa: E402
+import test_word  # noqa: E402
 
 # the stand-ins: a "PDF" here is %PDF- and lines "TITLE: ..." and "PAGE: ..."
 PDFTEXT = r'''#!/usr/bin/env python3
@@ -127,7 +128,9 @@ class LibraryTest(unittest.TestCase):
                                library=self.root, library_password_file=pwfile,
                                library_other=kw.get("other", "keep"), library_cache_mb=kw.get("cache_mb", 1024),
                                aerapdf=os.path.join(self.tools, "aerapdf"), pdftext=os.path.join(self.tools, "pdftext"),
-                               pdfedit=os.path.join(self.tools, "pdfedit"), pdf_fonts=self.d)
+                               pdfedit=os.path.join(self.tools, "pdfedit"), pdf_fonts=self.d,
+                               word_socket=os.path.join(self.d, "word.sock"),
+                               word_socket_bg=os.path.join(self.d, "word-bg.sock"))
         if getattr(self, "srv", None):
             self.srv.shutdown()
             self.srv.server_close()
@@ -291,6 +294,42 @@ class LibraryTest(unittest.TestCase):
         self.assertTrue(f.sendcmd("MLST /Letter.pdf").startswith("250"))
         self.assertEqual(f.size("/Letter.pdf"), len(pdf("dear friend")))
 
+    def test_names_with_spaces(self):
+        """a folder whose name has a space, or ends in one, listed and then
+        opened (4 Dec 2026: MLSD took only its first word, and every command
+        dropped a name's last spaces): only the line end isn't the name's"""
+        os.makedirs(os.path.join(self.root, "Trips", "Photos only"))
+        self.put("Trips/Photos only/p.heic", b"not a document")
+        self.put("Trailing /In it.pdf", pdf("trailing"))
+        self.lib.scan()
+        self.lib.index_waiting()
+        f = self.ftp()
+        rows, _ = self.lines(f, "MLSD /Trips")
+        self.assertEqual([r.split("; ", 1)[1] for r in rows], ["Photos only"])
+        rows, resp = self.lines(f, "MLSD /Trips/Photos only")
+        self.assertEqual(([r.split("; ", 1)[1] for r in rows], resp[:3]), (["p.heic"], "226"))
+        names, _ = self.lines(f, "NLST /Trips/Photos only")
+        self.assertEqual(names, ["p.heic"])
+        lines, _ = self.lines(f, "LIST -la /Trips/Photos only")         # (LIST's flags, then the path whole)
+        self.assertTrue(lines[0].endswith(" p.heic"), lines)
+        rows, _ = self.lines(f, "MLSD /")
+        self.assertIn("Trailing ", [r.split("; ", 1)[1] for r in rows])
+        rows, _ = self.lines(f, "MLSD /Trailing ")
+        self.assertEqual([r.split("; ", 1)[1] for r in rows], ["In it.pdf"])
+        with self.assertRaises(ftplib.error_perm):
+            self.lines(f, "MLSD /Trailing")                               # (another name)
+        f.cwd("/Trailing ")
+        self.assertEqual(f.pwd(), "/Trailing ")
+        rows, _ = self.lines(f, "MLSD")
+        self.assertEqual([r.split("; ", 1)[1] for r in rows], ["In it.pdf"])
+        f.sendcmd("SITE VARIANT pages=mono")
+        prelim, final = self.ask(f, "SITE PREPARE /Trailing /In it.pdf")
+        self.assertTrue(final.startswith("200 ready"), final)
+        self.assertIn(b"PAGE: trailing", self.get(f, "RETR /Trailing /In it.pdf"))
+        f.sendcmd("SITE VARIANT RESET")
+        self.assertTrue(self.store(f, "/Trailing /New one .pdf", pdf("new"), 0).startswith("226"))
+        self.assertTrue(os.path.isfile(os.path.join(self.root, "Trailing ", "New one .pdf")))
+
     def test_inside_root_only(self):
         os.symlink("/etc/hostname", os.path.join(self.root, "host.pdf"))
         f = self.ftp()
@@ -372,12 +411,46 @@ class LibraryTest(unittest.TestCase):
         self.ask(f, "SITE PREPARE /Letter.pdf")
         run = self.aerapdf_runs()[-1]
         self.assertEqual(run[run.index("--pens-hex") + 1], pens)
-        with self.assertRaises(ftplib.error_perm):
-            f.sendcmd("SITE VARIANT translate=de")
         f.sendcmd("SITE VARIANT RESET")
         f.sendcmd("SITE VARIANT pages=purple")
         prelim, final = self.ask(f, "SITE PREPARE /Letter.pdf")
         self.assertTrue(final.startswith("501"), final)
+
+    def test_translated_variant(self):
+        """translate=CODE (decided 7 Dec 2026, EPDF's request): the copy
+        made with each page's text translated on the Pi (aerapdf's
+        --translate, through translateclient), a variant of its own beside
+        the plain one; a language that isn't one refused at PREPARE"""
+        f = self.ftp()
+        f.sendcmd("SITE VARIANT pages=mono")
+        self.assertTrue(self.ask(f, "SITE PREPARE /Letter.pdf")[1].startswith("200 ready"))
+        self.assertNotIn(b"--translate", self.get(f, "RETR /Letter.pdf"))
+        self.assertEqual(f.sendcmd("SITE VARIANT translate=el"), "200 variant set")
+        self.assertTrue(self.ask(f, "SITE PREPARE /Letter.pdf")[1].startswith("200 ready"))
+        run = self.aerapdf_runs()[-1]
+        self.assertEqual(run[run.index("--translate") + 1], "el")
+        self.assertTrue(run[run.index("--translator") + 1].endswith("translateclient.py"))
+        self.assertEqual(len(self.aerapdf_runs()), 2)       # (two variants: the plain one and the translated)
+        self.assertEqual(len(os.listdir(os.path.join(self.root, ".aera", "variants"))), 2)
+        f.sendcmd("SITE VARIANT RESET")
+        f.sendcmd("SITE VARIANT translate=Greek")
+        self.assertTrue(self.ask(f, "SITE PREPARE /Letter.pdf")[1].startswith("501"))
+
+    def test_truecolour_variant(self):
+        """truecolour=1 (EPDF 2.60; decided 8 Dec 2026): a true-colour
+        screen's copy (aerapdf's --true-colour), a variant of its own beside
+        the plain one; any other value refused at PREPARE"""
+        f = self.ftp()
+        f.sendcmd("SITE VARIANT pages=colour")
+        self.assertTrue(self.ask(f, "SITE PREPARE /Letter.pdf")[1].startswith("200 ready"))
+        self.assertNotIn("--true-colour", self.aerapdf_runs()[-1])
+        self.assertEqual(f.sendcmd("SITE VARIANT truecolour=1"), "200 variant set")
+        self.assertTrue(self.ask(f, "SITE PREPARE /Letter.pdf")[1].startswith("200 ready"))
+        self.assertIn("--true-colour", self.aerapdf_runs()[-1])
+        self.assertEqual(len(os.listdir(os.path.join(self.root, ".aera", "variants"))), 2)
+        f.sendcmd("SITE VARIANT RESET")
+        f.sendcmd("SITE VARIANT truecolour=2")
+        self.assertTrue(self.ask(f, "SITE PREPARE /Letter.pdf")[1].startswith("501"))
 
     def test_aerapdf_fails(self):
         os.environ["LIB_AERAPDF"] = "--fail"
@@ -814,6 +887,116 @@ class LibraryTest(unittest.TestCase):
                               capture_output=True).stdout.split(b"\n", 1)[0]
         self.assertTrue(head.startswith(b"pages 2 "), head)
 
+    def word_on(self):
+        """aera-word (a stand-in) on the test's sockets"""
+        fg = test_word.StandIn(os.path.join(self.d, "word.sock"))
+        bg = test_word.StandIn(os.path.join(self.d, "word-bg.sock"))
+        self.addCleanup(fg.close)
+        self.addCleanup(bg.close)
+        return fg, bg
+
+    def test_word_files(self):
+        """with aera-word, a .docx or .doc is a document (decided 3 Dec 2026):
+        made a PDF in the background at the lowest priority and its text
+        indexed, listed AERA.kind=word with its pages, sent as it is without
+        a variant, and through aerapdf from LibreOffice's PDF with one; a
+        store or edit over it refused, and its pages taken into an edit"""
+        fg, bg = self.word_on()
+        self.put("Minutes.docx", test_word.docx(["the committee met", "the harbour wall"]))
+        self.put("Old.doc", test_word.OLE + b"an old one")
+        self.put("Not one.doc", b"some words")
+        self.lib.scan()
+        self.lib.index_waiting()
+        d = self.lib.doc("/Minutes.docx")
+        self.assertEqual((d["kind"], d["pages"], d["conv"]), ("word", None, 0))
+        self.lib.convert_waiting(threading.Event())
+        self.assertEqual((len(bg.seen), len(fg.seen)), (2, 0))             # (the background's socket)
+        d = self.lib.doc("/Minutes.docx")
+        self.assertEqual((d["pages"], d["conv"]), (2, 1))
+        self.assertEqual(self.lib.doc("/Old.doc")["pages"], 1)
+        self.assertEqual(self.lib.search("/", "harbour wall", 0, 50)[1][0][4], "/Minutes.docx")
+        f = self.ftp()
+        rows, _ = self.lines(f, "MLSD /")
+        row = {r.split("; ", 1)[1]: r.split("; ", 1)[0] for r in rows}
+        self.assertIn("AERA.id=%d;AERA.ver=1;AERA.kind=word;AERA.pages=2" % d["id"], row["Minutes.docx"])
+        self.assertNotIn("AERA.", row["Not one.doc"])
+        with open(os.path.join(self.root, "Minutes.docx"), "rb") as g:
+            self.assertEqual(self.get(f, "RETR /Minutes.docx"), g.read())
+        f.sendcmd("SITE VARIANT pages=mono")
+        prelim, final = self.ask(f, "SITE PREPARE /Minutes.docx")
+        got = self.get(f, "RETR /Minutes.docx")
+        self.assertEqual(final, "200 ready %d 1 %d" % (d["id"], len(got)))
+        self.assertTrue(got.startswith(b"%PDF-1.4\nPAGE: the committee met\nPAGE: the harbour wall\n\nVARIANT"))
+        self.assertTrue(self.aerapdf_runs()[-1][-2].endswith("/%d-1-word.pdf" % d["id"]))
+        self.assertEqual(len(fg.seen), 0)                                   # (from the cache)
+        f.sendcmd("SITE BASE 1")
+        with self.assertRaises(ftplib.error_perm) as e:
+            f.storbinary("STOR /Minutes.docx", io.BytesIO(pdf("edited")))
+        self.assertEqual(str(e.exception), "553 a Word file: save it under another name")
+        token = f.sendcmd("SITE EDIT BEGIN").split()[1]
+        f.sendcmd("SITE BASE 1")
+        conn = f.transfercmd("SITE EDIT %s /Letter.pdf" % token)
+        conn.sendall(b"M 1\r\nL %d 2\r\n" % d["id"])
+        conn.close()
+        self.assertTrue(f.voidresp().startswith("226 stored"))
+        with open(os.path.join(self.root, "Letter.pdf")) as g:
+            self.assertIn("PAGE: from %d-1-word.pdf 2" % d["id"], g.read())
+
+    def test_a_word_file_made_when_asked(self):
+        """not made yet: PREPARE has it made at once (the waiting socket,
+        112 lines), and the background finds it done"""
+        fg, bg = self.word_on()
+        self.put("Minutes.docx", test_word.docx(["one page"]))
+        self.lib.scan()
+        self.lib.index_waiting()
+        f = self.ftp()
+        f.sendcmd("SITE VARIANT pages=mono")
+        prelim, final = self.ask(f, "SITE PREPARE /Minutes.docx")
+        self.assertTrue(final.startswith("200 ready"), final)
+        self.assertEqual((len(fg.seen), len(bg.seen)), (1, 0))
+        self.lib.convert_waiting(threading.Event())
+        self.assertEqual(len(bg.seen), 0)
+        self.assertEqual(self.lib.doc("/Minutes.docx")["pages"], 1)
+
+    def test_a_word_file_that_fails(self):
+        """LibreOffice can't read it: PREPARE answers its words (451), and it
+        isn't tried again until it changes"""
+        fg, bg = self.word_on()
+        fg.error = bg.error = "LibreOffice couldn't read it"
+        self.put("Broken.docx", test_word.docx(["x"]))
+        self.lib.scan()
+        self.lib.index_waiting()
+        self.lib.convert_waiting(threading.Event())
+        self.assertEqual(self.lib.doc("/Broken.docx")["conv"], 2)
+        self.lib.convert_waiting(threading.Event())
+        self.assertEqual(len(bg.seen), 1)                                   # (not again)
+        f = self.ftp()
+        f.sendcmd("SITE VARIANT pages=mono")
+        prelim, final = self.ask(f, "SITE PREPARE /Broken.docx")
+        self.assertEqual(final, "451 LibreOffice couldn't read it")
+        fg.error = bg.error = None
+        time.sleep(0.01)
+        self.put("Broken.docx", test_word.docx(["x", "now whole"]))
+        self.lib.scan()
+        self.lib.index_waiting()
+        self.lib.convert_waiting(threading.Event())
+        d = self.lib.doc("/Broken.docx")
+        self.assertEqual((d["version"], d["conv"], d["pages"]), (2, 1, 2))
+
+    def test_without_libreoffice_word_files_are_plain(self):
+        """no aera-word: a Word file is a plain file (no AERA.id, so EPDF
+        doesn't offer it), and becomes a document once aera-word is there"""
+        self.put("Minutes.docx", test_word.docx(["x"]))
+        self.lib.scan()
+        self.lib.index_waiting()
+        f = self.ftp()
+        rows, _ = self.lines(f, "MLSD /")
+        self.assertNotIn("AERA.", next(r for r in rows if r.endswith(" Minutes.docx")))
+        self.word_on()
+        self.start()
+        d = self.lib.doc("/Minutes.docx")
+        self.assertEqual((d["plain"], d["kind"]), (0, "word"))
+
     def test_an_edit_over_a_picture_is_refused(self):
         self.put("Harbour.jpg", b"\xff\xd8\xff\xe0" + b"z" * 100)
         self.lib.scan()
@@ -871,6 +1054,39 @@ class LibraryTest(unittest.TestCase):
         self.put("Letter.pdf", pdf("dear friend"))
         f.delete("/Letter.pdf")
         self.assertEqual(len(os.listdir(trash)), 3)         # (a name of its own)
+
+    def test_a_replaced_master_goes_to_the_trash(self):
+        """a STOR or SITE EDIT over a master keeps the one it replaced in the
+        trash, the document's last 5 (decided 3 Dec 2026); older ones are
+        removed for good, and a deleted document's stay"""
+        f = self.ftp()
+        trash = os.path.join(self.root, ".aera", "trash")
+        d = self.lib.doc("/Letter.pdf")
+        for n in range(2, 8):
+            self.store(f, "/Letter.pdf", pdf("dear friend, take %d" % n), n - 1)
+        token = f.sendcmd("SITE EDIT BEGIN").split()[1]
+        f.sendcmd("SITE BASE 7")
+        conn = f.transfercmd("SITE EDIT %s /Letter.pdf" % token)
+        conn.sendall(b"M 1\r\n")
+        conn.close()
+        self.assertEqual(f.voidresp(), "226 stored %d 8 master" % d["id"])
+        kept = sorted(os.listdir(trash))
+        self.assertEqual(len(kept), 5)
+        self.assertTrue(all(n.endswith(" Letter.pdf") for n in kept), kept)
+        got = set()
+        for n in kept:
+            with open(os.path.join(trash, n), "rb") as g:
+                got.add(g.read())
+        self.assertEqual(got, {pdf("dear friend, take %d" % n) for n in range(3, 8)})     # (1 and 2 gone)
+        with open(os.path.join(self.root, "Letter.pdf"), "rb") as g:
+            self.assertIn(b"TITLE: edited", g.read())
+        f.delete("/Letter.pdf")
+        self.assertEqual(len(os.listdir(trash)), 6)
+        self.store(f, "/Letter.pdf", pdf("a new letter"), 0)                # (a new document: its own count)
+        self.store(f, "/Letter.pdf", pdf("a new letter, again"), 1)
+        self.assertEqual(len(os.listdir(trash)), 7)
+        self.store(f, "/New.pdf", pdf("new"), 0)                           # (nothing replaced: nothing kept)
+        self.assertEqual(len(os.listdir(trash)), 7)
 
     # ---- editing
     def test_edit(self):

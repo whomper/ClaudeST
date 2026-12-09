@@ -128,6 +128,39 @@ async function shot(width, quality) {
   return [new Uint8Array(await jpeg.arrayBuffer()), bmp.width];
 }
 
+// a press: EWeb's cookies for the tab's page handed in as for a page, the
+// element clicked by content.js, the answer to webgate. A press that went
+// to another page is answered by that page's snapshot (wanted, below)
+async function press(tab, w) {
+  let r = {gone: true};
+  try {
+    if (tab && /^https?:/.test(tab.url || "")) {
+      await hand(tab.url, w.cookies);
+      wanted = Object.assign({}, w, {pressing: true});
+      r = await chrome.tabs.sendMessage(tab.id, {press: w.press}) || {gone: true};
+    }
+  } catch (e) {
+    // the page unloaded before content.js could answer: the press went
+    // to another page, whose snapshot answers it; else the tab is gone
+    r = {gone: true};
+    try {
+      const t = await chrome.tabs.get(tab.id);
+      if (t.status === "loading" || t.url !== tab.url)
+        r = {went: true};
+    } catch (x) {}
+  }
+  if (r.went)
+    return;                         // the next page's snapshot answers it
+  if (wanted && wanted.id === w.id)
+    wanted = null;
+  await unhand();
+  await fetch(WEBGATE + "/snapshot?id=" + encodeURIComponent(w.id), {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(r),
+  }).catch(() => {});
+}
+
 async function next() {
   for (;;) {
     try {
@@ -152,6 +185,11 @@ async function next() {
           await fetch(WEBGATE + "/shot?id=" + encodeURIComponent(w.id) + "&w=" + full + "&ox=" + at[0] +
                       "&oy=" + at[1] + why, {method: "POST", body: pic,
                                              headers: {"X-Live-Areas": JSON.stringify(seen)}});
+        } else if (w.press) {
+          // a press in a snapshot (EWeb's, 7 Dec 2026): clicked in the
+          // tab's page, if it is still the page EWeb has; what changed
+          // goes back, or the page it went to (sent by that page itself)
+          await press(tab, w);
         } else if (w.snap) {
           // the page shown now, as a snapshot (live view's "as a page")
           wanted = w;
@@ -232,7 +270,8 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     unhand().finally(() => fetch(WEBGATE + "/snapshot?id=" + encodeURIComponent(id), {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({url: msg.url, title: msg.title, html: msg.html, challenge: !!msg.challenge}),
+      body: JSON.stringify({url: msg.url, title: msg.title, html: msg.html, challenge: !!msg.challenge,
+                            press: msg.press || ""}),
     }).catch(() => {}));
   }
 });

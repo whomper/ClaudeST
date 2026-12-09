@@ -37,6 +37,8 @@ import subprocess
 import threading
 import time
 
+import word as wordmod
+
 KINDS = ("master", "master-pages", "optimised")
 AERA = ".aera"                  # ROOT/.aera: the Pi's own
 CR_LF = re.compile(r"[\r\n]")
@@ -44,6 +46,7 @@ CR_LF = re.compile(r"[\r\n]")
 # "Long names"): up to 127 characters of UTF-8 as given, without the
 # characters a PC or a Mac can't take in a name (the share), nor control ones
 NAME_MOST = 127
+VERSIONS_KEPT = 5               # a document's replaced masters kept in the trash (decided 3 Dec 2026)
 NAME_BAD = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
 TOKEN = re.compile(r"[0-9a-f]{16}")
 EDIT_FILE = re.compile(r"/\.aera/edit/([0-9a-f]{16})-([1-9][0-9]{0,2})\.pdf")
@@ -55,8 +58,12 @@ QUIET = 2                       # seconds without a change in the tree before it
 LITTER = re.compile(r"^(\..*|Thumbs\.db|desktop\.ini|Icon\r)$", re.I)
 LOGIN_RESCAN = 60               # a login checks the tree when the last check is older than this
 LOGIN_WAIT = 10                 # seconds a login waits for that check, at most
+# (translate: each page's text also translated, by translategate on the Pi,
+# as pdfgate's translate=; a translated copy is a variant of its own:
+# decided 7 Dec 2026, EPDF's request, so that text the Atari's characters
+# lack is translated from the document itself)
 VARIANT_OPTIONS = ("pages", "photos", "pictures", "page_width", "picture_width", "double", "pens", "column", "aspect",
-                   "thumbs", "keep")
+                   "thumbs", "keep", "translate", "truecolour")
 
 
 LOCKED = "locked"                # Tools.index: a PDF that needs a password
@@ -214,11 +221,14 @@ class Tools:
 class Library:
     """the tree, the index and the variants, shared by every session"""
 
-    def __init__(self, root, state, tools, password=None, other="keep", cache_mb=1024, pdfgate=None):
+    def __init__(self, root, state, tools, password=None, other="keep", cache_mb=1024, pdfgate=None,
+                 word=None, log=None):
         self.root = os.path.realpath(root)
         self.tools = tools
         self.password = password        # its hash (dashadmin's), or None: any password
         self.other = other              # a STOR that isn't a PDF: "refuse" (553) or "keep" (a plain file)
+        self.word = word                # a word.Converter: Word files made PDFs (decided 3 Dec 2026), or None
+        self.log = log or (lambda text: None)
         self.cache_bytes = cache_mb << 20
         self.flags = pdfgate.flags if pdfgate else None
         self.limits = pdfgate.limits if pdfgate else None   # (aerapdf's memory and time, as pdfgate gives them)
@@ -237,10 +247,15 @@ class Library:
             cols = [r[1] for r in self.db.execute("PRAGMA table_info(docs)")]
             if "sha" not in cols:
                 self.db.execute("ALTER TABLE docs ADD COLUMN sha TEXT")     # (a move known by its contents)
+            self.db.execute("CREATE TABLE IF NOT EXISTS versions (doc INTEGER NOT NULL, file TEXT NOT NULL, "
+                            "at REAL NOT NULL)")     # (a document's replaced masters in the trash)
+            if "conv" not in cols:      # (a Word file: 0 to be made a PDF, 1 made, 2 failed for this version)
+                self.db.execute("ALTER TABLE docs ADD COLUMN conv INTEGER DEFAULT 0")
             if "locked" not in cols:
                 self.db.execute("ALTER TABLE docs ADD COLUMN locked INTEGER DEFAULT 0")   # (needs a password)
             for doc, vp in self.db.execute("SELECT id, path FROM docs WHERE plain = 1").fetchall():
-                if is_picture(os.path.join(self.root, vp.lstrip("/"))):     # (a plain file before 3 Dec 2026)
+                if self.is_document(os.path.join(self.root, vp.lstrip("/")), pdf=False):
+                    # (a plain file before 3 Dec 2026, or before LibreOffice was here)
                     self.db.execute("UPDATE docs SET plain = 0, indexed = 0 WHERE id = ?", (doc,))
             self.db.commit()
         self.changed = threading.Event()
@@ -249,6 +264,17 @@ class Library:
         self.unsettled = False          # the last check left a file still being copied
         self.watcher = Watcher.make()
         self.dirs = []                  # the folders the last check saw
+
+    def word_on(self):
+        """Word files are documents here: aera-word is installed"""
+        return self.word is not None and self.word.available()
+
+    def is_word(self, path, name=None):
+        return self.word_on() and wordmod.is_word(path, name)
+
+    def is_document(self, path, name=None, pdf=True):
+        """a PDF, a JPEG or (with aera-word) a Word file: not a plain file"""
+        return (pdf and is_pdf(path)) or is_picture(path, name) or self.is_word(path, name)
 
     # ---- the tree
     def real(self, vpath):
@@ -288,7 +314,7 @@ class Library:
                     st = os.stat(p)
                 except OSError:
                     continue
-                pdf = f.lower().endswith(".pdf") or is_pdf(p) or is_picture(p)
+                pdf = f.lower().endswith(".pdf") or self.is_document(p)
                 if pdf or self.other == "keep":
                     yield self.vpath(p), st.st_size, st.st_mtime, pdf
 
@@ -333,7 +359,7 @@ class Library:
                                         (vp, size, mtime, 0 if pdf else 1))
                     elif (k[1], k[2]) != (size, mtime):
                         self.db.execute("UPDATE docs SET size = ?, mtime = ?, version = version + 1, "
-                                        "indexed = 0 WHERE id = ?", (size, mtime, k[0]))
+                                        "indexed = 0, conv = 0 WHERE id = ?", (size, mtime, k[0]))
                         self.drop_variants(k[0])
                 for vp, k in known.items():
                     if vp not in found and not os.path.lexists(self.on_disk(vp)):
@@ -403,6 +429,7 @@ class Library:
         t.join(LOGIN_WAIT)
 
     def forget(self, doc):
+        self.db.execute("DELETE FROM versions WHERE doc = ?", (doc,))     # (its files stay in the trash)
         self.db.execute("DELETE FROM docs WHERE id = ?", (doc,))
         self.db.execute("DELETE FROM text WHERE doc = ?", (doc,))
         self.drop_variants(doc)
@@ -415,14 +442,14 @@ class Library:
         """the index's row for a path or an id: a dict, or None"""
         with self.lock:
             if doc_id is not None:
-                r = self.db.execute("SELECT id, path, size, mtime, version, pages, title, kind, plain, locked FROM docs "
+                r = self.db.execute("SELECT id, path, size, mtime, version, pages, title, kind, plain, locked, conv FROM docs "
                                     "WHERE id = ?", (doc_id,)).fetchone()
             else:
-                r = self.db.execute("SELECT id, path, size, mtime, version, pages, title, kind, plain, locked FROM docs "
+                r = self.db.execute("SELECT id, path, size, mtime, version, pages, title, kind, plain, locked, conv FROM docs "
                                     "WHERE path = ?", (norm(vpath),)).fetchone()
         if r is None:
             return None
-        return dict(zip(("id", "path", "size", "mtime", "version", "pages", "title", "kind", "plain", "locked"), r))
+        return dict(zip(("id", "path", "size", "mtime", "version", "pages", "title", "kind", "plain", "locked", "conv"), r))
 
     # ---- the index's text
     def index_one(self, doc):
@@ -439,11 +466,20 @@ class Library:
                 self.db.commit()
             return
         picture = is_picture(real)
-        got = None if picture else self.tools.index(real)
+        word = not picture and self.is_word(real)
+        made = self.word_pdf(d) if word else None
+        if word and not os.path.exists(made):
+            made = None
+        got = None if picture or (word and not made) else self.tools.index(made or real)
         locked = got == LOCKED
         if picture:
             # (a JPEG: one page, indexed by its name alone; decided 3 Dec 2026)
             pages, kind, title, texts = 1, "picture", "", []
+        elif word:
+            # (a Word file: by its name until LibreOffice has made it a PDF,
+            # then by that PDF's pages; decided 3 Dec 2026)
+            pages, kind, title, texts = (None, "word", "", []) if got is None or locked else \
+                (got[0], "word", got[2], got[3])
         elif got is None or locked:
             # (a protected master: indexed by its name alone, no text and no
             # title from it, AERA.locked=1; decided 1 Dec 2026)
@@ -461,6 +497,8 @@ class Library:
                                 [(t, doc, i + 1) for i, t in enumerate(texts) if t.strip()])
             self.db.execute("UPDATE docs SET pages = ?, kind = ?, title = ?, sha = ?, locked = ?, indexed = 1 "
                             "WHERE id = ?", (pages, kind, title, sha, 1 if locked else 0, doc))
+            if made:
+                self.db.execute("UPDATE docs SET conv = 1 WHERE id = ?", (doc,))
             self.db.commit()
 
     def index_waiting(self, stop=None):
@@ -481,10 +519,44 @@ class Library:
             try:
                 self.scan_if_due()
                 self.index_waiting(stop)
+                self.convert_waiting(stop)
             except (sqlite3.Error, OSError):
                 pass
             if self.wait_for_change(stop) or self.unsettled:
                 self.scanned = 0.0      # (due now)
+
+    def convert_waiting(self, stop):
+        """the Word files not yet made PDFs, made one at a time at the
+        lowest priority (aera-word-bg), each PDF kept in the cache as
+        PREPARE's and its text indexed; one that fails is marked and not
+        tried again until it changes (decided 3 Dec 2026). Gives way to a
+        document someone waits for; the tree checked between two"""
+        if not self.word_on():
+            return
+        told = False
+        while not stop.is_set():
+            if told:
+                self.scan_if_due()      # (what's new is indexed between two, not after them all)
+                self.index_waiting(stop)
+            with self.lock:
+                left = self.db.execute("SELECT count(*) FROM docs WHERE kind = 'word' AND plain = 0 "
+                                       "AND conv = 0").fetchone()[0]
+                r = self.db.execute("SELECT id FROM docs WHERE kind = 'word' AND plain = 0 AND conv = 0 "
+                                    "ORDER BY id LIMIT 1").fetchone()
+            if r is None:
+                if told:
+                    self.log("no Word file left to make a PDF")
+                return
+            if not told:
+                self.log("%d Word file%s in the Library to make PDFs" % (left, "" if left == 1 else "s"))
+                told = True
+            d = self.doc(doc_id=r[0])
+            try:
+                self.word_master(d, background=True, stop=stop)
+            except wordmod.PutOff:
+                return                  # (again on the next round)
+            except LibError:
+                pass                    # (marked: not tried again until it changes)
 
     def wait_for_change(self, stop, seconds=30):
         """True when the tree changed (and has been quiet QUIET seconds);
@@ -543,7 +615,7 @@ class Library:
         """a file put in place: its row, the version one up, its variants
         gone; (id, version). Quick: under the Library's lock"""
         st = os.stat(real)
-        pdf = is_pdf(real) or is_picture(real)
+        pdf = self.is_document(real)
         with self.lock:
             d = self.doc(vpath)
             if d is None:
@@ -552,7 +624,7 @@ class Library:
                 doc, ver = cur.lastrowid, 1
             else:
                 doc, ver = d["id"], d["version"] + 1
-                self.db.execute("UPDATE docs SET size = ?, mtime = ?, version = ?, indexed = 0, plain = ? "
+                self.db.execute("UPDATE docs SET size = ?, mtime = ?, version = ?, indexed = 0, plain = ?, conv = 0 "
                                 "WHERE id = ?", (st.st_size, st.st_mtime, ver, 0 if pdf else 1, doc))
                 self.drop_variants(doc)
             self.db.commit()
@@ -561,7 +633,7 @@ class Library:
     def finish(self, doc, real):
         """its text and kind read into the index (pdftext: not under the
         lock); the kind"""
-        if not is_pdf(real) and not is_picture(real):
+        if not self.is_document(real):
             return "plain"
         self.index_one(doc)
         d = self.doc(doc_id=doc)
@@ -584,6 +656,36 @@ class Library:
             for (doc,) in self.db.execute("SELECT id FROM docs WHERE path = ? OR substr(path, 1, ?) = ?",
                                           (vpath, len(pre), pre)).fetchall():
                 self.forget(doc)
+            self.db.commit()
+
+    def put_in_place(self, vpath, tmp, real):
+        """a stored or edited master put in place of the one there (under the
+        lock): the one it replaces kept in the trash, the document's last
+        VERSIONS_KEPT there, older ones removed for good (decided 3 Dec
+        2026). The new one takes the name at once (the old one is linked
+        into the trash first), so nobody sees the name missing"""
+        d = self.doc(vpath)
+        if os.path.isfile(real):
+            dest = self.trash_name(os.path.basename(real))
+            try:
+                os.link(real, dest)
+            except OSError:
+                shutil.copy2(real, dest)        # (a file system without hard links)
+            if d is not None:
+                self.db.execute("INSERT INTO versions (doc, file, at) VALUES (?, ?, ?)",
+                                (d["id"], os.path.basename(dest), time.time()))
+        os.replace(tmp, real)
+        now = time.time()
+        os.utime(real, (now, now))              # (the Pi's time: the index tells changes made elsewhere)
+        if d is not None:
+            old = self.db.execute("SELECT rowid, file FROM versions WHERE doc = ? ORDER BY at DESC, rowid DESC "
+                                  "LIMIT -1 OFFSET ?", (d["id"], VERSIONS_KEPT)).fetchall()
+            for rowid, name in old:
+                try:
+                    os.remove(os.path.join(self.root, AERA, "trash", name))
+                except OSError:
+                    pass
+                self.db.execute("DELETE FROM versions WHERE rowid = ?", (rowid,))
             self.db.commit()
 
     def trash_name(self, name):
@@ -639,6 +741,43 @@ class Library:
             except OSError:
                 pass
 
+    def word_pdf(self, d):
+        """where a Word file's PDF (LibreOffice's, before aerapdf) is kept:
+        with its variants, gone with them when it changes"""
+        return os.path.join(self.root, AERA, "variants", "%d-%d-word.pdf" % (d["id"], d["version"]))
+
+    def word_master(self, d, progress=None, background=False, stop=None):
+        """a Word file's PDF: from the cache, or made by aera-word now (and
+        its text indexed). LibError(451) with the Atari's words if it can't
+        be; PutOff for background work that gave way"""
+        out = self.word_pdf(d)
+        if os.path.exists(out):
+            os.utime(out)
+            return out
+        if not self.word_on():
+            raise LibError(451, "no LibreOffice on the Gateway")
+        real = os.path.join(self.root, d["path"].lstrip("/"))
+        beat = (lambda: progress(None, None)) if progress else None
+        t0 = time.monotonic()
+        try:
+            self.word.to_pdf(real, out, beat=beat, background=background, stop=stop)
+        except wordmod.WordError as e:
+            with self.lock:
+                self.db.execute("UPDATE docs SET conv = 2 WHERE id = ? AND version = ?", (d["id"], d["version"]))
+                self.db.commit()
+            raise LibError(451, str(e)) from None
+        now = self.doc(doc_id=d["id"])
+        if now is None or now["version"] != d["version"]:
+            try:
+                os.remove(out)          # (it changed meanwhile)
+            except OSError:
+                pass
+            raise LibError(450, "changed elsewhere %d" % (now["version"] if now else 0))
+        self.log("made a Word file a PDF in %.0f s" % (time.monotonic() - t0))
+        self.index_one(d["id"])
+        self.trim_cache(keep=out)
+        return out
+
     def make_variant(self, d, opts, progress, seconds=600, password=None):
         """the variant of d for opts: its file, made if it isn't in the
         cache. progress(done, total) at most every half second, and a call
@@ -650,6 +789,9 @@ class Library:
         real = os.path.join(self.root, d["path"].lstrip("/"))
         if d["kind"] == "optimised" or d["plain"]:
             return real, False          # (its own master: sent as it is)
+        if d["kind"] == "word":
+            real = self.word_master(d, progress)    # (LibreOffice's PDF, then aerapdf as for any)
+            d = self.doc(doc_id=d["id"]) or d
         out = self.variant_path(d, opts)
         if os.path.exists(out):
             os.utime(out)               # (used: the last the cache removes)
@@ -827,6 +969,13 @@ class LibraryCommands:
     eftpgate's own. The session gives reply(), data(), path(), note(),
     self.back (a LibraryBackend), self.rest and self.rnfr"""
 
+    def lpath(self, arg):
+        """the Library's path for a command's argument: only its line end is
+        not its own, so a name may end (or start) with a space (RFC 3659; a
+        folder named so was listed and then refused, 4 Dec 2026)"""
+        p = arg if arg.strip() else "."
+        return posixpath.normpath(posixpath.join(self.cwd, p)).replace("//", "/")
+
     def lib_setup(self, lib):
         self.lib = lib
         self.variant = {}               # the session's variant: {} is "original", the masters
@@ -888,8 +1037,9 @@ class LibraryCommands:
                 d = self.lib.doc(posixpath.join(norm(vpath), n))
                 if d and not d["plain"]:      # (a plain file: listed as any file, no AERA facts)
                     facts += ["AERA.id=%d" % d["id"], "AERA.ver=%d" % d["version"]]
-                    if d["kind"] == "picture":
-                        facts.append("AERA.kind=picture")     # (a JPEG the Pi makes a PDF: decided 3 Dec 2026)
+                    if d["kind"] in ("picture", "word"):
+                        # (a JPEG or a Word file the Pi makes a PDF: decided 3 Dec 2026)
+                        facts.append("AERA.kind=" + d["kind"])
                     if d["pages"]:
                         facts.append("AERA.pages=%d" % d["pages"])
                     if d["locked"]:
@@ -903,8 +1053,12 @@ class LibraryCommands:
         return dirs + files
 
     def lib_listing(self, arg, line):
-        args = [a for a in arg.split() if not a.startswith("-")]
-        vp = self.path(args[0] if args else ".")
+        # (LIST's flags, "-la" and the like, before the path; the path whole,
+        # spaces and all: a folder with a space in its name was listed and then
+        # refused, 4 Dec 2026)
+        while arg.startswith("-"):
+            _, _, arg = arg.partition(" ")
+        vp = self.lpath(arg)
         self.lib.scan_if_due()
         self.send_lines([line(e) for e in self.lib_entries(vp)])
 
@@ -920,7 +1074,7 @@ class LibraryCommands:
             time.strftime("%b %d %H:%M", time.gmtime(e[2].st_mtime)), e[1]))
 
     def lib_MLST(self, arg):
-        vp = self.path(arg)
+        vp = self.lpath(arg)
         parent, name = posixpath.split(vp)
         for e in self.lib_entries(parent or "/"):
             if e[1] == name:
@@ -945,13 +1099,13 @@ class LibraryCommands:
             raise LibError(553, "that name is the system's")
 
     def lib_MKD(self, arg):
-        vp = self.path(arg)
+        vp = self.lpath(arg)
         self.lib_new_name(vp)
         os.mkdir(self.back.check(vp))
         self.reply(257, '"%s" made' % vp.replace('"', '""'))
 
     def lib_RMD(self, arg):
-        vp = self.path(arg)
+        vp = self.lpath(arg)
         real = self.back.check(vp)
         if real == self.lib.root:
             raise LibError(550, "not the Library itself")
@@ -965,7 +1119,7 @@ class LibraryCommands:
         self.reply(250, "folder deleted")
 
     def lib_DELE(self, arg):
-        vp = self.path(arg)
+        vp = self.lpath(arg)
         real = self.back.check(vp)
         if not os.path.isfile(real):
             raise LibError(550, "no such document")
@@ -978,7 +1132,7 @@ class LibraryCommands:
         if not self.rnfr:
             raise LibError(503, "RNFR first")
         a, self.rnfr = self.rnfr, None
-        b = self.path(arg)
+        b = self.lpath(arg)
         self.lib_new_name(b)
         ra, rb = self.back.check(a), self.back.check(b)
         if not os.path.exists(ra):
@@ -991,11 +1145,11 @@ class LibraryCommands:
 
     # ---- SITE
     def lib_SITE(self, arg):
-        word, _, rest = arg.strip().partition(" ")
+        word, _, rest = arg.lstrip().partition(" ")
         fn = getattr(self, "site_" + word.upper(), None)
         if fn is None:
             raise LibError(504, "SITE SORT, SEARCH, VARIANT, PREPARE, BASE or EDIT")
-        fn(rest.strip())
+        fn(rest)                        # (a path's own spaces kept: each SITE takes its words itself)
 
     def site_SORT(self, arg):
         w = arg.lower().split()
@@ -1071,7 +1225,7 @@ class LibraryCommands:
             wipe(password)
 
     def lib_prepare(self, arg, password):
-        vp = self.path(arg)
+        vp = self.lpath(arg)
         self.back.check(vp)
         d = self.lib.doc(vp)
         if d is None:
@@ -1098,7 +1252,7 @@ class LibraryCommands:
 
     # ---- sending
     def lib_RETR(self, arg):
-        vp = self.path(arg)
+        vp = self.lpath(arg)
         real = self.back.check(vp)
         rest, self.rest = self.rest, 0
         if self.variant:
@@ -1167,8 +1321,17 @@ class LibraryCommands:
             c.close()
         return ok
 
+    def lib_not_over_a_source(self, real):
+        """a PDF never saved over a photo or a Word file (made from it):
+        refused before the data comes, and EPDF asks for another name
+        (decided 3 Dec 2026)"""
+        if is_picture(real):
+            raise LibError(553, "a picture: save it under another name")
+        if self.lib.is_word(real):
+            raise LibError(553, "a Word file: save it under another name")
+
     def lib_STOR(self, arg):
-        vp = self.path(arg)
+        vp = self.lpath(arg)
         rest, self.rest = self.rest, 0
         base, self.base = self.base, None
         if rest:
@@ -1188,21 +1351,16 @@ class LibraryCommands:
         if not os.path.exists(real):
             self.lib_new_name(vp)       # (one already there keeps its name)
         self.lib_check_base(vp, base)
-        if is_picture(real):
-            # (a PDF made from it, saved over the photo: refused before the
-            # data comes, and EPDF asks for another name; decided 3 Dec 2026)
-            raise LibError(553, "a picture: save it under another name")
+        self.lib_not_over_a_source(real)
         tmp = os.path.join(self.lib.root, AERA, "incoming", secrets.token_hex(8))
         try:
             if not self.lib_receive(tmp):
                 raise LibError(426, "the transfer stopped: nothing was stored")
-            if not is_pdf(tmp) and not is_picture(tmp, vp) and self.lib.other != "keep":
+            if not self.lib.is_document(tmp, vp) and self.lib.other != "keep":
                 raise LibError(553, "the Library keeps PDFs")
             with self.lib.lock:
                 self.lib_check_base(vp, base)
-                os.replace(tmp, real)
-                now = time.time()
-                os.utime(real, (now, now))              # (the Pi's time: the index tells changes made elsewhere)
+                self.lib.put_in_place(norm(vp), tmp, real)
                 doc, ver = self.lib.record(norm(vp), real)
             kind = self.lib.finish(doc, real)
         finally:
@@ -1222,7 +1380,7 @@ class LibraryCommands:
             return
         if len(w) < 2 or not TOKEN.fullmatch(w[0]) or w[0] != self.edit_token:
             raise LibError(501, "SITE EDIT BEGIN, then SITE EDIT TOKEN path")
-        token, vp = w[0], self.path(w[1])
+        token, vp = w[0], self.lpath(w[1])
         base, self.base = self.base, None
         real = self.back.check(vp)
         d = self.lib.doc(vp)
@@ -1237,8 +1395,8 @@ class LibraryCommands:
                 raise LibError(550, "no such folder")
             self.lib_new_name(vp)
         self.lib_check_base(vp, base)
-        if not new and is_picture(real):
-            raise LibError(553, "a picture: save it under another name")
+        if not new:
+            self.lib_not_over_a_source(real)
         self.reply(150, "send the page list")
         c = self.data()
         listed = b""
@@ -1272,6 +1430,9 @@ class LibraryCommands:
                     # (a photo inserted, decided 3 Dec 2026: its page from
                     # aerapdf, the JPEG kept in it as it is)
                     src, _ = self.lib.make_variant(o, {"keep": "1"}, lambda done, total: self.reply(112, "work"))
+                elif o["kind"] == "word" and not o["plain"]:
+                    # (a Word file's pages: LibreOffice's PDF, decided 3 Dec 2026)
+                    src = self.lib.word_master(o, lambda done, total: self.reply(112, "work"))
             if not os.path.isfile(src):
                 raise LibError(550, "the page list names a file that isn't there")
             if args and args[-2] == src:
@@ -1299,9 +1460,7 @@ class LibraryCommands:
                 raise LibError(451, "pdfedit: %s" % (err.decode("utf-8", "replace").strip()[-200:] or "it stopped"))
             with self.lib.lock:
                 self.lib_check_base(vp, base)
-                os.replace(tmp, real)
-                now = time.time()
-                os.utime(real, (now, now))
+                self.lib.put_in_place(norm(vp), tmp, real)
                 doc, ver = self.lib.record(norm(vp), real)
             kind = self.lib.finish(doc, real)
         finally:

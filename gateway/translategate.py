@@ -182,6 +182,14 @@ def unrepeat(src, out):
     return out if REPEAT.search(src) else REPEAT.sub(r"\1", out)
 
 
+def pieces_text(toks):
+    """the engine's answer as text: its target pieces joined, each word mark
+    (U+2581) a space. Not the package's SentencePiece model: Argos packages
+    carry the source language's only, which doesn't know the target's pieces
+    and leaves their marks in the text ("we▁have▁received")"""
+    return "".join(toks).replace("▁", " ").strip()
+
+
 PHRASES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "translate-phrases.tsv")
 
 
@@ -300,7 +308,7 @@ class Argos:
                 r = tr.translate_batch(toks, beam_size=self.BEAM,
                                        max_decoding_length=min(512, 2 * max(len(x) for x in toks) + 16))
                 for i, x in zip(batch, r):
-                    got = unrepeat(ss[i], sp.decode(x.hypotheses[0]))
+                    got = unrepeat(ss[i], pieces_text(x.hypotheses[0]))
                     if short(ss[i]):
                         got = re.sub(r"[.\u3002]$", "", got.rstrip())
                     done[i] = got

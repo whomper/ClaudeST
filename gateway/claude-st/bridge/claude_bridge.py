@@ -200,6 +200,7 @@ class Session:
         self.flags_sent = {}    # list item id -> the flags the Atari shows
         self._active_at = 0.0   # when the Code sessions' activity was last checked
         self.styles = False     # the Atari shows code in colour (ClaudeST 1.41 on)
+        self.files_ok = False   # it saves a chat's files (ClaudeST 2.25 on): f lines
         self.files = []         # attachments for the next message
         self._file = None       # the one coming in: [name, size, bytearray]
         link.idle = self.idle
@@ -229,6 +230,11 @@ class Session:
                 self.out("H", op[1])
             elif op[0] == "g":
                 self.out("g", op[1])
+            elif op[0] == "f":      # a file of the chat: saveable from ClaudeST 2.25 on
+                if self.files_ok:
+                    self.out("f", op[1], op[2])
+                else:
+                    self.out("g", op[2])
             elif op[0] == "c":
                 self.out("c", op[1])
 
@@ -426,6 +432,7 @@ class Session:
         self.greeted = True
         self.files, self._file = [], None   # the Atari starts afresh
         self.styles = version_at_least(version, (1, 41))
+        self.files_ok = version_at_least(version, (2, 25))
         self.notice("Loading chats...")
         self.send_list("CHATS", "Recents", self.be.list_chats())
         self.out("C", self.chat_id or "")
@@ -798,15 +805,20 @@ class Session:
     # -- saving an artifact on the Atari --------------------------------
 
     def cmd_save(self, kind, item_id, *_):
-        """The Atari wants to save an artifact: suggest a file name; it
-        answers with FETCH once the user has picked where to save it."""
-        self.out("F", self.be.artifact_name(item_id))
+        """The Atari wants to save an artifact, or a file of the open chat
+        (FILE): suggest a file name; it answers with FETCH once the user has
+        picked where to save it."""
+        self.out("F", self.be.chat_file_name(item_id) if kind == "FILE" else self.be.artifact_name(item_id))
 
     def cmd_fetch(self, kind, item_id, *_):
         """Send the artifact as hex-encoded D lines (the first with the
         size), then G <size>. Text is converted to the Atari character
         set with CR/LF line ends."""
-        name, text = self.be.artifact_file(item_id)
+        if kind == "FILE":
+            self.notice("Fetching from claude.ai...")
+            name, text = self.be.chat_file(item_id)
+        else:
+            name, text = self.be.artifact_file(item_id)
         if isinstance(text, bytes):     # a binary file (.docx, .pdf...) as is
             data = text
         else:
@@ -819,7 +831,8 @@ class Session:
             size = b"\t%d" % len(data) if i == 0 else b""
             self.link.write(b"D\t" + data[i:i + 90].hex().upper().encode() + size + b"\n")
         self.out("G", len(data))
-        self.be.forget_artifact_data(item_id)
+        if kind != "FILE":
+            self.be.forget_artifact_data(item_id)
         self.online()
 
     def atari_wants(self):
