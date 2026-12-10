@@ -23,6 +23,9 @@ says how they are.
   aera-gateway status               what runs, on which ports, with which settings
   sudo ./aera-gateway remove SERVICE
   sudo ./aera-gateway set-key       a new claude.ai session key for ClaudeST
+  sudo ./aera-gateway auto-update --every HOURS
+                                    look for a new release every HOURS (1-168) and
+                                    install it (update-pi.sh --if-new); --off stops it
 
 `aera-gateway install SERVICE --help` lists a service's settings. Run
 install again to change some of them: the others stay as they are.
@@ -52,7 +55,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.85"                         # AERA-Gateway's release: the Release workflow tags it vX.Y
+VERSION = "1.90"                         # AERA-Gateway's release: the Release workflow tags it vX.Y
 HERE = os.path.dirname(os.path.realpath(__file__))
 PROG = sys.argv[0] if sys.argv[0].endswith("aera-gateway") else "aera-gateway"   # as typed, for advice
 OPT = "/opt/aera-gateway"                   # the gateways' code on the Pi
@@ -106,7 +109,11 @@ class Pi:
         except OSError:
             r = subprocess.CompletedProcess(cmd, 127, "" if out == "keep" else None, None)
         if check and r.returncode:
-            raise Failed("%s failed" % " ".join(cmd))
+            # what went wrong, in a word: a program that isn't there (a venv
+            # left without its pip) read as a bare "failed" (a Pi whose Python
+            # was damaged, 6 Dec 2026)
+            raise Failed("%s failed (%s)" % (" ".join(cmd), "not found" if r.returncode == 127
+                                             else "exit status %d" % r.returncode))
         return r
 
     def ok(self, *cmd):
@@ -745,6 +752,16 @@ class Ftp(Gateway):
                         help="also share DIR (a media library's folder, Jellyfin's say) as NAME with the PCs "
                              "and Macs at home, as the Library's share is; repeat for each; exactly these")
         ap.add_argument("--no-media", action="store_true", help="the media folders' shares off")
+        ap.add_argument("--timemachine", metavar="DIR",
+                        help="a Time Machine destination for the Macs at home, in DIR (a folder on an ext4 "
+                             "disk), behind a password (asked; from stdin in a script)")
+        ap.add_argument("--timemachine-size", type=int, metavar="GB",
+                        help="the most it may use; Time Machine removes the oldest backups to stay under it "
+                             "(default: no limit)")
+        ap.add_argument("--timemachine-password", action="store_true",
+                        help="a new password for Time Machine's share (asked; from stdin in a script)")
+        ap.add_argument("--no-timemachine", action="store_true",
+                        help="the Time Machine share off (the backups stay in DIR)")
         ap.add_argument("-v", "--verbose", action="store_true", default=None,
                         help="log every command (never the passwords)")
         ap.add_argument("--no-verbose", dest="verbose", action="store_false")
@@ -765,6 +782,15 @@ class Ftp(Gateway):
     # and videos, managed from the PCs and Macs); what is written there is
     # its folder's owner's, so the media server reads it as it reads the rest
     MEDIA_MARK = "   comment = AERA media"
+    # Time Machine for the Macs at home (decided 10 Dec 2026): a share of its
+    # own, behind a password, Samba's Apple extension (fruit) on
+    TM_MARK = "   comment = AERA Time Machine"
+    TM_SHARE = "TimeMachine"
+    TM_USER = "timemachine"             # its Samba user, and the folder's owner
+    # Bonjour, so that the Macs find it by themselves (decided 10 Dec 2026:
+    # avahi-daemon, announcing Time Machine's share alone, Samba's own off)
+    AVAHI_SERVICE = "/etc/avahi/services/aera-timemachine.service"
+    AVAHI_OURS = "/etc/avahi/.installed-by-aera-gateway"
     NOT_SHARED = re.compile(r"/(etc|usr|bin|sbin|lib|lib64|boot|proc|sys|dev|run|opt|var|root|tmp|snap)(/|$)")
     SMB_PORT = "445"
 
@@ -815,7 +841,26 @@ class Ftp(Gateway):
                 self.want_media = {}
             if name.lower() in (n.lower() for n in self.want_media):
                 raise Usage("--media: %s twice" % name)
+            if name.lower() == self.TM_SHARE.lower():
+                raise Usage("--media %s: that name is Time Machine's" % v)
             self.want_media[name] = d
+        self.want_tm = None                 # (None: as it is; "": off; else (folder, GB or None))
+        self.tm_password = bool(o.timemachine_password)
+        if o.no_timemachine and (o.timemachine or o.timemachine_size or o.timemachine_password):
+            raise Usage("--timemachine and --no-timemachine: one or the other")
+        if o.no_timemachine:
+            self.want_tm = ""
+        elif o.timemachine:
+            d = os.path.normpath(os.path.abspath(o.timemachine))
+            if d == "/" or self.NOT_SHARED.match(d) or re.fullmatch(r"/home(/[^/]+)?/?", d) or \
+                    any(c.isspace() for c in d):
+                raise Usage("--timemachine: a folder of its own, without spaces, not the system's nor a whole "
+                            "home folder (such as /mnt/disk/timemachine)")
+            self.want_tm = (d, o.timemachine_size)
+        elif o.timemachine_size is not None:
+            self.want_tm = ("?", o.timemachine_size)     # (the folder there is now)
+        if o.timemachine_size is not None and not 1 <= o.timemachine_size <= 1000000:
+            raise Usage("--timemachine-size: a number of GB, 1 or more")
 
     def shared(self, pi):
         """are the Gateway's shares (the Library's, the media folders') on?"""
@@ -830,6 +875,75 @@ class Ftp(Gateway):
             return {}
         return dict(re.findall(r"^\[([^\]\n]+)\]\n%s\n   path = ([^\n]+)$" % re.escape(self.MEDIA_MARK),
                                pi.read(self.SMB_CONF), re.M))
+
+    def tm_now(self, pi):
+        """(folder, GB or None) of Time Machine's share, or None"""
+        if not self.shared(pi):
+            return None
+        m = re.search(r"^\[%s\]\n%s\n   path = ([^\n]+)$" % (self.TM_SHARE, re.escape(self.TM_MARK)),
+                      pi.read(self.SMB_CONF), re.M)
+        if not m:
+            return None
+        g = re.search(r"^   fruit:time machine max size = (\d+)G$", pi.read(self.SMB_CONF)[m.end():], re.M)
+        return m.group(1), int(g.group(1)) if g else None
+
+    def tm_prepare(self, pi):
+        """Time Machine as asked: its folder checked for extended attributes
+        (ext4: Time Machine keeps its own there), its password asked"""
+        now = self.tm_now(pi)
+        want = getattr(self, "want_tm", None)
+        if want is None:
+            self.tm = now
+        elif want == "":
+            self.tm = None
+        elif want[0] == "?":
+            if not now:
+                raise Usage("--timemachine-size: Time Machine first (--timemachine DIR)")
+            self.tm = (now[0], want[1])
+        else:
+            self.tm = (want[0], want[1] if want[1] is not None else (now[1] if now and now[0] == want[0] else None))
+        self.tm_pw = None
+        if getattr(self, "tm_password", False) and not self.tm:
+            raise Usage("--timemachine-password: Time Machine first (--timemachine DIR)")
+        if not self.tm:
+            return
+        d = self.tm[0]
+        pi.makedirs(d)
+        probe = pi.path(d + "/.aera-xattr-test")
+        try:
+            with open(probe, "w"):
+                pass
+            os.setxattr(probe, "user.aera", b"1")
+            ok = True
+        except OSError:
+            ok = False
+        finally:
+            try:
+                os.remove(probe)
+            except OSError:
+                pass
+        try:
+            self.tm_suggest = int(shutil.disk_usage(pi.path(d)).free * 0.9) >> 30
+        except OSError:
+            self.tm_suggest = 0
+        if not ok:
+            raise Failed("%s can't keep extended attributes, which Time Machine's backups need: the folder must "
+                         "be on a Linux file system (ext4), not FAT, exFAT or APFS. Format the disk as ext4, or "
+                         "give another folder." % d)
+        # (asked when turned on, or when asked for; an update never asks)
+        new = want not in (None, "") and want[0] != "?" and (
+            now is None or not pi.ok("pdbedit", "-L", "-u", self.TM_USER))
+        if new or getattr(self, "tm_password", False):
+            if pi.tty():
+                pw = pi.ask("A password for Time Machine's share, user %s (input hidden): " % self.TM_USER,
+                            secret=True)
+                if pw and pw != pi.ask("The same again: ", secret=True):
+                    raise Failed("The two passwords differ: nothing was changed.")
+            else:
+                pw = pi.stdin_line()
+            if len(pw) < 8:
+                raise Failed("Time Machine's password needs 8 characters or more: nothing was changed.")
+            self.tm_pw = pw
 
     def prepare(self, pi, ns):
         """the Library: aerapdf and its two built (pdf), its password
@@ -848,12 +962,22 @@ class Ftp(Gateway):
                 raise Failed("--media %s=%s: the folder is root's; share a folder of a user's (its files are "
                              "written as its owner)." % (name, d))
             self.media_owner[name] = (user, group)
-        if (self.share or self.media) and not pi.which("smbd"):
+        self.tm_prepare(pi)
+        if (self.share or self.media or self.tm) and not pi.which("smbd"):
             heading("Installing Samba, for the shares")
             pi.run("apt-get", "update", "-qq")
             pi.run("apt-get", "install", "-y", "-qq", "samba")
             pi.write(self.SMB_OURS, "Samba was installed for the Gateway's shares: --no-share and --no-media "
                                     "stop it.\n")
+        if self.tm and not pi.which("avahi-daemon"):
+            heading("Installing avahi-daemon, so that the Macs find Time Machine's share by themselves")
+            pi.run("apt-get", "install", "-y", "-qq", "avahi-daemon")
+            pi.write(self.AVAHI_OURS, "avahi-daemon was installed for Time Machine's share: --no-timemachine "
+                                      "stops it.\n")
+        if self.tm and not glob.glob(pi.path("/usr/lib/*/samba/vfs/fruit.so")) and \
+                not pi.exists("/usr/lib/samba/vfs/fruit.so"):
+            # (Samba's Apple extension, which Time Machine needs: part of Samba, its own package on Debian)
+            pi.run("apt-get", "install", "-y", "-qq", "samba-vfs-modules")
         if not ns.library:
             return
         missing = [f for f in Pdf.PROGRAMS if not pi.exists("%s/%s" % (Pdf.PDF_DIR, f))]
@@ -900,7 +1024,7 @@ class Ftp(Gateway):
     def samba(self, pi, library):
         """the shares as asked: the Library's (library: its folder), the
         media folders'; none, Samba as it was"""
-        if library or self.media:
+        if library or self.media or getattr(self, "tm", None):
             self.share_on(pi, library)
         else:
             self.share_off(pi)
@@ -921,6 +1045,10 @@ class Ftp(Gateway):
             pi.run("chown", "-R", "%s:%s" % (u, u), pi.path(folder))
             pi.run("chmod", "-R", "u+rwX,g+rwX", pi.path(folder))
             pi.run("find", pi.path(folder), "-type", "d", "-exec", "chmod", "g+s", "{}", "+")
+        if getattr(self, "tm", None):
+            self.tm_on(pi)
+        else:
+            self.tm_off(pi)
         old = pi.read(self.SMB_CONF)
         if old is not None and not old.startswith(self.SMB_MARK) and not pi.exists(self.SMB_BEFORE):
             pi.write(self.SMB_BEFORE, old)
@@ -933,9 +1061,61 @@ class Ftp(Gateway):
         pi.run("systemctl", "enable", "smbd.service", out="hide")
         pi.run("systemctl", "restart", "smbd.service")
 
+    def tm_on(self, pi):
+        """Time Machine's folder and its user: the folder theirs alone, the
+        password (when one was given) into Samba's own store"""
+        u, d = self.TM_USER, self.tm[0]
+        if not pi.ok("id", u):
+            pi.run("useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell",
+                   "/usr/sbin/nologin", u)
+        pi.makedirs(d)
+        pi.run("chown", "%s:%s" % (u, u), pi.path(d))
+        pi.run("chmod", "700", pi.path(d))
+        pi.makedirs(os.path.dirname(self.AVAHI_SERVICE))
+        pi.write(self.AVAHI_SERVICE, self.avahi_service())
+        pi.run("systemctl", "enable", "avahi-daemon.service", check=False, out="hide", errors=False)
+        pi.run("systemctl", "restart", "avahi-daemon.service", check=False, out="hide", errors=False)
+        if self.tm_pw:
+            pi.run("smbpasswd", "-a", "-s", u, input="%s\n%s\n" % (self.tm_pw, self.tm_pw), out="hide")
+            pi.run("smbpasswd", "-e", u, out="hide")
+
+    def avahi_service(self):
+        """Time Machine's share alone, for Bonjour: the Gateway's SMB and its
+        backup disk (Samba's own announcements off)"""
+        return "\n".join([
+            '<?xml version="1.0" standalone="no"?>',
+            '<!DOCTYPE service-group SYSTEM "avahi-service.dtd">',
+            "<!-- Written by aera-gateway install ftp --timemachine (decided 10 Dec 2026). -->",
+            "<service-group>",
+            '  <name replace-wildcards="yes">%h</name>',
+            "  <service>",
+            "    <type>_smb._tcp</type>",
+            "    <port>%s</port>" % self.SMB_PORT,
+            "  </service>",
+            "  <service>",
+            "    <type>_adisk._tcp</type>",
+            "    <port>9</port>",
+            "    <txt-record>sys=waMa=0,adVF=0x100</txt-record>",
+            "    <txt-record>dk0=adVN=%s,adVF=0x82</txt-record>" % self.TM_SHARE,
+            "  </service>",
+            "</service-group>",
+            ""])
+
+    def tm_off(self, pi):
+        """Bonjour's announcement gone; avahi-daemon off if it came for it"""
+        if pi.exists(self.AVAHI_SERVICE):
+            pi.remove(self.AVAHI_SERVICE)
+            if pi.exists(self.AVAHI_OURS):
+                pi.run("systemctl", "disable", "--now", "avahi-daemon.service", "avahi-daemon.socket",
+                       check=False, out="hide", errors=False)
+            else:
+                pi.run("systemctl", "reload-or-restart", "avahi-daemon.service", check=False, out="hide",
+                       errors=False)
+
     def share_off(self, pi):
         """the share taken off (Samba's own settings back, if it had any);
         the folder and the share's user stay"""
+        self.tm_off(pi)
         if not self.shared(pi):
             return
         if pi.exists(self.SMB_BEFORE):
@@ -983,6 +1163,8 @@ class Ftp(Gateway):
             "   server min protocol = SMB2",
             "   smb ports = %s" % self.SMB_PORT,
             "   disable netbios = yes",
+            "   # (Bonjour: Time Machine's share alone, through avahi's own file, not Samba's)",
+            "   multicast dns register = no",
             "   map to guest = Bad User",
             "   guest account = %s" % self.SHARE_USER,
             "   # no other share: no home folders, no printers",
@@ -993,7 +1175,46 @@ class Ftp(Gateway):
             "   # (who connected, never which files)",
             "   log level = 0",
             "   max log size = 1000",
-            ""] + (self.library_section(folder) if folder else []) + self.media_sections())
+            ""] + self.tm_globals() + (self.library_section(folder) if folder else []) + self.media_sections() +
+            self.tm_section())
+
+    def tm_globals(self):
+        """Samba's Apple extension for every share while Time Machine's is on:
+        a Mac asks for it once, on the first share it opens"""
+        if not getattr(self, "tm", None):
+            return []
+        return [
+            "   # Time Machine (decided 10 Dec 2026): Samba's Apple extension, which a Mac asks",
+            "   # for on the first share it opens",
+            "   vfs objects = catia fruit streams_xattr",
+            "   fruit:metadata = stream",
+            "   fruit:model = MacSamba",
+            "   fruit:posix_rename = yes",
+            "   fruit:veto_appledouble = no",
+            "   fruit:nfs_aces = no",
+            "   fruit:wipe_intentionally_left_blank_rfork = yes",
+            "   fruit:delete_empty_adfiles = yes",
+            ""]
+
+    def tm_section(self):
+        if not getattr(self, "tm", None):
+            return []
+        d, gb = self.tm
+        return [
+            "[%s]" % self.TM_SHARE,
+            self.TM_MARK,
+            "   path = %s" % d,
+            "   valid users = %s" % self.TM_USER,
+            "   guest ok = no",
+            "   read only = no",
+            "   force user = %s" % self.TM_USER,
+            "   create mask = 0600",
+            "   directory mask = 0700",
+            "   fruit:time machine = yes"] + (
+            ["   fruit:time machine max size = %dG" % gb] if gb else []) + [
+            "   follow symlinks = no",
+            "   wide links = no",
+            ""]
 
     def media_sections(self):
         out = []
@@ -1057,7 +1278,7 @@ class Ftp(Gateway):
         return [str(ns.port), (ns.pasv_ports or self.PASV).replace("-", ":")]
 
     def started(self, pi, ns):
-        if getattr(self, "share", False) or getattr(self, "media", None):
+        if getattr(self, "share", False) or getattr(self, "media", None) or getattr(self, "tm", None):
             # (the share is for the PCs and Macs at home, not the Atari: the home network, not --allow)
             firewall(pi, [self.SMB_PORT], None)
 
@@ -1086,7 +1307,17 @@ class Ftp(Gateway):
               % (ip, ip)] if getattr(self, "share", False) else []) +
             (["", "Shared with the PCs and Macs at home, without a password, as the Library is:"] +
              ["   %s (%s): \\\\%s\\%s or smb://%s/%s" % (n, d, ip, n, ip, n.replace(" ", "%20"))
-              for n, d in sorted(getattr(self, "media", {}).items())] if getattr(self, "media", None) else []))
+              for n, d in sorted(getattr(self, "media", {}).items())] if getattr(self, "media", None) else []) +
+            (["", "Time Machine's share is on, in %s%s." % (self.tm[0], ", up to %d GB" % self.tm[1] if self.tm[1]
+                                                              else ", with no limit: it may fill the disk"),
+              "On each Mac: System Settings > General > Time Machine > Add Backup Disk, and choose %s"
+              % self.TM_SHARE,
+              "(user %s and the password). If it isn't in the list: Finder > Go > Connect to Server," % self.TM_USER,
+              "smb://%s/%s, then Add Backup Disk again." % (ip, self.TM_SHARE)] +
+             (["", "To set a limit, such as the disk's free space less 10%:",
+               "   sudo %s install ftp --timemachine-size %d" % (PROG, self.tm_suggest)]
+              if not self.tm[1] and getattr(self, "tm_suggest", 0) else [])
+             if getattr(self, "tm", None) else []))
 
 
 class Web(Gateway):
@@ -2759,7 +2990,10 @@ CLAUDE_SESSION_KEY=
 
         heading("Setting up Python packages (this can take a few minutes on a Pi)")
         venv = pi.path(self.PREFIX + "/venv")
-        if not os.access(venv + "/bin/python", os.X_OK):
+        if not (os.access(venv + "/bin/python", os.X_OK) and os.access(venv + "/bin/pip", os.X_OK)):
+            # none yet, or one left half-built (its pip never came: ensurepip
+            # failed on a damaged Python, 6 Dec 2026): made afresh
+            pi.rmtree(self.PREFIX + "/venv")
             pi.run("python3", "-m", "venv", venv)
         pi.run(venv + "/bin/pip", "install", "-q", "--upgrade", "pip")
         pi.run(venv + "/bin/pip", "install", "-q", "requests", "anthropic")
@@ -2888,6 +3122,9 @@ def status(pi, src=HERE):
         differ = [f for f in FILES if pi.read("%s/%s" % (OPT, f)) != open(os.path.join(src, f)).read()]
         if differ:
             say("This copy's %s differ from the ones running: sudo %s update" % (", ".join(differ), PROG))
+    hours = auto_hours(pi)
+    say("Automatic update: " + ("every %d hours (journalctl -u %s)" % (hours, AUTO) if hours
+                                 else "off (sudo %s auto-update --every HOURS)" % PROG))
     if pi.exists(Mail.STUNNEL):
         say("EMail 1.x's stunnel set-up is still there: sudo %s install mail replaces it, with its servers "
             "and ports" % PROG)
@@ -2963,6 +3200,81 @@ def install_all(pi, o, src=HERE):
         raise Failed("Didn't install: %s (see above); the others run." % ", ".join(failed))
 
 
+# ---------------------------------------------------------------- the automatic update
+
+AUTO = "aera-gateway-autoupdate"        # its service and timer (decided 9 Dec 2026)
+AUTO_HOURS = (1, 168)                   # an hour to a week
+AUTO_LOCK = "/run/aera-gateway-autoupdate.lock"
+
+
+def auto_copy(src=HERE):
+    """the AERA-Gateway copy update-pi.sh runs from: this one, a git copy"""
+    copy = os.path.dirname(src)
+    if not os.path.isfile(os.path.join(copy, "update-pi.sh")) or not os.path.isdir(os.path.join(copy, ".git")):
+        raise Failed("The automatic update runs update-pi.sh from a git copy of AERA-Gateway, and %s isn't one: "
+                     "set it up with git clone https://github.com/whomper/AERA-Gateway" % copy)
+    return copy
+
+
+def auto_hours(pi):
+    """the interval set now, in hours, or None"""
+    m = re.search(r"^OnUnitActiveSec=(\d+)h$", pi.read(unit_path(AUTO).replace(".service", ".timer")) or "", re.M)
+    return int(m.group(1)) if m else None
+
+
+def auto_update(pi, o, src=HERE):
+    timer = unit_path(AUTO).replace(".service", ".timer")
+    if o.off:
+        if not pi.exists(timer) and not pi.exists(unit_path(AUTO)):
+            say("The automatic update is off.")
+            return
+        pi.run("systemctl", "disable", "--now", AUTO + ".timer", check=False, out="hide", errors=False)
+        pi.remove(timer)
+        pi.remove(unit_path(AUTO))
+        pi.run("systemctl", "daemon-reload")
+        say("The automatic update is off. Update by hand with update-pi.sh.")
+        return
+    if o.every is None:
+        hours = auto_hours(pi)
+        say("The automatic update is " + ("on: a new release is looked for every %d hours." % hours if hours
+                                           else "off. Turn it on with: sudo %s auto-update --every HOURS" % PROG))
+        return
+    if IMAGE or pi.exists("/run/systemd/container") and "docker" in (pi.read("/run/systemd/container") or ""):
+        raise Failed("In Docker, a new release is a new image: docker compose pull && docker compose up -d "
+                     "(on a schedule of your own if you like).")
+    copy = auto_copy(src)
+    pi.write(unit_path(AUTO), "\n".join([
+        "[Unit]",
+        "Description=AERA-Gateway's automatic update: the latest release, when there is a new one",
+        "After=network-online.target",
+        "Wants=network-online.target",
+        "",
+        "[Service]",
+        "Type=oneshot",
+        "ExecStart=/usr/bin/flock -n %s %s --if-new" % (AUTO_LOCK, unit_word(os.path.join(copy, "update-pi.sh"))),
+        "Nice=10",
+        ""]))
+    pi.write(timer, "\n".join([
+        "[Unit]",
+        "Description=AERA-Gateway's automatic update, every %d hours" % o.every,
+        "",
+        "[Timer]",
+        "OnBootSec=15min",
+        "OnUnitActiveSec=%dh" % o.every,
+        "RandomizedDelaySec=10min",
+        "",
+        "[Install]",
+        "WantedBy=timers.target",
+        ""]))
+    pi.run("systemctl", "daemon-reload")
+    pi.run("systemctl", "enable", AUTO + ".timer", out="hide")
+    pi.run("systemctl", "restart", AUTO + ".timer")
+    say("The automatic update is on: every %d hours (and 15 minutes after the Gateway starts), "
+        "%s/update-pi.sh looks for a new release and installs it, every setting kept." % (o.every, copy),
+        "What it did: journalctl -u %s" % AUTO,
+        "To stop it: sudo %s auto-update --off" % PROG)
+
+
 def settings_for(svc, argv):
     ap = argparse.ArgumentParser(prog="aera-gateway install " + svc.key)
     svc.options(ap)
@@ -2982,8 +3294,23 @@ def main(argv=None, pi=None):
         if cmd == "status":
             status(pi)
             return 0
+        if cmd == "auto-update":
+            ap = argparse.ArgumentParser(prog="aera-gateway auto-update",
+                                         description="look for a new AERA-Gateway release now and then, and install it")
+            ap.add_argument("--every", type=int, metavar="HOURS",
+                            help="how often, in hours (%d-%d)" % AUTO_HOURS)
+            ap.add_argument("--off", action="store_true", help="stop looking")
+            o = ap.parse_args(rest)
+            if o.every is not None and not AUTO_HOURS[0] <= o.every <= AUTO_HOURS[1]:
+                raise Usage("--every: %d to %d hours" % AUTO_HOURS)
+            if o.every is not None and o.off:
+                raise Usage("--every or --off, not both")
+            if (o.every is not None or o.off) and not pi.is_root():
+                raise Failed("Please run with sudo.")
+            auto_update(pi, o)
+            return 0
         if cmd not in ("install", "update", "remove", "set-key"):
-            raise Usage("%s: the commands are install, update, status, remove and set-key" % cmd)
+            raise Usage("%s: the commands are install, update, status, remove, set-key and auto-update" % cmd)
         if cmd == "install" and rest[:1] == ["all"]:
             ap = argparse.ArgumentParser(prog="aera-gateway install all",
                                          description="every service, for one Atari")

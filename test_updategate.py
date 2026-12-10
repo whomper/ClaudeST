@@ -125,7 +125,7 @@ class Test(unittest.TestCase):
     def test_banner(self):
         r, body = self.ask("/")
         self.assertEqual(r.status, 200)
-        self.assertIn(b"updategate 1.1 is running", body)
+        self.assertIn(b"updategate 1.2 is running", body)
 
     def test_json(self):
         r, body = self.ask(self.base + "/repos/whomper/ECal/releases/latest")
@@ -191,6 +191,24 @@ class Test(unittest.TestCase):
         for _ in range(3):
             r, body = self.ask(self.base + "/x")
             self.assertEqual(r.status, 200)
+
+    def test_no_nagle(self):
+        # each answer's two writes go out at once, not after the Atari's
+        # delayed ACK (1.2): the accepted socket has TCP_NODELAY
+        import socket
+        seen = []
+        setup = updategate.Handler.setup
+
+        def watch(h):
+            setup(h)
+            seen.append(h.connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY))
+        updategate.Handler.setup = watch
+        try:
+            r, body = self.ask(self.base + "/x")
+        finally:
+            updategate.Handler.setup = setup
+        self.assertEqual(r.status, 200)
+        self.assertTrue(seen and seen[0])
 
     def test_head_and_304(self):
         r, body = self.ask(self.base + "/big", "HEAD")

@@ -17,7 +17,7 @@ beside this file). The Atari only copies. The protocol is EVideo's
         duration (s, 0 unknown), width, height, fps, live (0 or 1)
 
     GET /info?jf=ITEM&key=TOKEN
-        a video in Jellyfin on the Pi (decided 6 Dec 2026, AERA-Atari
+        a video in Jellyfin beside the Gateway (decided 6 Dec 2026, AERA-Atari
         standards/LIBRARY.md): ITEM its item id (32 hex digits, or the
         GUID with its dashes), TOKEN the Jellyfin user's token EVideo
         signed in for (16-128 letters and digits). The same lines, and
@@ -33,8 +33,13 @@ beside this file). The Atari only copies. The protocol is EVideo's
         fps   frames a second x 100, 200-2500 (1250: 12.5)
         snd   none, or the sound as the Atari's DMA plays it: s8m (signed
               8-bit mono), s8s (signed 8-bit stereo), s16s (16-bit
-              big-endian stereo) or u8m (unsigned 8-bit mono), with
-              @RATE (Hz, 6000-50066): s8m@12517
+              big-endian stereo), u8m (unsigned 8-bit mono), or m8m and
+              m8s (G.711 u-law, mono and stereo: a byte a sample with
+              16-bit's range, which the Atari expands), or p12m and p12s
+              (12-bit, mono and stereo: two samples in three bytes, the
+              first's 12 bits then the second's, big-endian); an older
+              service refuses these with 400; with @RATE (Hz,
+              6000-50066): s8m@12517
         at    where to start, in seconds (0; to the thousandth: 12.345)
         kbs   the most KB a second the Atari wants (8-4000; 0 no limit)
         ahead the seconds sent ahead of the picture's time, after the
@@ -52,7 +57,8 @@ beside this file). The Atari only copies. The protocol is EVideo's
          u8 type, u8 flags, u16 0, u32 length (always even), the body:
            H  u16 version 1, u16 format (1 mono, 2 st2, 4 st4, 6 f6,
               8 f8, 16 tc16, 108 c8), u16 w, u16 h, u16 fps x 100,
-              u16 sound (0 none, 1 s8m, 2 s8s, 4 s16s, 8 u8m), u32 its
+              u16 sound (0 none, 1 s8m, 2 s8s, 4 s16s, 8 u8m, 16 m8m,
+              32 m8s, 64 p12m, 128 p12s), u32 its
               rate (Hz; 0 none), u32 duration ms (0 unknown or
               live), u16 title's length, the title (Latin-1, ? for what
               it lacks; with tenc=utf8 UTF-8, the flags' bit 0 set), a 0
@@ -73,7 +79,7 @@ beside this file). The Atari only copies. The protocol is EVideo's
     it, 404 no such page or video, 502 the site or yt-dlp failed, 503
     too many at once). Jellyfin's: 403 "Jellyfin refused the key", 404
     "no such video in Jellyfin", 415 "not a video" (a song, a folder),
-    502 "Jellyfin isn't answering on the Pi.".
+    502 "Jellyfin isn't answering on the Gateway.".
 
 Pacing (DESIGN.md 3.4): the first two seconds (ahead) as fast as the
 link takes them, then in real time. aeravid codes each frame against what
@@ -81,7 +87,10 @@ it sent, so a frame the Atari's link can't take in its time is left out
 and the next carries the change. Over kbs, the threshold goes up, then the
 frame rate halves. An Atari that stops reading (paused, its memory full)
 stops the clock: a send held a second or more is time the video waited,
-not frames to leave out. After 10 minutes the connection is closed.
+not frames to leave out; so does a source that stands still (ffmpeg's
+frame a second or more after the last), and a read of it that gets
+nothing for STALL_S is asked again from the byte it reached (ffmpeg's
+reconnect). After 10 minutes the connection is closed.
 
 The rules are aeragate's: the home network only, or --allow; nothing on
 the home network reached without --allow-local: yt-dlp and ffmpeg go out
@@ -92,7 +101,7 @@ watched which host, how long and how much, never the address's path or
 the title. --jobs videos at once (2); ffmpeg and aeravid at a low
 priority, ffmpeg with --memory-mb.
 
-Jellyfin is reached on the Pi's own loopback only (127.0.0.1, port
+Jellyfin is reached on the Gateway's own loopback only (127.0.0.1, port
 --jellyfin-port, 8096): the Atari names the item and gives the token,
 never a host. The token goes from videogate to Jellyfin in the
 MediaBrowser header, never in an address: ffmpeg is given a one-off
@@ -140,7 +149,29 @@ LATE = 0.25                         # a frame later than this behind real time i
 HELD = 1.0                          # a send held this long: the Atari stopped reading (the clock waits)
 # snd's forms: the head's number, ffmpeg's format, channels, the bytes a frame, silence's byte
 SOUNDS = {"s8m": (1, "s8", 1, 1, 0), "s8s": (2, "s8", 2, 2, 0), "s16s": (4, "s16be", 2, 4, 0),
+          # G.711 u-law (FFmpeg's mulaw), a byte a sample: 16-bit stereo's range at a quarter of its bytes
+          # mono, the Atari expanding it into its 16-bit ring (silence is 0xFF)
+          "m8m": (16, "mulaw", 1, 1, 0xFF), "m8s": (32, "mulaw", 2, 2, 0xFF),
+          # 12-bit (decided 9 Dec 2026: the Falcon's default, mono): ffmpeg's 16-bit packed two samples
+          # to three bytes (pack12), the Atari unpacking it into its 16-bit ring; 16 dB under 8-bit's hiss
+          # at half again its bytes
+          "p12m": (64, "s16be", 1, 2, 0), "p12s": (128, "s16be", 2, 4, 0),
           "u8m": (8, "u8", 1, 1, 0x80)}
+PACK12 = ("p12m", "p12s")
+
+
+def pack12(b):
+    """16-bit big-endian samples (an even number) rounded to 12 bits, two to three bytes: the
+    first's 12 bits, then the second's (its high nibble in the middle byte's low half)"""
+    v = struct.unpack(">%dh" % (len(b) // 2), b)
+    out = bytearray()
+    for a, c in zip(v[0::2], v[1::2]):
+        a = min(2047, (a + 8) >> 4) & 0xFFF
+        c = min(2047, (c + 8) >> 4) & 0xFFF
+        out += bytes((a >> 4, (a & 15) << 4 | c >> 8, c & 255))
+    return bytes(out)
+
+
 PAUSE_MAX = 600                     # seconds an Atari may stop reading
 TITLE_MAX = 120
 JF_HOST = "jellyfin.invalid"        # ffmpeg's way to Jellyfin: through the proxy, with a lease
@@ -167,7 +198,7 @@ class Config:
 
 
 class CheckedProxy:
-    """A web proxy on the Pi's own loopback, for yt-dlp and ffmpeg alone: every
+    """A web proxy on the Gateway's own loopback, for yt-dlp and ffmpeg alone: every
     connection either makes, a redirect's included, goes through it, and each
     host is checked as aeragate checks one (lookup: never the home network
     without --allow-local; dial: only the address that was checked). CONNECT
@@ -375,6 +406,10 @@ def child_env():
             if k.lower() not in ("no_proxy", "http_proxy", "https_proxy", "all_proxy", "ftp_proxy")}
 
 
+SOURCE_HELD = 1.0  # a frame ffmpeg gave this long after the last: its source stood still, the clock held
+STALL_S = 10       # seconds a source may send nothing before ffmpeg asks for it again
+
+
 def probe(url, height=0, stop=None, sound=False):
     """yt-dlp's account of the video, and with height its picture's stream
     (the smallest at least that high, else the largest), with sound its
@@ -433,7 +468,7 @@ def jf_auth(key):
 
 
 def jf_get(path, key):
-    """Jellyfin's JSON answer for path, on the Pi's loopback (never through a
+    """Jellyfin's JSON answer for path, on the Gateway's loopback (never through a
     proxy), else Refused"""
     req = urllib.request.Request("http://127.0.0.1:%d%s" % (Config.jf_port, path),
                                  headers={"Authorization": jf_auth(key), "Accept": "application/json"})
@@ -448,7 +483,7 @@ def jf_get(path, key):
             raise Refused(404, "no such video in Jellyfin")
         raise Refused(502, "Jellyfin answered %d" % e.code)
     except (urllib.error.URLError, OSError):
-        raise Refused(502, "Jellyfin isn't answering on the Pi.")
+        raise Refused(502, "Jellyfin isn't answering on the Gateway.")
     try:
         v = json.loads(data)
     except ValueError:
@@ -707,9 +742,9 @@ class Handler(BaseHTTPRequestHandler):
         snd = None
         v = q.get("snd", "none")
         if v != "none":
-            m = re.fullmatch(r"(s8m|s8s|s16s|u8m)@(\d{4,5})", v)
+            m = re.fullmatch(r"(s8m|s8s|s16s|u8m|m8m|m8s|p12m|p12s)@(\d{4,5})", v)
             if not m or not 6000 <= int(m.group(2)) <= 50066:
-                raise Refused(400, "snd: none, or s8m, s8s, s16s or u8m @ a rate of 6000-50066 Hz")
+                raise Refused(400, "snd: none, or s8m, s8s, s16s, u8m, m8m, m8s, p12m or p12s @ a rate of 6000-50066 Hz")
             snd = (m.group(1), int(m.group(2)))
         tenc = q.get("tenc", "latin1")
         if tenc not in ("latin1", "utf8"):
@@ -798,10 +833,16 @@ class Handler(BaseHTTPRequestHandler):
 
         def source(u, video=False):
             o = ["-headers", hdrs] if hdrs else []
+            # a read that gets nothing for STALL_S is an error, and ffmpeg asks again from the byte it
+            # had reached: a video site's server that stops sending mid-file (YouTube's, 9 Dec 2026: a
+            # long video's stream stood still, ffmpeg waited 732 s with the Gateway idle) costs a pause
+            # (only options ffmpeg 4.3 has, Raspberry Pi OS bullseye's: an option it doesn't know stops
+            # every video; -reconnect alone asks again after a read's error, the timeout's included)
+            o += ["-rw_timeout", str(STALL_S * 1000000), "-reconnect", "1", "-reconnect_delay_max", "4"]
             if video:
                 # the decoding cheaper, unseen at the Atari's sizes: no deblocking, the decoder's fast
                 # path, and where at most half the frames are kept, the non-reference ones not decoded
-                # (a Jellyfin film is its original file, 1080p: a Pi's processor was the limit, 0.6)
+                # (a Jellyfin film is its original file, 1080p: the Gateway's processor was the limit, 0.6)
                 o += ["-skip_loop_filter", "all", "-flags2", "+fast"]
                 if fps <= 12.5:
                     o += ["-skip_frame", "noref"]
@@ -890,6 +931,8 @@ class Handler(BaseHTTPRequestHandler):
             rate = snd[1]
             want = int(upto * rate) - snd_frames[0]
             step = 2 // bpf if bpf < 2 else 1     # (frames, for an even number of bytes)
+            if snd[0] in PACK12:
+                step = 4 // ch                    # (whole groups of three bytes, an even number of them)
             if wait:
                 aud_end.wait(10)
             while want >= step:
@@ -905,6 +948,8 @@ class Handler(BaseHTTPRequestHandler):
                     b = bytes(aud[:take])
                     del aud[:take]
                 b += bytes([quiet]) * (n * bpf - len(b))
+                if snd[0] in PACK12:
+                    b = pack12(b)
                 send(packet("A", struct.pack(">L", snd_frames[0] * 1000 // rate) + b))
                 snd_frames[0] += n
                 want -= n
@@ -926,7 +971,10 @@ class Handler(BaseHTTPRequestHandler):
                 t0 = time.time()
                 fr = read_exactly(dec.stdout, frame)
                 if start is not None:
-                    waited[0] += time.time() - t0
+                    w = time.time() - t0
+                    waited[0] += w
+                    if w >= SOURCE_HELD:
+                        held[0] += w    # (the source stood still: time the video waited, not frames to leave out)
                 if len(fr) < frame:
                     break
                 pts = i / fps
@@ -1012,14 +1060,14 @@ class Handler(BaseHTTPRequestHandler):
                     os.unlink(palfile)
                 except OSError:
                     pass
-        # frames left out behind real time, and where the time went: a slow Pi (ffmpeg's decoding,
+        # frames left out behind real time, and where the time went: a slow Gateway (ffmpeg's decoding,
         # its load) or the Atari's reading (the network and the Atari)
         if late:
             try:
                 load = " %.1f" % os.getloadavg()[0]
             except OSError:
                 load = ""
-            return "%s, %d frames of %d; %d left out late, %d s waiting on ffmpeg (the Pi's load%s), %d s on aeravid " \
+            return "%s, %d frames of %d; %d left out late, %d s waiting on ffmpeg (the Gateway's load%s), %d s on aeravid " \
                    "and the Atari" % (why, shown, i, late, waited[0], load, waited[1])
         return "%s, %d frames of %d" % (why, shown, i)
 

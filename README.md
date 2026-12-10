@@ -111,6 +111,7 @@ Afterwards:
 ```
 ~/AERA-Gateway/update-pi.sh               the latest release, every service installed updated, settings kept
                                           (it adds none: a new one is install SERVICE)
+sudo aera-gateway auto-update --every 24  look for a new release every 24 hours (1-168), and install it
 aera-gateway status                       what runs, on which ports, with which settings
 sudo aera-gateway install dav --allow-local     change a setting; the others stay
 sudo aera-gateway remove ftp
@@ -120,6 +121,14 @@ sudo aera-gateway remove ftp
 settings. A new gateway is checked before it replaces the old one: if it
 doesn't start and answer on its ports within ten seconds, the one before
 comes back, and `aera-gateway` says so.
+
+**The automatic update** (decided 9 Dec 2026):
+- `sudo aera-gateway auto-update --every HOURS` sets a timer (1 to 168 hours), first run 15 minutes after the Gateway starts.
+- At each run it calls `update-pi.sh --if-new`. When there is a newer release, it installs it as `update-pi.sh` does, every setting kept and the old gateway back if the new one doesn't answer. Otherwise it changes nothing.
+- `aera-gateway status` shows it.
+- `journalctl -u aera-gateway-autoupdate` shows what it did.
+- `--every` again changes the interval, and `--off` stops it.
+- In Docker a release is a new image, so update it with `docker compose pull && docker compose up -d`.
 
 ## mail: EMail's gateway
 
@@ -282,6 +291,18 @@ the same way, to be managed from the PCs and Macs:
 The same rules apply: no password, the home network only. What you copy
 in is the folder owner's, so the media server sees it as the rest.
 `--no-media` takes them off.
+
+**Time Machine for the Macs at home** (decided 10 Dec 2026):
+
+```
+sudo aera-gateway install ftp --timemachine /mnt/disk/timemachine --timemachine-size 500
+```
+
+- It makes the Gateway a backup disk for every Mac at home, behind a password (asked; the user is `timemachine`).
+- The folder must be on an ext4 disk, because Time Machine keeps extended attributes. FAT, exFAT and APFS are refused.
+- `--timemachine-size GB` is the most it may use: Time Machine removes the oldest backups to stay under it. Without it, the backups may fill the disk, and the install suggests a figure (the disk's free space less 10%).
+- On each Mac: System Settings > General > Time Machine > Add Backup Disk, and choose TimeMachine (user `timemachine` and the password). Bonjour (avahi-daemon, installed with it) announces Time Machine's share alone, so the Macs find it by themselves. If it isn't in the list: Finder > Go > Connect to Server, `smb://GATEWAY_IP/TimeMachine`, then Add Backup Disk again.
+- `--timemachine-password` sets a new password. `--no-timemachine` takes the share off and keeps the backups.
 
 ## web: EWeb's gateway
 

@@ -133,6 +133,30 @@ def final(answer):
     return int(head.split()[1]), head.decode(), body
 
 
+
+class NagleTest(unittest.TestCase):
+    def test_accepted_socket_has_nodelay(self):
+        """each answer at once (TCP_NODELAY on the accepted socket, EPDF's OK
+        of 9 Dec 2026): with Nagle a kept-open connection's answers waited
+        about 44 ms for the Atari's delayed ACK"""
+        from http.server import ThreadingHTTPServer
+        seen = []
+
+        class Probe(pdfgate.Handler):
+            def handle(self):
+                seen.append(self.connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY))
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Probe)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with socket.create_connection(srv.server_address, timeout=3) as c:
+                c.recv(1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(seen, [1])
+
 class Gate(unittest.TestCase):
     real = None
 

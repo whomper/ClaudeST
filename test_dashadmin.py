@@ -114,6 +114,33 @@ class RequestTest(unittest.TestCase):
             self.assertNotIn("-v", ap._option_string_actions, key)
 
 
+class AutoUpdateTest(unittest.TestCase):
+    """the automatic update from the admin pages (decided 9 Dec 2026):
+    aera-gateway auto-update --every HOURS, or --off, and nothing else"""
+
+    def test_taken_and_run(self):
+        r = dashadmin.request({"id": "ab12cd34", "do": "auto", "every": 12, "key": "web", "allow": ["x"]})
+        self.assertEqual(r, {"id": "ab12cd34", "do": "auto", "every": 12})
+        self.assertEqual(dashadmin.command(r, "/x/aera-gateway"), ["/x/aera-gateway", "auto-update", "--every", "12"])
+        r = dashadmin.request({"id": "ab12cd34", "do": "auto", "every": 0})
+        self.assertEqual(dashadmin.command(r, "/x/aera-gateway"), ["/x/aera-gateway", "auto-update", "--off"])
+
+    def test_refused(self):
+        for every in (None, -1, 169, 1000, "12", "12; reboot", True, 1.5, [12]):
+            with self.assertRaises(dashadmin.Bad, msg=repr(every)):
+                dashadmin.request({"id": "ab12cd34", "do": "auto", "every": every})
+
+    def test_the_installer_takes_it(self):
+        ag = installer()
+        for every in (1, 24, 168, 0):
+            argv = dashadmin.command(dashadmin.request({"id": "ab12cd34", "do": "auto", "every": every}),
+                                     "aera-gateway")
+            self.assertEqual(argv[:2], ["aera-gateway", "auto-update"])
+            self.assertEqual(argv[2:], ["--every", str(every)] if every else ["--off"])
+            self.assertTrue(ag.AUTO_HOURS[0] <= every <= ag.AUTO_HOURS[1] or every == 0)
+        self.assertEqual(ag.AUTO_HOURS[1], dashadmin.AUTO_MAX)
+
+
 class FilesTest(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="dashadmin-test.")

@@ -12,6 +12,7 @@ Languages page asks for its models:
     /var/lib/dashgate/admin/request.json   dashgate's, 8 KB at most:
         {"id": "HEX", "do": "log" | "restart" | "set", "key": "web",
          "allow": ["192.168.1.60"], "allow_local": false, "verbose": true}
+        or {"id": "HEX", "do": "auto", "every": 24}   (or "every": 0: off)
     /var/lib/dashgate-admin/result.json    this one's (root:dashgate 0640):
         {"id": "HEX", "ok": true, "text": "..."}
 
@@ -24,7 +25,9 @@ What it does, and nothing else:
     (who may connect, stations at home, every request logged), through
     the installer's own checks and what an update keeps; a gateway that
     doesn't answer afterwards has its settings before back. Ports stay as
-    they are: each Atari app has its own in its settings.
+    they are: each Atari app has its own in its settings;
+  - auto: aera-gateway auto-update --every HOURS (1-168), or --off (0): the
+    Gateway's own automatic update (decided 9 Dec 2026).
 
 The request is read as dashgate's own (not a link, its owner dashgate), is
 checked again here as if it came from anyone, and is gone once read. The
@@ -60,6 +63,7 @@ CHANGE = ("mail", "dav", "ftp", "web", "pdf", "translate", "radio", "update", "v
 LOCAL = ("dav", "ftp", "web", "radio", "update", "video")         # those with --allow-local
 VERBOSE = ("dav", "ftp", "web", "pdf", "translate", "radio", "update", "video", "backup",
            "dash")   # those with -v
+AUTO_MAX = 168                                # the automatic update: at most a week
 LOG_LINES = 200
 MAX_REQUEST = 8192
 MAX_TEXT = 64 << 10
@@ -108,6 +112,11 @@ def request(d):
     rid, do, key = d.get("id"), d.get("do"), d.get("key")
     if not isinstance(rid, str) or not re.fullmatch(r"[0-9a-f]{8,64}", rid):
         raise Bad("no id")
+    if do == "auto":
+        every = d.get("every")
+        if isinstance(every, bool) or not isinstance(every, int) or not (every == 0 or 1 <= every <= AUTO_MAX):
+            raise Bad("the automatic update's hours are 1 to %d, or 0 for off" % AUTO_MAX)
+        return {"id": rid, "do": "auto", "every": every}
     if key not in UNITS:
         raise Bad("no such service")
     out = {"id": rid, "do": do, "key": key}
@@ -131,6 +140,8 @@ def request(d):
 
 def command(req, installer=INSTALLER):
     """the one command a checked request runs"""
+    if req["do"] == "auto":
+        return [installer, "auto-update"] + (["--every", str(req["every"])] if req["every"] else ["--off"])
     key, unit = req["key"], UNITS[req["key"]] + ".service"
     if req["do"] == "log":
         return ["journalctl", "-u", unit, "-n", str(LOG_LINES), "--no-pager", "-q", "-o", "short-iso"]
@@ -146,7 +157,7 @@ def command(req, installer=INSTALLER):
 
 def handle(req, run=subprocess.run, installer=INSTALLER):
     """(ok, text) of a checked request"""
-    if req["do"] == "set" and not os.access(installer, os.X_OK):
+    if req["do"] in ("set", "auto") and not os.access(installer, os.X_OK):
         return False, "aera-gateway isn't at %s (update-pi.sh puts it there)" % installer
     try:
         r = run(command(req, installer), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

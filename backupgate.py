@@ -6,8 +6,8 @@
 EBackup backs up the folders and files of any Atari (an ST, STE, TT,
 Falcon or FireBee, under TOS, MiNT or MagiC) to the Gateway (decided 8 Dec
 2026). This keeps them: each backup set's versions in a folder of its own
-under the store, named at install (the Pi's SD card by default, a USB disk
-if given). A version is a folder of the files as they were; a file that
+under the store, named at install (the Gateway's own storage by default,
+another disk if given). A version is a folder of the files as they were; a file that
 did not change since the version before is a hard link to it there, so a
 version costs only what changed, and removing an old version frees only
 what no other version shares. Up to N versions are kept (the Atari sends
@@ -66,7 +66,7 @@ The store's layout:
     STORE/<atari>/<set>/.partial/                the backup under way
 
 The store is the folder --store names (the installer's recipe fills it
-in: /var/lib/backupgate on the SD card, or a folder on a USB disk), and
+in: /var/lib/backupgate by default, or a folder on another disk), and
 backupgate writes nowhere else. The disk may be shared with other uses (a
 Mac's Time Machine on a big USB disk): nothing outside the store is
 touched, and a put that would leave less than --reserve MB free on the
@@ -95,7 +95,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import aeragate
 
-VERSION = "1.0"
+VERSION = "1.2"
 
 PIECE_MAX = 1 << 20         # the most a put carries (the Atari sends 8 to 32 KB)
 LIST_MAX = 1 << 20          # the most a list piece carries
@@ -126,6 +126,34 @@ class Refused(Exception):
 # after another; this keeps two Ataris of the same name apart)
 _locks = {}
 _locks_lock = threading.Lock()
+
+# a backup's pieces, timed on the Gateway's side (said at its commit, or at the next begin when it was cut short):
+# how long they took to arrive, to be stored, and the Gateway's wait for the Atari between them. Counts and times
+# only, never a name (7.3)
+_times = {}
+_times_lock = threading.Lock()
+
+
+def times_add(key, nbytes, arriving, storing, waiting):
+    with _times_lock:
+        t = _times.setdefault(key, [0, 0, 0.0, 0.0, 0.0])
+        t[0] += 1
+        t[1] += nbytes
+        t[2] += arriving
+        t[3] += storing
+        t[4] += waiting
+
+
+def times_said(key, what):
+    """the backup's pieces in a line, and forgotten; "" when it had none"""
+    with _times_lock:
+        t = _times.pop(key, None)
+    if not t or not t[0]:
+        return ""
+    n, nbytes, arriving, storing, waiting = t
+    rate = " (%d KB/s while arriving)" % (nbytes / 1024 / arriving) if arriving > 0.05 else ""
+    return "%s: %d piece%s, %d KB: arriving %.1f s%s, stored %.1f s, waiting for the Atari %.1f s" % (
+        what, n, "" if n == 1 else "s", nbytes >> 10, arriving, rate, storing, waiting)
 
 
 def set_lock(atari, name):
@@ -255,7 +283,7 @@ def links_ok(store):
 
 
 def new_version_name(d):
-    """the time on the Pi's clock; where that isn't after the newest
+    """the time on the Gateway's clock; where that isn't after the newest
     version (two in a second, a clock put back), the newest's name and a
     count, so the names always sort as the versions came"""
     v = time.strftime("%Y-%m-%d_%H%M%S")
@@ -558,6 +586,10 @@ def query(path):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "backupgate/" + VERSION
+    # each answer goes out at once (TCP_NODELAY) and whole (answer(): one write): with Nagle on, a short answer
+    # waited for the Atari's delayed ACK, once a 32 KB piece; a client that delays its ACKs, as STinG may, went
+    # from 365 to over 700 KB/s on this computer's loopback (9 Dec 2026)
+    disable_nagle_algorithm = True
 
     def log_message(self, fmt, *args):
         # http.server's own errors: their text can hold the request line,
@@ -583,9 +615,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         if self.close_connection:
             self.send_header("Connection", "close")
-        self.end_headers()
+        # the headers and the body in one write, not two (end_headers' flush, then the body's)
+        self._headers_buffer.append(b"\r\n")
         if self.command != "HEAD":
-            self.wfile.write(body)
+            self._headers_buffer.append(body)
+        self.flush_headers()
 
     def who(self, q):
         a = q.get("a")
@@ -612,8 +646,15 @@ class Handler(BaseHTTPRequestHandler):
             body += b
         return body
 
+    def parse_request(self):
+        # the request's line is in: its time, for the pieces' times (times_add)
+        self.t_line = time.monotonic()
+        return super().parse_request()
+
     def serve(self, post):
         path, q = "-", {}
+        t_line = getattr(self, "t_line", time.monotonic())
+        waited = t_line - self.t_done if getattr(self, "t_done", None) else 0.0
         try:
             if not aeragate.client_ok(self.client_address[0], Config.allow):
                 self.close_connection = True
@@ -636,18 +677,28 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/v1/file" and not post:
                 self.send_file(q)
                 return
+            t_body = time.monotonic()
             if path in ("/v1/put", "/v1/list") and post:
                 fn = do_put if path == "/v1/put" else do_list
                 with set_lock(q.get("a"), q.get("s")):
                     status, out, note = fn(q, body)
+                if path == "/v1/put":
+                    times_add((q.get("a"), q.get("s")), len(body), t_body - t_line, time.monotonic() - t_body,
+                              waited)
             elif path in routes:
                 with set_lock(q.get("a"), q.get("s")):
                     status, out, note = routes[path](q)
+                if path in ("/v1/begin", "/v1/commit", "/v1/abort"):
+                    said = times_said((q.get("a"), q.get("s")),
+                                      "the backup before, cut short" if path == "/v1/begin" else "the backup")
+                    if said:
+                        aeragate.say("%s %s" % (self.who(q), said))
             else:
                 raise Refused(404, "backupgate: no such request\n")
             if note:
                 aeragate.say("%s %s" % (self.who(q), note))
             self.answer(status, out)
+            self.t_done = time.monotonic()
         except Refused as r:
             if Config.verbose or r.status >= 500:
                 aeragate.say("%s %s -> %d" % (self.who(q), path, r.status))

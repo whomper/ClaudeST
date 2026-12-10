@@ -349,7 +349,8 @@ class LibraryTest(unittest.TestCase):
         rows, resp = self.lines(f, "SITE SEARCH 0 50 sound chip")
         self.assertEqual(resp, "226 found 1")
         d = self.lib.doc("/Manuals/Atari ST Internals.pdf")
-        self.assertEqual(rows, ["%d\t1\t2\t2\t/Manuals/Atari ST Internals.pdf" % d["id"]])
+        self.assertEqual(rows, ["%d\t1\t2\t2\t/Manuals/Atari ST Internals.pdf\tthe \x02sound\x03 \x02chip\x03 yamaha"
+                                % d["id"]])     # (the sixth field: the snippet, matches between STX and ETX)
         rows, resp = self.lines(f, "SITE SEARCH 0 50 the")
         self.assertEqual(resp, "226 found 2")
         rows, resp = self.lines(f, "SITE SEARCH 1 1 the")
@@ -774,7 +775,8 @@ class LibraryTest(unittest.TestCase):
         self.assertNotIn("AERA.", row["Drawing.png"])
         self.assertNotIn("AERA.kind", self.lines(f, "MLSD /")[0][-1])          # (a PDF: no kind fact)
         rows, resp = self.lines(f, "SITE SEARCH 0 50 harbour")
-        self.assertEqual((resp, rows), ("226 found 1", ["%d\t1\t1\t1\t/Photos/Harbour at dusk.jpg" % d["id"]]))
+        self.assertEqual((resp, rows), ("226 found 1", ["%d\t1\t1\t1\t/Photos/Harbour at dusk.jpg\t\x02Harbour\x03 at dusk.jpg"
+                                                            % d["id"]]))
         self.assertEqual(self.get(f, "RETR /Photos/Harbour at dusk.jpg"), photo)
         f.sendcmd("SITE VARIANT pages=mono&photos=jpeg")
         prelim, final = self.ask(f, "SITE PREPARE /Photos/Harbour at dusk.jpg")
@@ -1087,6 +1089,146 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(len(os.listdir(trash)), 7)
         self.store(f, "/New.pdf", pdf("new"), 0)                           # (nothing replaced: nothing kept)
         self.assertEqual(len(os.listdir(trash)), 7)
+
+    # ---- the Library window (EPDF's LIBRARY.md, option B)
+    def facts(self, line):
+        return dict(kv.split("=", 1) for kv in line.split("; ", 1)[0].split(";") if kv)
+
+    def test_window_facts_and_sort(self):
+        f = self.ftp()
+        rows, _ = self.lines(f, "MLSD /Manuals")
+        self.assertEqual(len(rows), 2)
+        for r in rows:
+            facts = self.facts(r)
+            self.assertRegex(facts["AERA.added"], r"^\d{14}$")
+            self.assertEqual(facts["AERA.state"], "ready")          # (the variant original: the master)
+            self.assertTrue(r.split("; ", 1)[0].endswith(";AERA.added=%s;AERA.state=ready" % facts["AERA.added"]),
+                            r)                                      # (new facts at the end)
+        self.assertIn("AERA.added*;AERA.state*;", f.sendcmd("FEAT"))
+        f.sendcmd("SITE VARIANT pages=mono")
+        rows, _ = self.lines(f, "MLSD /Manuals")
+        self.assertNotIn("AERA.state", rows[0])                     # (not made for this variant yet)
+        self.ask(f, "SITE PREPARE /Manuals/Profibuch.pdf")
+        rows, _ = self.lines(f, "MLSD /Manuals")
+        self.assertEqual([self.facts(r).get("AERA.state") for r in rows], [None, "ready"])
+        f.sendcmd("SITE SORT state")
+        self.assertEqual([r.split("; ", 1)[1] for r in self.lines(f, "MLSD /Manuals")[0]],
+                         ["Profibuch.pdf", "Atari ST Internals.pdf"])
+        self.put("Manuals/Big.pdf", pdf("1", "2", "3"))
+        self.lib.scan()
+        self.lib.index_waiting()
+        self.assertEqual(f.sendcmd("SITE SORT pages desc"), "200 sorted by pages")
+        self.assertEqual([r.split("; ", 1)[1] for r in self.lines(f, "MLSD /Manuals")[0]],
+                         ["Big.pdf", "Atari ST Internals.pdf", "Profibuch.pdf"])
+        f.sendcmd("SITE SORT added desc")
+        self.assertEqual(self.lines(f, "MLSD /Manuals")[0][0].split("; ", 1)[1], "Big.pdf")
+        with self.assertRaises(ftplib.error_perm):
+            f.sendcmd("SITE SORT colour")
+
+    def test_find_title(self):
+        f = self.ftp()
+        self.put("Manuals/Café manual.pdf", pdf("coffee"))
+        self.put("Notes.txt", b"not a document")
+        self.lib.scan()
+        self.lib.index_waiting()
+        rows, resp = self.lines(f, "SITE FIND TITLE 0 50")              # (All documents)
+        self.assertEqual(resp, "226 found 4 ready 4")
+        self.assertEqual(sorted(r.split("; ", 1)[1] for r in rows),
+                         ["Letter.pdf", "Manuals/Atari ST Internals.pdf", "Manuals/Café manual.pdf",
+                          "Manuals/Profibuch.pdf"])
+        rows, resp = self.lines(f, "SITE FIND TITLE 0 50 atari int")    # (the last word a prefix)
+        self.assertEqual((resp, [r.split("; ", 1)[1] for r in rows]),
+                         ("226 found 1 ready 1", ["Manuals/Atari ST Internals.pdf"]))
+        self.assertEqual(self.lines(f, "SITE FIND TITLE 0 50 in atari")[1], "226 found 0 ready 0")  # (only the last)
+        self.assertEqual(self.lines(f, "SITE FIND TITLE 0 50 CAFE MAN")[1], "226 found 1 ready 1")  # (case, accents)
+        f.cwd("/Manuals")
+        rows, resp = self.lines(f, "SITE FIND TITLE 1 1")
+        self.assertEqual((resp, len(rows)), ("226 found 3 ready 3", 1))
+        self.assertNotIn("/", rows[0].split("; ", 1)[1])                # (the path from here)
+        f.sendcmd("SITE VARIANT pages=mono")
+        self.assertEqual(self.lines(f, "SITE FIND TITLE 0 50")[1], "226 found 3 ready 0")
+        with self.assertRaises(ftplib.error_perm):
+            f.sendcmd("SITE FIND TITLE x 50")
+
+    def test_find_recent(self):
+        f = self.ftp()
+        self.assertEqual(self.lines(f, "SITE FIND RECENT 0 50"), ([], "226 found 0"))
+        self.get(f, "RETR /Letter.pdf")
+        time.sleep(0.01)
+        self.get(f, "RETR /Manuals/Profibuch.pdf")
+        rows, resp = self.lines(f, "SITE FIND RECENT 0 50")
+        self.assertEqual((resp, [r.split("; ", 1)[1] for r in rows]),
+                         ("226 found 2", ["Manuals/Profibuch.pdf", "Letter.pdf"]))
+        f.cwd("/Manuals")
+        self.assertEqual(self.lines(f, "SITE FIND RECENT 0 50")[1], "226 found 1")
+
+    def test_prepare_later(self):
+        f = self.ftp()
+        f.sendcmd("SITE VARIANT pages=mono")
+        self.assertEqual(f.sendcmd("SITE PREPARE LATER /Manuals/Profibuch.pdf"), "200 queued")   # (at once)
+        self.assertEqual(self.facts(f.sendcmd("MLST /Manuals/Profibuch.pdf").splitlines()[1])["AERA.state"],
+                         "making")
+        for _ in range(100):
+            if "AERA.state=ready" in f.sendcmd("MLST /Manuals/Profibuch.pdf"):
+                break
+            time.sleep(0.1)
+        self.assertIn("AERA.state=ready", f.sendcmd("MLST /Manuals/Profibuch.pdf"))
+        self.assertEqual(len(self.aerapdf_runs()), 1)
+        self.assertRegex(self.ask(f, "SITE PREPARE /Manuals/Profibuch.pdf")[1], r"^200 ready")   # (from the cache)
+        self.assertEqual(len(self.aerapdf_runs()), 1)
+        self.put("Locked.pdf", pdf("the vault plan", extra="LOCKED: pw\n"))
+        self.lib.scan()
+        self.lib.index_waiting()
+        self.assertIn("AERA.state=locked", f.sendcmd("MLST /Locked.pdf"))
+        with self.assertRaises(ftplib.error_temp) as e:
+            f.sendcmd("SITE PREPARE LATER /Locked.pdf")
+        self.assertEqual(str(e.exception), "450 protected: the password comes with PREPARE")
+        with self.assertRaises(ftplib.error_perm):
+            f.sendcmd("SITE PREPARE LATER /Nothing.pdf")
+
+    def trash(self, f):
+        return [r.split("\t") for r in self.lines(f, "SITE TRASH LIST 0 50")[0]]
+
+    def test_trash_list_restore_empty(self):
+        f = self.ftp()
+        letter = self.lib.doc("/Letter.pdf")
+        f.delete("/Letter.pdf")
+        (row,), resp = self.trash(f), self.lines(f, "SITE TRASH LIST 0 50")[1]
+        self.assertEqual(resp, "226 found 1")
+        self.assertEqual(row[1:3] + row[4:], [str(letter["id"]), "1", "1", str(len(pdf("dear friend"))),
+                                              "/Letter.pdf"])
+        self.assertRegex(row[3], r"^\d{14}$")
+        self.assertEqual(self.get(f, "RETR /.aera/trash/" + row[0]), pdf("dear friend"))    # (looked at first)
+        with self.assertRaises(ftplib.error_perm):
+            self.get(f, "RETR /.aera/trash/../library.db")
+        self.store(f, "/Letter.pdf", pdf("another letter"), 0)              # (a new document there meanwhile)
+        self.assertEqual(f.sendcmd("SITE TRASH RESTORE " + row[0]),
+                         "226 restored %d 2 /Letter 2.pdf" % letter["id"])  # (its id, a new version)
+        self.assertEqual(self.lib.doc("/Letter 2.pdf")["id"], letter["id"])
+        self.assertNotEqual(self.lib.doc("/Letter.pdf")["id"], letter["id"])   # (a new id, never the deleted one's)
+        self.assertEqual(self.lines(f, "SITE SEARCH 0 50 dear")[1], "226 found 1")    # (indexed again)
+        # a replaced master: restored over the one there, which goes to the trash in its turn
+        d = self.lib.doc("/Manuals/Profibuch.pdf")
+        self.store(f, "/Manuals/Profibuch.pdf", pdf("ein neues Buch"), 1)
+        (row,) = self.trash(f)
+        self.assertEqual(row[1:3] + row[6:], [str(d["id"]), "1", "/Manuals/Profibuch.pdf"])
+        self.assertEqual(f.sendcmd("SITE TRASH RESTORE " + row[0]),
+                         "226 restored %d 3 /Manuals/Profibuch.pdf" % d["id"])
+        with open(os.path.join(self.root, "Manuals", "Profibuch.pdf"), "rb") as g:
+            self.assertEqual(g.read(), pdf("ein Buch", "the GEMDOS calls"))
+        (row,) = self.trash(f)
+        self.assertEqual(row[1:3], [str(d["id"]), "2"])
+        # a folder
+        f.rmd("/Manuals")
+        self.assertEqual(len(self.trash(f)), 2)
+        name = [r[0] for r in self.trash(f) if r[6] == "/Manuals"][0]
+        self.assertEqual(f.sendcmd("SITE TRASH RESTORE " + name), "226 restored 0 0 /Manuals")
+        self.assertIsNotNone(self.lib.doc("/Manuals/Atari ST Internals.pdf"))
+        with self.assertRaises(ftplib.error_perm):
+            f.sendcmd("SITE TRASH RESTORE nothing like it")
+        self.assertEqual(f.sendcmd("SITE TRASH EMPTY"), "226 emptied 1")
+        self.assertEqual(self.lines(f, "SITE TRASH LIST 0 50"), ([], "226 found 0"))
+        self.assertEqual(os.listdir(os.path.join(self.root, ".aera", "trash")), [])
 
     # ---- editing
     def test_edit(self):

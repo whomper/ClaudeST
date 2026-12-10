@@ -16,6 +16,7 @@ import io
 import os
 import shutil
 import socket
+import socketserver
 import subprocess
 import tempfile
 import threading
@@ -243,6 +244,35 @@ def gateway(state, allow=None, allow_local=True, cafile=None, pasv=None):
     srv.cfg = eftpgate.Config(a)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, srv.server_address[1]
+
+
+class NagleTest(unittest.TestCase):
+    def test_control_socket_has_nodelay(self):
+        """each reply at once (TCP_NODELAY on the control connection): with
+        Nagle, a 226 after a 150 waited about 44 ms for a delayed ACK"""
+        seen = []
+
+        class Probe(eftpgate.Session):
+            def setup(self):
+                socketserver.StreamRequestHandler.setup(self)
+                seen.append(self.connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY))
+
+            def handle(self):
+                pass
+
+            def finish(self):
+                socketserver.StreamRequestHandler.finish(self)
+
+        srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Probe)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with socket.create_connection(srv.server_address, timeout=3) as c:
+                c.recv(1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(seen, [1])
 
 
 class Base(unittest.TestCase):

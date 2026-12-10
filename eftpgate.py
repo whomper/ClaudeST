@@ -610,6 +610,10 @@ private = aeragate.is_private
 class Session(library.LibraryCommands, socketserver.StreamRequestHandler):
     """one Atari's FTP conversation"""
     timeout = 900          # an idle line goes after 15 minutes
+    # each reply at once (TCP_NODELAY): a 150 and the 226 after it are two
+    # writes with nothing from EFTP between them, and with Nagle the 226
+    # waited for the Atari's delayed ACK, about 44 ms a listing or a file
+    disable_nagle_algorithm = True
 
     def setup(self):
         super().setup()

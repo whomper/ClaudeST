@@ -89,6 +89,7 @@ class Config:
     docker = False                      # in the Docker image (under its systemd, as on a Pi)
     container_file = "/run/systemd/container"
     units = "/etc/systemd/system"
+    smb_conf = "/etc/samba/smb.conf"
     models = "/opt/translategate/models"
     opt = HERE
     proc = "/proc"
@@ -357,6 +358,30 @@ def languages():
     return out
 
 
+def auto_update():
+    """the Gateway's automatic update: every N hours, or None (off)"""
+    try:
+        with open(os.path.join(Config.units, "aera-gateway-autoupdate.timer")) as f:
+            m = re.search(r"^OnUnitActiveSec=(\d+)h$", f.read(), re.M)
+    except OSError:
+        return None
+    return int(m.group(1)) if m else None
+
+
+def timemachine():
+    """Time Machine's share: (folder, GB or None), or None (off)"""
+    try:
+        with open(Config.smb_conf) as f:
+            conf = f.read()
+    except OSError:
+        return None
+    m = re.search(r"^\[TimeMachine\]\n   comment = AERA Time Machine\n   path = ([^\n]+)$", conf, re.M)
+    if not m:
+        return None
+    g = re.search(r"^   fruit:time machine max size = (\d+)G$", conf[m.end():], re.M)
+    return m.group(1), int(g.group(1)) if g else None
+
+
 def settings(found):
     allow, local, mail, browser, backend = [], False, [], None, None
     for key, s in found.items():
@@ -373,7 +398,9 @@ def settings(found):
         if key == "claude" and o.get("--backend"):
             backend = o["--backend"][-1]
     return {"allow": allow, "allow_local": local, "mail": mail, "browser": browser,
-            "languages": languages() if "translate" in found else [], "claude": backend}
+            "languages": languages() if "translate" in found else [], "claude": backend,
+            "auto_update": None if Config.docker else auto_update(),
+            "timemachine": timemachine() if "ftp" in found else None}
 
 
 def ports(key, args):
@@ -687,6 +714,13 @@ def part_settings(d):
             add("Translate", ", ".join(s["languages"]) or "no languages yet")
         if s["claude"]:
             add("ClaudeST", {"claudeai": "claude.ai", "api": "the Anthropic API"}.get(s["claude"], s["claude"]))
+        if have.get("ftp"):
+            tm = s.get("timemachine")
+            add("Time Machine", ("%s, up to %d GB" % tm if tm[1] else "%s, no limit" % tm[0]) if tm else "off",
+                bool(tm))
+        if not d["gateway"].get("where") == "container":
+            n = s.get("auto_update")
+            add("Automatic update", ("every %d hours" % n if n != 1 else "every hour") if n else "off")
         add("The log", "who connected where, never contents")
     return '<dl id="settings">%s</dl>' % "".join(out)
 
@@ -996,6 +1030,9 @@ FILES = {"/dash.css": ("text/css; charset=utf-8", CSS), "/dash.js": ("text/javas
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "dashgate/" + VERSION
     protocol_version = "HTTP/1.1"
+    # an answer's head and body go out at once: with Nagle, a kept-open
+    # connection's every answer waited for the browser's delayed ACK
+    disable_nagle_algorithm = True
     stats = None
 
     def log_message(self, fmt, *args):
@@ -1237,6 +1274,27 @@ def login_body(msg=""):
             % ('<p class="lost">%s</p>' % esc(msg) if msg else ""))
 
 
+def auto_card(csrf, said=None):
+    """the automatic update, on the admin pages' first page: its hours, or off"""
+    if Config.docker:
+        return ""
+    n = auto_update()
+    now = ("on, every %d hours" % n if n != 1 else "on, every hour") if n else "off"
+    result = ""
+    if said:
+        result = '<pre class="mono small">%s</pre>' % esc(said[1]) if said[1] else ""
+        result = '<p>%s</p>%s' % ("Done." if said[0] else "It didn't work.", result)
+    off = ('<form method="post" action="/auto" class="inline"><input type="hidden" name="csrf" value="%s">'
+           '<input type="hidden" name="every" value="0"><button class="btn" type="submit">Turn off</button></form>'
+           % esc(csrf)) if n else ""
+    return ('<section class="card"><h2>Automatic update</h2><p>Now: %s.</p><p class="small muted">The Gateway '
+            'looks for a new release this often, and installs it with every setting kept; when there is '
+            'nothing new it changes nothing.</p>%s<form method="post" action="/auto"><input type="hidden" '
+            'name="csrf" value="%s"><label>Every <input type="number" name="every" min="1" max="%d" value="%d" '
+            'size="4"> hours</label> <button class="btn" type="submit">Save</button></form> %s</section>'
+            % (esc(now), result, esc(csrf), dashadmin.AUTO_MAX, n or 24, off))
+
+
 def admin_index(d):
     rows = []
     for s in d["services"]:
@@ -1319,6 +1377,9 @@ def service_body(key, d, found, sess, log, said):
 class AdminHandler(http.server.BaseHTTPRequestHandler):
     server_version = "dashgate/" + VERSION
     protocol_version = "HTTP/1.1"
+    # an answer's head and body go out at once: with Nagle, a kept-open
+    # connection's every answer waited for the browser's delayed ACK
+    disable_nagle_algorithm = True
     stats = None
     admin = None
 
@@ -1374,8 +1435,11 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
         found, started = from_systemd(), None
         d = status(self.stats, self.headers.get("Host", ""), found, started)
         if path == "/":
+            said, sess["said"] = sess.get("said"), None
+            said = said if said and said[0] == "auto" else None
             return self.send(200, admin_page("AERA-Gateway admin", "Each service's statistics, settings and log",
-                                             admin_index(d), sess["csrf"]))
+                                             admin_index(d) + auto_card(sess["csrf"], said and said[1:]),
+                                             sess["csrf"]))
         m = re.fullmatch(r"/s/([a-z]+)", path)
         if not m or m.group(1) not in BY_KEY or m.group(1) not in found:
             return self.send(404, "dashgate: no such page\n", "text/plain; charset=utf-8")
@@ -1432,6 +1496,16 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
         if path == "/logout":
             self.admin.sign_out(token)
             return self.go("/", "aera_admin=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0")
+        if path == "/auto" and not Config.docker:
+            try:
+                req = {"do": "auto", "every": int(f.get("every", ""))}
+                ok, text = self.admin.ask(req, wait=30.0)
+            except (ValueError, dashadmin.Bad) as e:
+                ok, text = False, ("the hours are 1 to %d" % dashadmin.AUTO_MAX if isinstance(e, ValueError)
+                                   else str(e))
+            say("%s set the automatic update: %s" % (self.ip(), "done" if ok else "it didn't work"))
+            sess["said"] = ("auto", ok, text)
+            return self.go("/")
         m = re.fullmatch(r"/s/([a-z]+)", path)
         if not m or m.group(1) not in BY_KEY:
             return self.send(404, "dashgate: no such page\n", "text/plain; charset=utf-8")
