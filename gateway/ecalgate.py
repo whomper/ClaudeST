@@ -232,6 +232,10 @@ UP = Upstream()
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # each answer at once: it goes out as two writes (the head, then the
+    # body), and with Nagle on a kept-open connection's second write waited
+    # for the Atari's delayed ACK, about 44 ms a request (0.2 ms without)
+    disable_nagle_algorithm = True
     server_version = "ecalgate/" + VERSION
 
     where = "-"             # the server a request goes to, for the log

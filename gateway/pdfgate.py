@@ -193,6 +193,9 @@ def limits(pid):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "pdfgate/" + VERSION
+    # each answer's head at once (TCP_NODELAY): with Nagle the body, or a
+    # kept-open connection's next answer, waited for the Atari's delayed ACK
+    disable_nagle_algorithm = True
     timeout = 120                       # a connection silent this long is closed
 
     def log_message(self, fmt, *args):

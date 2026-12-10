@@ -167,6 +167,10 @@ class Gate(unittest.TestCase):
         # the log: who and how many, never a file's or a set's name
         self.assertTrue(any("backed up: 4 files" in l for l in LOG), LOG)
         self.assertFalse(any("BUDGET" in l or "Documents" in l for l in LOG), LOG)
+        # and the pieces' times: how many, how long arriving, stored, and the wait for the Atari between them
+        # (pieces of 8 KB: BUDGET.XLS in 9, NOTES.DOC, EMPTY.TXT and the letter in one each)
+        self.assertTrue(any("the backup: 12 pieces, 68 KB: arriving " in l and "waiting for the Atari" in l
+                            for l in LOG), LOG)
 
     def test_unchanged_files_are_shared_and_deleted_ones_kept(self):
         a, s = "ST", "Shared"
@@ -228,6 +232,17 @@ class Gate(unittest.TestCase):
         self.assertEqual(out, b"EBACKUP 1 partial 0\n")
         self.req("POST", "/v1/abort?" + q(a=a, s=s), b"")
 
+    def test_a_backup_cut_short_has_its_times_said_at_the_next_begin(self):
+        a, s = "Falcon", "Cut"
+        self.assertEqual(self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")[0], 200)
+        st, out, _ = self.req("POST", "/v1/put?" + q(a=a, s=s, p="C:\\X", off=0, size=20000, date=0, time=0,
+                                                       attr=0), bytes(8192))
+        self.assertEqual((st, out), (200, b"at 8192\n"))
+        LOG.clear()
+        self.assertEqual(self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")[0], 200)
+        self.assertTrue(any("the backup before, cut short: 1 piece, 8 KB" in l for l in LOG), LOG)
+        self.assertFalse(any("Cut" in l or "C:\\X" in l for l in LOG), LOG)
+
     def test_a_backup_cut_short_goes_on(self):
         a, s = "Falcon", "Resume"
         data = os.urandom(30000)
@@ -246,6 +261,47 @@ class Gate(unittest.TestCase):
         self.assertEqual(st, 400)       # no crc on the last piece
         self.assertEqual(self.put_file(a, s, "C:\\HALF.BIN", data, 1, 1, 0), (200, b"safe\n"))
         self.req("POST", "/v1/abort?" + q(a=a, s=s), b"")
+
+    def test_answers_go_out_at_once(self):
+        """each answer whole and at once (TCP_NODELAY, one write): a client that delays its ACKs, as STinG may, and
+        sends each request in one write, waited Linux's 40 ms delayed ACK on every piece while backupgate wrote
+        the headers and the body apart with Nagle on (9 Dec 2026)"""
+        import socket
+        import time
+        self.assertTrue(backupgate.Handler.disable_nagle_algorithm)
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        quick = getattr(socket, "TCP_QUICKACK", None)
+        f = s.makefile("rb")
+
+        def post(path, body):
+            if quick is not None:
+                s.setsockopt(socket.IPPROTO_TCP, quick, 0)      # ACKs delayed, as a slow stack's
+            s.sendall(b"POST %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s"
+                      % (path.encode(), len(body), body))
+            status = int(f.readline().split()[1])
+            n = 0
+            while True:
+                line = f.readline()
+                if line in (b"\r\n", b""):
+                    break
+                if line.lower().startswith(b"content-length:"):
+                    n = int(line.split(b":")[1])
+            return status, f.read(n)
+
+        try:
+            self.assertEqual(post("/v1/begin?" + q(a="Fast", s="Big"), b"")[0], 200)
+            piece, n = bytes(32768), 20
+            t = time.time()
+            for i in range(n):
+                st, out = post("/v1/put?" + q(a="Fast", s="Big", p="C:\\BIG.DAT", off=i * len(piece),
+                                              size=(n + 1) * len(piece), date=0, time=0, attr=0), piece)
+                self.assertEqual((st, out), (200, b"at %d\n" % ((i + 1) * len(piece))))
+            ms = (time.time() - t) * 1000 / n
+        finally:
+            f.close()
+            s.close()
+        # with Nagle on it was 40 ms or more a piece; now a few
+        self.assertLess(ms, 20, "%.1f ms a piece" % ms)
 
     def test_paths_and_names_are_checked(self):
         bad = ["..\\X", "C:\\..\\X", "C:\\A\\..\\..\\X", "C:\\", "C:X", "C:\\A\\\\B", "C:\\A/B", "1:\\X",

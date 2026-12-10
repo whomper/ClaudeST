@@ -284,6 +284,29 @@ class LogTest(ProxyTest):
 
 
 
+class NagleTest(unittest.TestCase):
+    def test_accepted_socket_has_nodelay(self):
+        """each answer at once (TCP_NODELAY on the accepted socket): with
+        Nagle a kept-open connection's answers each waited about 44 ms for
+        the Atari's delayed ACK"""
+        seen = []
+
+        class Probe(ecalgate.Handler):
+            def handle(self):
+                seen.append(self.connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY))
+
+        gw = ThreadingHTTPServer(("127.0.0.1", 0), Probe)
+        threading.Thread(target=gw.serve_forever, daemon=True).start()
+        try:
+            with socket.create_connection(("127.0.0.1", gw.server_address[1]), timeout=5) as s:
+                s.recv(1)
+        finally:
+            gw.shutdown()
+            gw.server_close()
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen[0])
+
+
 class ThroughAProxy(unittest.TestCase):
     """HTTPS_PROXY: the proxy dials the server, so ecalgate checks the home
     network itself first (7.3): a feed on it is refused without

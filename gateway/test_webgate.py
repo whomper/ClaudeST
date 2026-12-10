@@ -85,6 +85,62 @@ DOCS = {
 }
 
 
+def heard(said, text, seconds=3):
+    """wait for webgate's log line: it is said on the server's thread after
+    the answer is sent, so a test that reads the answer may be there first"""
+    for _ in range(int(seconds / 0.02)):
+        if any(text in s for s in said):
+            return True
+        time.sleep(0.02)
+    return False
+
+
+
+class LiveNumberTest(unittest.TestCase):
+    def test_one_tenth_two_pages(self):
+        """two live view pages in one tenth of a second (without Nagle's
+        waits): each its own picture's number, so that the second's
+        shot.jpg is the screen now, not the first one's kept picture"""
+        with unittest.mock.patch.dict(webgate.LIVE, clear=True), \
+                unittest.mock.patch.object(webgate.time, "time", lambda: 1796839888.42):
+            a, b = webgate.live_n(), webgate.live_n()
+        self.assertEqual(a, 17968398884)
+        self.assertEqual(b, a + 1)
+        with unittest.mock.patch.dict(webgate.LIVE, clear=True):
+            later = webgate.live_n()
+        self.assertGreater(later, b)        # the time again once it is past
+
+class NagleTest(unittest.TestCase):
+    """each answer at once: with Nagle on, a kept-open connection's answers
+    (head and body, two writes) each waited about 44 ms for a delayed ACK"""
+
+    def test_no_nagle(self):
+        for handler in (webgate.Handler, webgate.ExtHandler):
+            seen = []
+
+            class Probe(handler):
+                def setup(self):
+                    super().setup()
+                    seen.append(self.connection.getsockopt(
+                        socket.IPPROTO_TCP, socket.TCP_NODELAY))
+                    self.close_connection = True
+
+                def handle(self):
+                    pass
+
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), Probe)
+            srv.daemon_threads = True
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                with socket.create_connection(srv.server_address, timeout=3) as c:
+                    c.recv(1)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+            self.assertEqual(len(seen), 1, handler.__name__)
+            self.assertTrue(seen[0], handler.__name__)
+
+
 class Upstream(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     seen = []
@@ -1380,6 +1436,7 @@ class SnapshotTest(unittest.TestCase):
                              {"X-Gateway-Snapshot": "1", "Referer": "https://example.com/forum/",
                               "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
                               "Cookie": "member=7; cf_clearance=abc"})
+            self.assertTrue(heard(said, "a form, through the browser"))
         t.join()
         self.assertEqual(r.status, 200)
         w = seen[0]
@@ -1565,6 +1622,7 @@ class PressTest(unittest.TestCase):
                 {"path": "1.2", "tag": "<script>", "html": "<p>a bad name</p>"},
                 {"path": "1.3.1", "tag": "li", "html": "<li>two</li>"}]},
                 headers={"Cookie": "member=7; cf_clearance=abc"})
+            self.assertTrue(heard(said, "a press:"))
         self.assertEqual(w["press"], {"page": "ab12-cd", "el": 3})
         self.assertEqual(w["url"], "")
         self.assertEqual(w["cookies"], [{"name": "member", "value": "7"}])

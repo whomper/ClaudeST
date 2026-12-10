@@ -36,6 +36,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+import unicodedata
 
 import word as wordmod
 
@@ -67,6 +68,10 @@ VARIANT_OPTIONS = ("pages", "photos", "pictures", "page_width", "picture_width",
 
 
 LOCKED = "locked"                # Tools.index: a PDF that needs a password
+LIST_MOST = 50                  # lines a request at most (SITE SEARCH, FIND, TRASH LIST)
+RECENT_MOST = 50                # SITE FIND RECENT: the last documents opened
+STATES = ("ready", "making", "locked")    # AERA.state, in SITE SORT state's order
+DOC_COLS = "id, path, size, mtime, version, pages, title, kind, plain, locked, conv, added, opened"
 
 
 class Watcher:
@@ -253,6 +258,15 @@ class Library:
                 self.db.execute("ALTER TABLE docs ADD COLUMN conv INTEGER DEFAULT 0")
             if "locked" not in cols:
                 self.db.execute("ALTER TABLE docs ADD COLUMN locked INTEGER DEFAULT 0")   # (needs a password)
+            if "added" not in cols:     # (AERA.added: its id's first store; known before as its time)
+                self.db.execute("ALTER TABLE docs ADD COLUMN added REAL")
+            if "opened" not in cols:    # (SITE FIND RECENT: its last RETR)
+                self.db.execute("ALTER TABLE docs ADD COLUMN opened REAL")
+            self.db.execute("UPDATE docs SET added = mtime WHERE added IS NULL")
+            # (what the trash holds: a replaced master or a deleted document,
+            # by its name in .aera/trash; SITE TRASH, decided 3 Dec 2026)
+            self.db.execute("CREATE TABLE IF NOT EXISTS trash (file TEXT PRIMARY KEY, doc INTEGER, version INTEGER, "
+                            "at REAL, pages INTEGER, size INTEGER, path TEXT, added REAL)")
             for doc, vp in self.db.execute("SELECT id, path FROM docs WHERE plain = 1").fetchall():
                 if self.is_document(os.path.join(self.root, vp.lstrip("/")), pdf=False):
                     # (a plain file before 3 Dec 2026, or before LibreOffice was here)
@@ -264,6 +278,11 @@ class Library:
         self.unsettled = False          # the last check left a file still being copied
         self.watcher = Watcher.make()
         self.dirs = []                  # the folders the last check saw
+        self.making = {}                # (id, version, variant key) -> how many are making it (AERA.state)
+        self.later = []                 # SITE PREPARE LATER's queue: (id, version, options)
+        self.later_go = threading.Condition(self.lock)
+        self.worker = None
+        self.titles = {}                # path -> its name's words (SITE FIND TITLE)
 
     def word_on(self):
         """Word files are documents here: aera-word is installed"""
@@ -355,8 +374,9 @@ class Library:
                         unsettled = True        # (still being copied: taken once it holds still)
                         continue
                     if k is None:
-                        self.db.execute("INSERT INTO docs (path, size, mtime, plain) VALUES (?, ?, ?, ?)",
-                                        (vp, size, mtime, 0 if pdf else 1))
+                        self.db.execute("INSERT INTO docs (id, path, size, mtime, plain, added) "
+                                        "VALUES (?, ?, ?, ?, ?, ?)",
+                                        (self.new_id(), vp, size, mtime, 0 if pdf else 1, time.time()))
                     elif (k[1], k[2]) != (size, mtime):
                         self.db.execute("UPDATE docs SET size = ?, mtime = ?, version = version + 1, "
                                         "indexed = 0, conv = 0 WHERE id = ?", (size, mtime, k[0]))
@@ -428,6 +448,13 @@ class Library:
         t.start()
         t.join(LOGIN_WAIT)
 
+    def new_id(self):
+        """an id no document has had that the trash still knows (under the
+        lock): a restore takes its own back"""
+        a = self.db.execute("SELECT max(id) FROM docs").fetchone()[0] or 0
+        b = self.db.execute("SELECT max(doc) FROM trash").fetchone()[0] or 0
+        return max(a, b) + 1
+
     def forget(self, doc):
         self.db.execute("DELETE FROM versions WHERE doc = ?", (doc,))     # (its files stay in the trash)
         self.db.execute("DELETE FROM docs WHERE id = ?", (doc,))
@@ -442,14 +469,12 @@ class Library:
         """the index's row for a path or an id: a dict, or None"""
         with self.lock:
             if doc_id is not None:
-                r = self.db.execute("SELECT id, path, size, mtime, version, pages, title, kind, plain, locked, conv FROM docs "
-                                    "WHERE id = ?", (doc_id,)).fetchone()
+                r = self.db.execute("SELECT %s FROM docs WHERE id = ?" % DOC_COLS, (doc_id,)).fetchone()
             else:
-                r = self.db.execute("SELECT id, path, size, mtime, version, pages, title, kind, plain, locked, conv FROM docs "
-                                    "WHERE path = ?", (norm(vpath),)).fetchone()
+                r = self.db.execute("SELECT %s FROM docs WHERE path = ?" % DOC_COLS, (norm(vpath),)).fetchone()
         if r is None:
             return None
-        return dict(zip(("id", "path", "size", "mtime", "version", "pages", "title", "kind", "plain", "locked", "conv"), r))
+        return dict(zip(DOC_COLS.split(", "), r))
 
     # ---- the index's text
     def index_one(self, doc):
@@ -579,8 +604,10 @@ class Library:
 
     # ---- searching
     def search(self, folder, words, start, count):
-        """(total, [(id, version, pages, best page, path)]), best first, in
-        folder and the folders under it"""
+        """(total, [(id, version, pages, best page, path, snippet)]), best
+        first, in folder and the folders under it. The snippet: about 12
+        words around the best page's best match, each matched word between
+        STX and ETX, an ellipsis where it was cut (EPDF's LIBRARY.md)"""
         q = fts_query(words)
         if not q:
             return 0, []
@@ -602,8 +629,230 @@ class Library:
             out = []
             for doc in ranked[start:start + count]:
                 d = self.doc(doc_id=doc)
-                out.append((d["id"], d["version"], d["pages"] or 0, page.get(doc, (0, 1))[1], d["path"]))
+                pg = page.get(doc, (0, 0))[1]
+                r = self.db.execute("SELECT snippet(text, -1, char(2), char(3), '\u2026', 12) FROM text "
+                                    "WHERE text MATCH ? AND doc = ? AND page = ?", (q, doc, pg)).fetchone()
+                snip = re.sub(r"[\t\r\n]", " ", r[0]) if r and r[0] else ""
+                out.append((d["id"], d["version"], d["pages"] or 0, pg or 1, d["path"], snip))
         return len(ranked), out
+
+    # ---- the Library window's lists (EPDF's LIBRARY.md, option B)
+    def state(self, d, opts):
+        """AERA.state of d for a session's variant: "ready" (it opens at
+        once), "making" (being prepared), "locked" (the password comes with
+        PREPARE), or None"""
+        if d["plain"]:
+            return None
+        if d["locked"]:
+            return "locked"
+        if not opts or d["kind"] == "optimised":
+            return "ready"              # (the master as it is)
+        key = (d["id"], d["version"], self.variant_key(opts))
+        with self.lock:
+            if self.making.get(key) or key in [(i, v, self.variant_key(o)) for i, v, o in self.later]:
+                return "making"
+        return "ready" if os.path.exists(self.variant_path(d, opts)) else None
+
+    def title_words(self, vpath):
+        """a name's words, case and accents gone (as FTS5's unicode61 with
+        remove_diacritics)"""
+        w = self.titles.get(vpath)
+        if w is None:
+            w = fold_words(posixpath.basename(vpath))
+            if len(self.titles) > 100000:
+                self.titles.clear()
+            self.titles[vpath] = w
+        return w
+
+    def find_title(self, folder, words):
+        """the documents in folder and those under it whose names hold every
+        word, the last one a prefix (no words: all of them)"""
+        want = fold_words(words)
+        prefix = "/" if norm(folder) == "/" else norm(folder) + "/"
+        with self.lock:
+            rows = self.db.execute("SELECT id, path FROM docs WHERE plain = 0 AND substr(path, 1, ?) = ?",
+                                   (len(prefix), prefix)).fetchall()
+        out = []
+        for doc, vp in rows:
+            have = self.title_words(vp)
+            if all(w in have for w in want[:-1]) and (not want or any(h.startswith(want[-1]) for h in have)):
+                out.append(doc)
+        return out
+
+    def find_recent(self, folder):
+        """the documents last opened in folder and those under it, newest
+        first, RECENT_MOST at most"""
+        prefix = "/" if norm(folder) == "/" else norm(folder) + "/"
+        with self.lock:
+            return [r[0] for r in self.db.execute(
+                "SELECT id FROM docs WHERE plain = 0 AND opened IS NOT NULL AND substr(path, 1, ?) = ? "
+                "ORDER BY opened DESC LIMIT ?", (len(prefix), prefix, RECENT_MOST))]
+
+    def opened(self, doc):
+        with self.lock:
+            self.db.execute("UPDATE docs SET opened = ? WHERE id = ?", (time.time(), doc))
+            self.db.commit()
+
+    # ---- SITE PREPARE LATER: one at a time, in the background
+    def prepare_later(self, d, opts):
+        with self.lock:
+            job = (d["id"], d["version"], dict(opts))
+            if job not in self.later:
+                self.later.append(job)
+            if self.worker is None or not self.worker.is_alive():
+                self.worker = threading.Thread(target=self.later_work, daemon=True)
+                self.worker.start()
+            self.later_go.notify()
+
+    def later_work(self):
+        while True:
+            with self.lock:
+                while not self.later:
+                    if not self.later_go.wait(60):
+                        if not self.later:
+                            self.worker = None
+                            return
+                doc, ver, opts = self.later[0]
+            try:
+                d = self.doc(doc_id=doc)
+                if d is not None and d["version"] == ver:
+                    f, once = self.make_variant(d, opts, lambda done, total: None)
+                    if once:
+                        os.remove(f)
+            except (LibError, OSError, sqlite3.Error) as e:
+                # (logged; an ordinary PREPARE says why: LIBRARY.md)
+                self.log("a document queued to be made failed: %s" % (e.args[-1] if e.args else e))
+            finally:
+                with self.lock:
+                    if self.later and self.later[0][:2] == (doc, ver):
+                        self.later.pop(0)
+
+    # ---- the trash (SITE TRASH, decided 3 Dec 2026)
+    def to_trash(self, vpath, real):
+        """a document or folder moved to the trash, kept in its rows with
+        its id, so it can be restored"""
+        with self.lock:
+            d = None if os.path.isdir(real) else self.doc(vpath)
+            dest = self.trash_name(os.path.basename(real))
+            size = 0 if os.path.isdir(real) else os.path.getsize(real)
+            shutil.move(real, dest)
+            self.trash_row(dest, d, vpath, size)
+            self.trashed(vpath)
+
+    def trash_row(self, dest, d, vpath, size):
+        self.db.execute("INSERT OR REPLACE INTO trash (file, doc, version, at, pages, size, path, added) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (os.path.basename(dest), d["id"] if d else 0, d["version"] if d else 0, time.time(),
+                         (d["pages"] or 0) if d else 0, size, vpath, d["added"] if d else None))
+        self.db.commit()
+
+    def trash_list(self):
+        """[(name, id, version, when, pages, size, path)], newest first:
+        what .aera/trash holds, with its rows (one put there otherwise: its
+        name and time alone)"""
+        base = os.path.join(self.root, AERA, "trash")
+        with self.lock:
+            rows = {r[0]: r[1:] for r in self.db.execute(
+                "SELECT file, doc, version, at, pages, size, path FROM trash")}
+            out = []
+            for n in os.listdir(base):
+                if CR_LF.search(n) or "\t" in n:
+                    continue
+                r = rows.get(n)
+                if r is None:
+                    m = re.fullmatch(r"(\d{8}-\d{6}) [0-9a-f]{6} (.+)", n)
+                    try:
+                        at = time.mktime(time.strptime(m.group(1), "%Y%m%d-%H%M%S")) if m else None
+                        st = os.stat(os.path.join(base, n))
+                    except (ValueError, OSError):
+                        continue
+                    r = (0, 0, at or st.st_mtime, 0, 0 if os.path.isdir(os.path.join(base, n)) else st.st_size,
+                         "/" + (m.group(2) if m else n))
+                out.append((n,) + tuple(r))
+        out.sort(key=lambda r: (-r[3], r[0]))
+        return out
+
+    def trash_restore(self, name):
+        """an item of the trash put back: (id, version, path). A document at
+        its path as a new version of its id (the master there to the trash
+        in its turn), at its id's place if it has moved since, or under
+        "NAME 2" when its folder is gone (at the top) or the name is another
+        id's"""
+        base = os.path.join(self.root, AERA, "trash")
+        if "/" in name or name in ("", ".", "..") or CR_LF.search(name):
+            raise LibError(550, "not in the trash")
+        src = os.path.join(base, name)
+        if not os.path.lexists(src) or os.path.islink(src):
+            raise LibError(550, "not in the trash")
+        item = [r for r in self.trash_list() if r[0] == name][0]
+        _, doc, ver, _, _, _, vp = item
+        folder = os.path.isdir(src)
+        with self.lock:
+            added = (self.db.execute("SELECT added FROM trash WHERE file = ?", (name,)).fetchone() or (None,))[0]
+            self.db.execute("DELETE FROM trash WHERE file = ?", (name,))
+            self.db.execute("DELETE FROM versions WHERE file = ?", (name,))
+            alive = self.doc(doc_id=doc) if doc else None
+            if alive is not None and not folder:
+                vp = alive["path"]
+                real = self.real(vp)
+                self.put_in_place(vp, src, real)
+                doc, ver = self.record(vp, real)
+            else:
+                vp = norm(vp)
+                if not os.path.isdir(self.real(posixpath.dirname(vp))):
+                    vp = "/" + posixpath.basename(vp)
+                vp = self.free_name(vp)
+                real = self.real(vp)
+                os.rename(src, real)
+                if folder:
+                    doc, ver = 0, 0
+                else:
+                    now = time.time()
+                    os.utime(real, (now, now))
+                    st = os.stat(real)
+                    if doc and not self.db.execute("SELECT 1 FROM docs WHERE id = ?", (doc,)).fetchone():
+                        ver += 1
+                    else:
+                        doc, ver = self.new_id(), 1
+                    self.db.execute("INSERT INTO docs (id, path, size, mtime, version, plain, added) "
+                                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                    (doc, vp, st.st_size, st.st_mtime, ver, 0 if self.is_document(real) else 1,
+                                     added or now))
+            self.db.commit()
+        if folder:
+            self.scan()
+        else:
+            self.finish(doc, real)
+        return doc, ver, vp
+
+    def free_name(self, vp):
+        """vp, or "NAME 2", "NAME 3"... when vp is taken"""
+        stem, ext = posixpath.splitext(vp)
+        n = 1
+        while os.path.lexists(self.real(vp)):
+            n += 1
+            vp = "%s %d%s" % (stem, n, ext)
+        return vp
+
+    def trash_empty(self):
+        """everything in the trash removed for good: how many"""
+        base = os.path.join(self.root, AERA, "trash")
+        n = 0
+        with self.lock:
+            for name in os.listdir(base):
+                p = os.path.join(base, name)
+                try:
+                    if os.path.isdir(p) and not os.path.islink(p):
+                        shutil.rmtree(p)
+                    else:
+                        os.remove(p)
+                    n += 1
+                except OSError:
+                    pass
+            self.db.execute("DELETE FROM trash")
+            self.db.execute("DELETE FROM versions")
+            self.db.commit()
+        return n
 
     # ---- storing
     def stored(self, vpath, real):
@@ -619,9 +868,9 @@ class Library:
         with self.lock:
             d = self.doc(vpath)
             if d is None:
-                cur = self.db.execute("INSERT INTO docs (path, size, mtime, plain) VALUES (?, ?, ?, ?)",
-                                      (vpath, st.st_size, st.st_mtime, 0 if pdf else 1))
-                doc, ver = cur.lastrowid, 1
+                doc, ver = self.new_id(), 1
+                self.db.execute("INSERT INTO docs (id, path, size, mtime, plain, added) VALUES (?, ?, ?, ?, ?, ?)",
+                                (doc, vpath, st.st_size, st.st_mtime, 0 if pdf else 1, time.time()))
             else:
                 doc, ver = d["id"], d["version"] + 1
                 self.db.execute("UPDATE docs SET size = ?, mtime = ?, version = ?, indexed = 0, plain = ?, conv = 0 "
@@ -674,6 +923,7 @@ class Library:
             if d is not None:
                 self.db.execute("INSERT INTO versions (doc, file, at) VALUES (?, ?, ?)",
                                 (d["id"], os.path.basename(dest), time.time()))
+            self.trash_row(dest, d, vpath, os.path.getsize(dest))
         os.replace(tmp, real)
         now = time.time()
         os.utime(real, (now, now))              # (the Pi's time: the index tells changes made elsewhere)
@@ -686,6 +936,7 @@ class Library:
                 except OSError:
                     pass
                 self.db.execute("DELETE FROM versions WHERE rowid = ?", (rowid,))
+                self.db.execute("DELETE FROM trash WHERE file = ?", (name,))
             self.db.commit()
 
     def trash_name(self, name):
@@ -779,6 +1030,19 @@ class Library:
         return out
 
     def make_variant(self, d, opts, progress, seconds=600, password=None):
+        """make_variant_now's, with AERA.state "making" for others meanwhile"""
+        key = (d["id"], d["version"], self.variant_key(opts))
+        with self.lock:
+            self.making[key] = self.making.get(key, 0) + 1
+        try:
+            return self.make_variant_now(d, opts, progress, seconds, password)
+        finally:
+            with self.lock:
+                self.making[key] -= 1
+                if not self.making[key]:
+                    del self.making[key]
+
+    def make_variant_now(self, d, opts, progress, seconds=600, password=None):
         """the variant of d for opts: its file, made if it isn't in the
         cache. progress(done, total) at most every half second, and a call
         at least every 30 seconds (the 112 lines). With password (a
@@ -878,6 +1142,13 @@ class Library:
             return out, True
         self.trim_cache(keep=out)
         return out, False
+
+
+def fold_words(text):
+    """text's words, lower case, accents gone"""
+    t = unicodedata.normalize("NFKD", text.casefold())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return re.findall(r"\w+", t, re.UNICODE)
 
 
 def file_sha(path):
@@ -1015,7 +1286,7 @@ class LibraryCommands:
     # ---- what the Library has
     def lib_FEAT(self, arg):
         # (no MFMT: a file's time is the Pi's, set at each store)
-        self.reply(211, "Features:\n MLSD\n MLST type*;size*;modify*;AERA.id*;AERA.ver*;AERA.pages*;AERA.locked*;AERA.kind*;\n SIZE\n MDTM\n"
+        self.reply(211, "Features:\n MLSD\n MLST type*;size*;modify*;AERA.id*;AERA.ver*;AERA.pages*;AERA.locked*;AERA.kind*;AERA.added*;AERA.state*;\n SIZE\n MDTM\n"
                         " REST STREAM\n UTF8\n EPSV\n PASV\nEnd")
 
     def lib_MFMT(self, arg):
@@ -1025,32 +1296,49 @@ class LibraryCommands:
         self.reply(215, "UNIX Type: L8 (eftpgate, the Library)")
 
     # ---- listings
+    def lib_entry(self, isdir, n, st, d, shown=None):
+        """(isdir, name, stat, the MLSD line, the row, its state)"""
+        facts = ["type=%s" % ("dir" if isdir else "file")]
+        if not isdir:
+            facts.append("size=%d" % st.st_size)
+        facts.append("modify=" + fmt_time(st.st_mtime))
+        state = None
+        if d and not d["plain"]:      # (a plain file: listed as any file, no AERA facts)
+            facts += ["AERA.id=%d" % d["id"], "AERA.ver=%d" % d["version"]]
+            if d["kind"] in ("picture", "word"):
+                # (a JPEG or a Word file the Pi makes a PDF: decided 3 Dec 2026)
+                facts.append("AERA.kind=" + d["kind"])
+            if d["pages"]:
+                facts.append("AERA.pages=%d" % d["pages"])
+            if d["locked"]:
+                facts.append("AERA.locked=1")     # (needs a password: decided 1 Dec 2026)
+            # (the Library window's, at the end: EPDF's LIBRARY.md, option B)
+            facts.append("AERA.added=" + fmt_time(d["added"] or d["mtime"] or st.st_mtime))
+            state = self.lib.state(d, self.variant)
+            if state:
+                facts.append("AERA.state=" + state)
+        return (isdir, n, st, ";".join(facts) + "; " + (shown or n), d, state)
+
+    def lib_sorted(self, entries):
+        """folders first by name, then the session's SITE SORT order"""
+        field, desc = self.order
+        key = {"name": lambda e: e[1].casefold(), "modify": lambda e: e[2].st_mtime,
+               "size": lambda e: e[2].st_size,
+               "pages": lambda e: (e[4] or {}).get("pages") or 0,
+               "added": lambda e: (e[4] or {}).get("added") or e[2].st_mtime,
+               "state": lambda e: STATES.index(e[5]) if e[5] in STATES else len(STATES)}[field]
+        dirs = sorted((e for e in entries if e[0]), key=lambda e: e[1].casefold())
+        files = sorted((e for e in entries if not e[0]), key=lambda e: e[1].casefold())
+        files.sort(key=key, reverse=desc)            # (ties by name)
+        return dirs + files
+
     def lib_entries(self, vpath):
         out = []
         for n, st in self.back.listdir(vpath):
             isdir = os.path.isdir(os.path.join(self.lib.real(vpath), n))
-            facts = ["type=%s" % ("dir" if isdir else "file")]
-            if not isdir:
-                facts.append("size=%d" % st.st_size)
-            facts.append("modify=" + fmt_time(st.st_mtime))
-            if not isdir:
-                d = self.lib.doc(posixpath.join(norm(vpath), n))
-                if d and not d["plain"]:      # (a plain file: listed as any file, no AERA facts)
-                    facts += ["AERA.id=%d" % d["id"], "AERA.ver=%d" % d["version"]]
-                    if d["kind"] in ("picture", "word"):
-                        # (a JPEG or a Word file the Pi makes a PDF: decided 3 Dec 2026)
-                        facts.append("AERA.kind=" + d["kind"])
-                    if d["pages"]:
-                        facts.append("AERA.pages=%d" % d["pages"])
-                    if d["locked"]:
-                        facts.append("AERA.locked=1")     # (needs a password: decided 1 Dec 2026)
-            out.append((isdir, n, st, ";".join(facts) + "; " + n))
-        field, desc = self.order
-        key = {"name": lambda e: e[1].casefold(), "modify": lambda e: e[2].st_mtime,
-               "size": lambda e: e[2].st_size}[field]
-        dirs = sorted((e for e in out if e[0]), key=lambda e: e[1].casefold())
-        files = sorted((e for e in out if not e[0]), key=key, reverse=desc)
-        return dirs + files
+            d = None if isdir else self.lib.doc(posixpath.join(norm(vpath), n))
+            out.append(self.lib_entry(isdir, n, st, d))
+        return self.lib_sorted(out)
 
     def lib_listing(self, arg, line):
         # (LIST's flags, "-la" and the like, before the path; the path whole,
@@ -1112,10 +1400,10 @@ class LibraryCommands:
         if not os.path.isdir(real):
             raise LibError(550, "no such folder")
         if os.listdir(real):
-            shutil.move(real, self.lib.trash_name(os.path.basename(real)))     # (a folder that isn't empty)
+            self.lib.to_trash(norm(vp), real)       # (a folder that isn't empty)
         else:
             os.rmdir(real)
-        self.lib.trashed(vp)
+            self.lib.trashed(vp)
         self.reply(250, "folder deleted")
 
     def lib_DELE(self, arg):
@@ -1123,8 +1411,7 @@ class LibraryCommands:
         real = self.back.check(vp)
         if not os.path.isfile(real):
             raise LibError(550, "no such document")
-        shutil.move(real, self.lib.trash_name(os.path.basename(real)))
-        self.lib.trashed(vp)
+        self.lib.to_trash(norm(vp), real)
         self.note("moved a document to the trash")
         self.reply(250, "moved to the trash")
 
@@ -1148,13 +1435,14 @@ class LibraryCommands:
         word, _, rest = arg.lstrip().partition(" ")
         fn = getattr(self, "site_" + word.upper(), None)
         if fn is None:
-            raise LibError(504, "SITE SORT, SEARCH, VARIANT, PREPARE, BASE or EDIT")
+            raise LibError(504, "SITE SORT, SEARCH, FIND, VARIANT, PREPARE, BASE, EDIT or TRASH")
         fn(rest)                        # (a path's own spaces kept: each SITE takes its words itself)
 
     def site_SORT(self, arg):
         w = arg.lower().split()
-        if not w or w[0] not in ("name", "modify", "size") or (len(w) > 1 and w[1] not in ("asc", "desc")):
-            raise LibError(501, "SITE SORT name|modify|size [asc|desc]")
+        if not w or w[0] not in ("name", "modify", "size", "pages", "added", "state") or \
+                (len(w) > 1 and w[1] not in ("asc", "desc")):
+            raise LibError(501, "SITE SORT name|modify|size|pages|added|state [asc|desc]")
         self.order = (w[0], len(w) > 1 and w[1] == "desc")
         self.reply(200, "sorted by %s" % w[0])
 
@@ -1199,18 +1487,83 @@ class LibraryCommands:
         w = arg.split(None, 2)
         if len(w) < 3 or not w[0].isdigit() or not w[1].isdigit():
             raise LibError(501, "SITE SEARCH FROM COUNT words")
-        start, count = int(w[0]), min(int(w[1]), 50)
+        start, count = int(w[0]), min(int(w[1]), LIST_MOST)
         total, rows = self.lib.search(self.cwd, w[2], start, count)
         self.reply(150, "the results")
-        c = self.data()
-        try:
-            c.sendall("".join("%d\t%d\t%d\t%d\t%s\r\n" % r for r in rows).encode("utf-8", "replace"))
-        finally:
-            c.close()
+        self.lib_send(["%d\t%d\t%d\t%d\t%s\t%s" % r for r in rows])
         self.note("searched the Library")
         self.reply(226, "found %d" % total)
 
+    def lib_send(self, lines):
+        c = self.data()
+        try:
+            c.sendall("".join(l + "\r\n" for l in lines).encode("utf-8", "replace"))
+        finally:
+            c.close()
+
+    def lib_range(self, w, usage):
+        if len(w) < 2 or not w[0].isdigit() or not w[1].isdigit():
+            raise LibError(501, usage)
+        return int(w[0]), min(int(w[1]), LIST_MOST)
+
+    def site_FIND(self, arg):
+        """the Library window's All documents, titles as typed (the last word
+        a prefix) and Recent: MLSD lines, the path from here before the name"""
+        w = arg.split()
+        what = w[0].upper() if w else ""
+        if what == "TITLE":
+            start, count = self.lib_range(w[1:], "SITE FIND TITLE FROM COUNT [words]")
+            ids = self.lib.find_title(self.cwd, " ".join(w[3:]))
+        elif what == "RECENT":
+            start, count = self.lib_range(w[1:], "SITE FIND RECENT FROM COUNT")
+            ids = self.lib.find_recent(self.cwd)
+        else:
+            raise LibError(501, "SITE FIND TITLE FROM COUNT [words] or SITE FIND RECENT FROM COUNT")
+        here = norm(self.cwd)
+        out = []
+        for doc in ids:
+            d = self.lib.doc(doc_id=doc)
+            if d is None:
+                continue
+            try:
+                st = os.stat(self.lib.on_disk(d["path"]))
+            except OSError:
+                continue
+            out.append(self.lib_entry(False, posixpath.basename(d["path"]), st, d,
+                                      posixpath.relpath(d["path"], here)))
+        if what == "TITLE":
+            out = self.lib_sorted(out)
+        self.reply(150, "the documents")
+        self.lib_send([e[3] for e in out[start:start + count]])
+        if what == "TITLE":
+            self.reply(226, "found %d ready %d" % (len(out), sum(1 for e in out if e[5] == "ready")))
+        else:
+            self.reply(226, "found %d" % len(out))
+
+    def site_TRASH(self, arg):
+        w = arg.split(None, 1)
+        what = w[0].upper() if w else ""
+        if what == "LIST":
+            start, count = self.lib_range(arg.split()[1:], "SITE TRASH LIST FROM COUNT")
+            rows = self.lib.trash_list()
+            self.reply(150, "the trash")
+            self.lib_send(["%s\t%d\t%d\t%s\t%d\t%d\t%s" % (r[0], r[1], r[2], fmt_time(r[3]), r[4], r[5], r[6])
+                           for r in rows[start:start + count]])
+            self.reply(226, "found %d" % len(rows))
+        elif what == "RESTORE" and len(w) > 1:
+            doc, ver, vp = self.lib.trash_restore(w[1])
+            self.note("restored a document from the trash")
+            self.reply(226, "restored %d %d %s" % (doc, ver, vp))
+        elif what == "EMPTY":
+            n = self.lib.trash_empty()
+            self.note("emptied the trash")
+            self.reply(226, "emptied %d" % n)
+        else:
+            raise LibError(501, "SITE TRASH LIST FROM COUNT, RESTORE NAME or EMPTY")
+
     def site_PREPARE(self, arg):
+        if arg[:6].upper() == "LATER ":
+            return self.lib_prepare_later(arg[6:])
         b64, self.password = self.password, None            # (this PREPARE's alone)
         password = None
         try:
@@ -1223,6 +1576,20 @@ class LibraryCommands:
         finally:
             wipe(b64)
             wipe(password)
+
+    def lib_prepare_later(self, arg):
+        """the session's variant queued for a path, made one at a time once
+        the store's index work is done; answered at once (LIBRARY.md)"""
+        vp = self.lpath(arg)
+        self.back.check(vp)
+        d = self.lib.doc(vp)
+        if d is None or d["plain"]:
+            raise LibError(550, "no such document")
+        if d["locked"]:
+            raise LibError(450, "protected: the password comes with PREPARE")
+        if self.lib.state(d, self.variant) is None:
+            self.lib.prepare_later(d, self.variant)
+        self.reply(200, "queued")
 
     def lib_prepare(self, arg, password):
         vp = self.lpath(arg)
@@ -1253,8 +1620,16 @@ class LibraryCommands:
     # ---- sending
     def lib_RETR(self, arg):
         vp = self.lpath(arg)
-        real = self.back.check(vp)
         rest, self.rest = self.rest, 0
+        m = re.fullmatch(r"/\.aera/trash/([^/]+)", norm(vp))
+        if m:
+            # (a version in the trash, as it is, to be looked at before a restore)
+            base = os.path.join(self.lib.root, AERA, "trash")
+            src = os.path.join(base, m.group(1))
+            if m.group(1) in (".", "..") or os.path.islink(src) or not os.path.isfile(src):
+                raise LibError(550, "not in the trash")
+            return self.lib_send_file(src, rest, None)
+        real = self.back.check(vp)
         if self.variant:
             p = self.prepared.get(vp)
             d = self.lib.doc(vp)
@@ -1265,6 +1640,9 @@ class LibraryCommands:
             src = real
         if not os.path.isfile(src):
             raise LibError(550, "no such document")
+        self.lib_send_file(src, rest, vp)
+
+    def lib_send_file(self, src, rest, vp):
         with open(src, "rb") as f:
             f.seek(rest)
             self.reply(150, "sending")
@@ -1281,8 +1659,12 @@ class LibraryCommands:
                 ok = False
             finally:
                 c.close()
-        if self.variant and self.prepared.get(vp, (0, 0, "", False))[3]:
-            self.lib_unprepare(vp)      # (a protected master's variant: sent once, not kept)
+        if vp is not None:
+            if self.variant and self.prepared.get(vp, (0, 0, "", False))[3]:
+                self.lib_unprepare(vp)      # (a protected master's variant: sent once, not kept)
+            d = self.lib.doc(vp)
+            if ok and d and not d["plain"]:
+                self.lib.opened(d["id"])    # (SITE FIND RECENT)
         self.reply(226 if ok else 426, "sent" if ok else "the transfer stopped")
 
     # ---- storing

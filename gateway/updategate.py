@@ -40,7 +40,7 @@ from urllib.parse import urlsplit
 
 import aeragate
 
-VERSION = "1.1"
+VERSION = "1.2"
 
 # where it may go: GitHub's API, its pages' redirects, the source zips and
 # the release files' hosts (a release asset's download is a 302 to one)
@@ -103,6 +103,10 @@ UP = Upstream()
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # TCP_NODELAY on each connection (1.2, 9 Dec 2026): a kept connection's
+    # answer goes out in two writes, the head and the body, and with Nagle on
+    # the body waited for the Atari's delayed ACK, some 44 ms a request
+    disable_nagle_algorithm = True
     server_version = "updategate/" + VERSION
 
     where = "-"             # the host a request goes to, for the log
