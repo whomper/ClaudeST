@@ -43,12 +43,16 @@ def add_machine(ap, default):
 
 class Rig:
     def __init__(self, work, machine="Falcon", display=":99", network=False, extra=(),
-                 auto="C:\\CLAUDEST.PRG"):
+                 auto="C:\\CLAUDEST.PRG", nvdi=False):
         """machine: NAME[:SCREEN] from machines.py, drive C: is work/hd;
         network: FAKESTNG in C:\\AUTO and its bridge (machines.py's
-        network()), the Atari's TCP connections becoming this computer's"""
+        network()), the Atari's TCP connections becoming this computer's;
+        nvdi: NVDI in C:\\AUTO (machines.py's nvdi(), the reference
+        configuration: the showcase pictures, the guidelines 1.5)"""
         self.work, self.display = work, display
         self.machine = machines.Machine(machine, os.path.join(work, "hd"))
+        if nvdi and not self.machine.nvdi():
+            sys.exit("rig.py: NVDI isn't on this computer (machines.py says where it goes)")
         print("machine:", self.machine.describe(), flush=True)
         self.env = self.machine.env(dict(os.environ, DISPLAY=display, SDL_VIDEODRIVER="x11",
                                          SDL_AUDIODRIVER="dummy"))

@@ -12,7 +12,8 @@ TOS images when ~/.aera/tos has them). The app is shown in 256 colours
 taken in it:
   Falcon:256, the demo        tooltip, context-menu, move-to-project, model-menu,
   backend                     code, account, hebrew
-  Falcon:256, the showcase    falcon-colour (the README's), about-colour
+  Falcon-4:256 + NVDI, the    falcon-colour (the README's), about-colour
+  showcase account (the reference configuration, the guidelines 1.5)
   account (tools/reel)
   ST:mono, the demo backend   st-high-mono and about (black and white)
   ST:med, the demo backend    st-medium-colour (a project's chat)
@@ -36,13 +37,14 @@ from rig import Rig, K  # noqa: E402
 F2, F3, F4, F6, F8, F9 = 0x3c, 0x3d, 0x3e, 0x40, 0x42, 0x43
 INSERT = 0x52
 REST = (600, 330)           # where the pointer waits, out of the way
+SHOWCASE_REST = (632, 8)    # the showcase picture's: the menu bar's empty end
 # the help front page's picture: the capture's crop and its numbered
 # badges (the sidebar, the conversation, the reply line, the status area)
 WINDOW_CROP = "0,18,640,462"
 WINDOW_BADGES = ("147,116", "516,245", "602,458", "104,447")
 
 
-def boot(work, machine, showcase):
+def boot(work, machine, showcase, nvdi=False):
     shutil.rmtree(work, ignore_errors=True)
     hd = os.path.join(work, "hd")
     os.makedirs(hd)
@@ -54,9 +56,9 @@ def boot(work, machine, showcase):
               [os.path.join(ROOT, "gateway", "claude-st", "bridge", "claude_bridge.py"), "--backend", "demo"])
     b = subprocess.Popen([sys.executable] + bridge + ["--tcp", "127.0.0.1:2323"],
                          stdout=open(os.path.join(work, "bridge.log"), "w"), stderr=subprocess.STDOUT)
-    r = Rig(work, machine, network=True, extra=["--drive-led", "no"])
+    r = Rig(work, machine, network=True, extra=["--drive-led", "no"], nvdi=nvdi)
     r.bridge_proc = b
-    r.wait(45)
+    r.wait(120 if nvdi else 45)         # NVDI's fonts load for a minute
     r.move(*REST)
     return r
 
@@ -185,10 +187,14 @@ def st_med(work, want):
 
 
 def falcon(work, want):
-    r = boot(work, "Falcon:256", True)
+    # the showcase picture (the guidelines 1.5, decided 10 Dec 2026): the
+    # reference configuration, Falcon-4:256 with TOS 4.04 and NVDI; a chat
+    # with code and a file Claude made; the pointer up in the menu bar's
+    # empty end, out of the window
+    r = boot(work, "Falcon-4:256", True, nvdi=True)
     try:
         open_nth(r, F2, 1)                      # 68000: fastest way to clear the screen
-        r.move(*REST)
+        r.move(*SHOWCASE_REST)
         if want("falcon-colour"):
             keep(r, "falcon-colour", 256)
         if want("about-colour"):

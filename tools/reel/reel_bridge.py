@@ -82,6 +82,13 @@ class ShowcaseBackend(backends.DemoBackend):
                             "messages": [("U", q), ("A", a)]}
                       for cid, title, proj, q, a in chats}
         self.chats["r1"]["model"] = ("claude-opus-5-5", "high")
+        # the answer's code as a file Claude made, a line to click and save
+        # (2.25; the showcase picture, the guidelines 1.5): in place of the
+        # answer's last sentence, so the question stays in the picture
+        code = CLEAR_SCREEN.split("```asm\n")[1].split("```")[0]
+        self.chats["r1"]["messages"][1] = ("A", CLEAR_SCREEN.split("Each loop")[0].rstrip("\n") +
+                                           self._file_line("File clear_screen.s", "r1:clear",
+                                                           name="clear_screen.s", text=code))
         for cid, days in (("r1", 0), ("r2", 0), ("r3", 1), ("r4", 3), ("r5", 5), ("r6", 30)):
             self.chats[cid]["updated"] = time.time() - days * 86400
         self.code = {
