@@ -71,7 +71,9 @@ has the rest.
 
 ## Tests
 
-`make test` runs the bridge's tests, the right-to-left layout's and the ColdFire's; the Hatari rigs are in
+ClaudeST is tested on a real Falcon (TOS 4.04, NVDI, an accelerated 68030) before and after each release,
+and is in daily use there; the family's emulated machines add the ST, STE, TT, the CT60 and the FireBee.
+`make test` runs the bridge's tests, the right-to-left layout's and the ColdFire's; the emulated rigs are in
 the [guide](docs/GUIDE.md#the-hatari-rigs).
 
 ## Licence

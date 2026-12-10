@@ -820,6 +820,11 @@ real Atari.
 
 ### The Hatari rigs
 
+ClaudeST is tested on a real Falcon (TOS 4.04, NVDI, an accelerated
+68030) before and after each release, and is in daily use there. The
+rigs below add the machines nobody here owns, emulated: the ST, STE, TT,
+the CT60 under MiNT, a 32-bit graphics card's screen and the FireBee.
+
 `make test` runs the bridge's tests (`gateway/claude-st/bridge/test_bridge.py`,
 ClaudeST's; AERA-Gateway's CI runs them too: the Atari character set,
 Markdown, and the protocol against the demo backend and stubbed
