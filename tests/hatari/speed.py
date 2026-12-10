@@ -223,6 +223,17 @@ def main():
         fails += not same(before, r.shot("press-let-go"), "a list row pressed and let go elsewhere: nothing more")
         r.act("a list row clicked (its chat opened on the release)", speed.WINDOW, lambda: r.click(row_x, row_y))
         fails += not differ(before, r.shot("press-clicked"), "a list row clicked: its chat opened")
+        # the corpus's other cases (docs/CORPUS.md, the guidelines 1.7): a
+        # chat with code and the files you attached and Claude made, and a
+        # Hebrew chat, each opened from Recents (F2, then Tab to it)
+        for what, tabs, pic in (("a chat with files opened (Fix my GFA BASIC loop)", 3, "corpus-files"),
+                                ("a Hebrew chat opened (שאלה על Atari Falcon)", 5, "corpus-hebrew")):
+            r.key("F2")
+            r.still()
+            r.key(*["Tab"] * tabs)
+            r.still()
+            r.act(what, speed.WINDOW, lambda: r.key("Return"))
+            shutil.copy(r.shot(pic), os.path.join(work, pic + ".png"))   # what was timed
         return r.report() or (1 if fails else 0)
     finally:
         r.stop()
