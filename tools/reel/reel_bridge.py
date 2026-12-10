@@ -47,13 +47,18 @@ ANSWER = (
 class ShowcaseBackend(backends.DemoBackend):
     name = "claude.ai"
 
+    def models(self):
+        """no model's name in the pictures (the family's rule for committed
+        files, 10 Dec 2026): the chip reads "Claude" and the effort"""
+        return [(m, "Claude") for m, _ in backends.MODELS[:1]]
+
     def __init__(self):
         super().__init__()
         self.projects = {"p1": {"name": "Falcon restoration"},
                          "p2": {"name": "Demoscene intro"},
                          "p3": {"name": "Music studio"}}
         chats = [
-            ("r1", "68000: fastest way to clear the screen", "p2",
+            ("r1", "Clearing the screen fast", "p2",
              "What's the fastest way to clear the screen on a 68000?", CLEAR_SCREEN),
             ("r2", "Recapping a Falcon 030 motherboard", "p1",
              "Which capacitors should I replace first on a Falcon 030?",
