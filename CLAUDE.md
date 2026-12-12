@@ -156,6 +156,10 @@ Until the owner ends it:
 - No progress or in-between messages: write only when the owner has a decision to make, with short context
   and the decision.
 - Findings: the information, your assessment and what the owner should do. Nothing more.
+- **Messages to the owner** (decided 12 Dec 2026; the guidelines' "Messages to the owner"): only when a
+  milestone is reached (a release out, a phase done, a body of work finished), an analysis has reached its
+  conclusion, or the owner has a decision to make. No intermediate steps or progress logs; work between
+  milestones goes to the AERA Orchestrator. A turn that reaches none of these ends without a message to the owner.
 - Messages to the AERA Orchestrator session stay complete, with the evidence.
 
 ## ClaudeST
