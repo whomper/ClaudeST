@@ -503,8 +503,8 @@ show their files the same way with Gateway 1.90 or later.
 
 One file is saved at a time: *Saved NAME* and its size say it is done.
 Another file picked meanwhile gives *A file is being saved: save this one
-when it's done.*; a file attached meanwhile gives *An artifact is being
-saved: attach the file when it's done.*
+when it's done.*; a file attached meanwhile gives *A file is being saved:
+attach this one when it's done.*
 
 ## From other programs
 

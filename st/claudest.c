@@ -3381,7 +3381,7 @@ static short config_text(void)
 	p = inf_put(p, "text font: its name (System font, or a GDOS font's), size in points (system font: 0, 8 small, 16 large)",
 		    "FONT", v);
 	p = inf_put_num(p, "write CLAUDEST.LOG at the quit: 1 on, 0 off (Options > Write a log)", "LOG", log_on);
-	p = inf_put_num(p, "Save artifact as: 1 the system file selector, 0 ClaudeST's own (Settings > General)", "SYSFSEL",
+	p = inf_put_num(p, "Save artifact as and Save file as: 1 the system file selector, 0 ClaudeST's own (Settings > General)", "SYSFSEL",
 			sysfsel);
 	p = inf_put_num(p, "the chat list's width in pixels, 0 = ClaudeST's choice (drag its edge)", "PANES", sb_user);
 	if (place_w) {
@@ -3609,7 +3609,7 @@ static void attach_file(const char *path)
 		return;
 	}
 	if (save_fd >= 0) {
-		alert(1, "[1][An artifact is being saved:|attach the file when it's|done.][ OK ]");
+		alert(1, "[1][A file is being saved:|attach this one when it's|done.][ OK ]");
 		return;
 	}
 	fd = Fopen(path, 0);
