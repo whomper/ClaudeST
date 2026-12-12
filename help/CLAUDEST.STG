@@ -267,17 +267,19 @@
     Project        Open, Pin/Unpin, Rename..., Archive, Delete...
     Code session   Open, Rename..., Archive
     Artifact       Open, Save to disk...
+    A file line    Save to disk... (in a chat or session you open;
+                   see @{"Attaching files" link "Attaching files"})
 
   @{B}Move to project...@{b} lists your projects, with "New project..."
   at the top: it asks for a name, creates the project and moves the chat
   into it.
 
   @{B}Rename...@{b} opens a dialog with the current name: edit it and
-  press Return, or Esc to cancel. A name can be longer than the box, up
-  to 71 characters: the text scrolls with the cursor, and Shift+Left
-  and Shift+Right go to its start and end. @{B}Delete...@{b} always
-  asks first. In menus, the arrow keys and Return work too, and Esc
-  closes them.
+  press Return, or Undo to cancel (Esc empties the box). A name can be
+  longer than the box, up to 71 characters: the text scrolls with the
+  cursor, and Shift+Left and Shift+Right go to its start and end.
+  @{B}Delete...@{b} always asks first. In menus, the arrow keys and Return
+  work too, and Esc closes them.
 @endnode
 
 ## ------------------------------------------------------------------------
@@ -322,6 +324,11 @@
     the rest.
   - @{B}Model:@{b} the chip shows the session's own model. Changing it
     switches only that session.
+  - @{B}Files:@{b} a picture or file you attached is a grey "Attached"
+    line, and a file Claude wrote a grey "File ... (as written)" line:
+    click it, or right-click it for Save to disk..., to save it. It is
+    the file as Claude first wrote it, without later edits. This needs
+    Gateway 1.90 or later.
 @endnode
 
 ## ------------------------------------------------------------------------
@@ -339,9 +346,9 @@
     folder last saved to, with an 8.3 name such as SNAKE_GA.PY or
     COVER_LE.DOC and that type's files listed; a file of the same
     name is replaced only after "Replace it?". Ticked in Settings,
-    "Use the system file selector" opens the AES's own instead. Text is saved in the Atari
-    character set with CR/LF line ends; Word, PDF and other binary files
-    are saved unchanged.
+    "Use the system file selector" opens the AES's own instead. Text is
+    saved in the Atari character set with CR/LF line ends; Word, PDF and
+    other binary files are saved unchanged.
 @endnode
 
 ## ------------------------------------------------------------------------
@@ -366,7 +373,7 @@
 @node "Attaching files"
 @{U}Attaching files@{u}
 
-  @{B}File > Attach file...@{b} (Control+O) picks a file in the file
+  @{B}Chat > Attach file...@{b} (Control+O) picks a file in the file
   selector and attaches it to your next message, as the paperclip does
   on claude.ai. ClaudeST sends it to the Gateway straight away
   ("Attaching 40%" in the title bar), and the reply line shows it:
@@ -403,7 +410,14 @@
   saved in the Atari character set with CR/LF line ends; pictures, PDFs
   and other files unchanged. Where claude.ai keeps only an attached
   file's text, its text is what you get. This needs Gateway 1.85 or
-  later; with an older one the lines are grey text only.
+  later; with an older one the lines are grey text only. Chats that
+  claude.ai has moved to its new chat system, and Claude Code sessions,
+  show their files the same way with Gateway 1.90 or later.
+
+  One file is saved at a time: "Saved NAME" and its size say it is done.
+  Another file picked meanwhile gives "A file is being saved: save this
+  one when it's done."; a file attached meanwhile gives "An artifact is
+  being saved: attach the file when it's done."
 @endnode
 
 ## ------------------------------------------------------------------------
@@ -463,9 +477,9 @@
     fixed-width fonts") and the answers kept in CLAUDEST.FNT. Delete
     that file to measure them all again.
   - @{B}Hebrew letters:@{b} the system font and bitmap fonts are drawn
-    with the Atari character set's Hebrew. A vector font is asked through NVDI 5
-    for its own Hebrew letters; without them, they are drawn in the
-    system font.
+    with the Atari character set's Hebrew. A vector font is asked
+    through NVDI 5 for its own Hebrew letters; without them, they are
+    drawn in the system font.
 
   Keys: Tab (or Left and Right) moves between Family, Style and Size;
   Up and Down move in a list; a letter goes to the next family starting
@@ -486,17 +500,22 @@
     F8                Account
     F9                Model and effort
     F10               Hebrew keyboard on or off
+    Up, Down          Scroll the chat (Shift: by page)
+    Clr/Home          The top of the chat (Shift: the end)
     Tab, Shift+Tab    Pick a sidebar item; Return opens it
     Insert            The picked item's menu
     Left, Right       Move in the reply line (Shift: to the start or
                       end; Control: by word)
     Shift+Delete      Clear the reply line (Control+X cuts it)
-    Esc, Undo         Leave Search (keeping what you typed) and let
-                      go of the picked sidebar item; they never throw
-                      typing away. In a box or alert they cancel.
+    Esc               Empty the search box (in Search) and let go
+                      of the picked sidebar item; it never empties
+                      the reply line. In a dialog it empties the
+                      field with the cursor; in one without a field,
+                      or an alert, it cancels.
+    Undo              In any dialog: Cancel
     Backspace         On the empty reply line: remove the last
                       attached file
-    Control+O         Attach a file to the next message
+    Control+O         Chat > Attach file...: a file for the next message
     Control+R         Reconnect to the bridge
     Control+,         Settings: the Gateway's address
     Control+C X V     Copy, cut, paste the reply line
@@ -505,7 +524,8 @@
                       the Help menu has it too, and Keys...
                       (without a viewer: how to get one, or the keys)
     Control+Q         Quit
-    Control+W         Quit (closes the window, the only one)
+    Control+U         Close the window, ClaudeST's only one: quits too
+    Control+W         The next window: ClaudeST has one, so nothing
 
   In the reply line, @{B}/connect 192.168.1.50@{b} (or /connect
   host:port) sets the Gateway address.
@@ -519,9 +539,9 @@
   dialog: its pages, General and Gateway, are listed at the left, and
   it opens on Gateway.
 
-    General   Use the system file selector: Save artifact as goes
-              through the AES's own file selector, not ClaudeST's;
-              off until you tick it
+    General   Use the system file selector: Save artifact as and
+              Save file as go through the AES's own file selector,
+              not ClaudeST's; off until you tick it
     Gateway   Through the Gateway: Address and Port. The Gateway's
               IP address, and its port (2323 unless changed there);
               ClaudeST reaches it through STinG. An address that
@@ -534,7 +554,8 @@
   Tab and Shift+Tab go through the fields, the controls and the
   list of pages; Up and Down in the list change the page; Space
   ticks the tick. Esc empties the field with the cursor, Clr/Home
-  goes to its start (Shift+Clr/Home to its end), and Return is OK. The dialogs have the AES's 3D look where it has one
+  goes to its start (Shift+Clr/Home to its end), Return is OK and Undo
+  cancels. The dialogs have the AES's 3D look where it has one
   (TOS 4, MagiC, XaAES, EmuTOS in 16 colours or more).
 
   ClaudeST saves its settings to CLAUDEST.INF, next to CLAUDEST.PRG, as
@@ -546,8 +567,8 @@
     PORT=2323               the Gateway's port
     FONT=System font,8      Options > Font: the font's name (System
                             font, or a GDOS font's) and size
-    SYSFSEL=0               Settings > General: 1 saves artifacts
-                            through the AES's own file selector
+    SYSFSEL=0               Settings > General: 1 saves artifacts and
+                            files through the AES's own file selector
     LOG=0                   Options > Write a log: 1 writes CLAUDEST.LOG
                             as ClaudeST quits (0, the default: nothing)
     PANES=240               the chat list's width, by dragging the divider
@@ -592,12 +613,24 @@
     claude.ai logged you out: get a new sessionKey from the website and
     run "sudo aera-gateway set-key" on the Gateway.
 
+  @{B}Slow over the network (attaching files, long chats)@{b}
+    Set the Delay in STING.CPX to suit the machine: 10 on a Falcon or
+    TT, 25 to 50 on an ST, as STinG's manual says. It sets the speed of
+    every STinG program.
+
+  @{B}"claude.ai has moved this chat to its new chat system, and
+  ClaudeST could not open its new part"@{b}
+    ClaudeST normally continues such chats there, but this time
+    claude.ai refused. "run --probe-chat CHAT_ID" on the Gateway shows
+    why (see docs/GUIDE.md). Meanwhile, start a new chat, or continue
+    that one on claude.ai.
+
   @{B}"Claude hasn't answered for 90 seconds", or a usage limit@{b}
     Your claude.ai usage limit is reached (F8 shows it): claude.ai
     can't answer until it resets, but reading your chats still works.
     The message is sent; open the chat again later for the answer.
 
-  @{B}"Too many requests" (HTTP 429)@{b}
+  @{B}"claude.ai says too many requests (HTTP 429)"@{b}
     claude.ai is limiting requests for a while. Wait a few minutes; F8
     shows your usage.
 

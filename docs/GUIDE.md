@@ -329,6 +329,7 @@ is highlighted while its menu is open.
 | Project | Open, Pin/Unpin, Rename…, Archive, Delete… |
 | Code session | Open, Rename…, Archive |
 | Artifact | Open, Save to disk… |
+| A file line, in a chat or session you open | Save to disk… (see [Saving a chat's files](#saving-a-chats-files)) |
 
 ![The right-click menu](context-menu.png)
 
@@ -405,6 +406,11 @@ about every 20 seconds and its dot follows.
 - **Model:** the chip shows the session's own model. Changing it asks
   claude.ai to switch that session, without changing the model for your
   new chats.
+- **Files:** a picture or file you attached is a grey **Attached** line,
+  and a file Claude wrote a grey **File** line ending "(as written)".
+  Click it, or right-click it for **Save to disk…**, as in a chat. It is
+  the file as Claude first wrote it, without later edits. This needs
+  Gateway 1.90 or later.
 
 ## Artifacts
 
@@ -491,7 +497,14 @@ opens with an 8.3 name, and the file comes from claude.ai through the
 Gateway. Text is saved in the Atari character set with CR/LF line ends;
 pictures, PDFs and other files unchanged. Where claude.ai keeps only an
 attached file's text, its text is what you get. This needs Gateway 1.85
-or later; with an older one the lines are grey text only.
+or later; with an older one the lines are grey text only. Chats that
+claude.ai has moved to its new chat system, and Claude Code sessions,
+show their files the same way with Gateway 1.90 or later.
+
+One file is saved at a time: *Saved NAME* and its size say it is done.
+Another file picked meanwhile gives *A file is being saved: save this one
+when it's done.*; a file attached meanwhile gives *An artifact is being
+saved: attach the file when it's done.*
 
 ## From other programs
 
@@ -622,8 +635,8 @@ sets the Gateway address.
 are listed at the left (General and Gateway), and it opens on **Gateway**.
 
 - **General:** *Use the system file selector*, off until you tick it: **Save
-  artifact as** goes through the AES's own file selector in place of
-  ClaudeST's dialog.
+  artifact as** and **Save file as** go through the AES's own file selector
+  in place of ClaudeST's dialog.
 - **Gateway:** *Through the Gateway*, Address and Port: the Gateway's IP
   address, and its port (2323 unless changed there); ClaudeST reaches it
   through STinG. An address that isn't one, or a port outside 1 to 65535, is
@@ -654,7 +667,7 @@ ignored and left out the next time ClaudeST saves.
 |------|--------|
 | `HOST=192.168.1.50`, `PORT=2323` | Options ▸ Settings, `/connect` |
 | `FONT=System font,8` | Options ▸ Font: the font's name (`System font`, or a GDOS font's, as `Courier 10 Pitch`) and size (8 or 16 for the system font's two sizes). Before 2.5 it was the font's GDOS id (`FONT=1,8`): read once, then written by name |
-| `SYSFSEL=0` | Settings ▸ General: 1 saves artifacts through the AES's own file selector; 0, the default, through ClaudeST's dialog |
+| `SYSFSEL=0` | Settings ▸ General: 1 saves artifacts and files through the AES's own file selector; 0, the default, through ClaudeST's dialog |
 | `LOG=0` | Options ▸ Write a log: 1 writes `CLAUDEST.LOG` as ClaudeST quits; 0, the default, writes nothing |
 | `PANES=240` | dragging the divider: the chat list's width in pixels (0, the default: ClaudeST's choice). Before 2.11 this was `SIDEBAR=`, read once and written as `PANES=` |
 | `WINDOW=40,40,560,380` | moving or sizing the window: its place and size, kept when ClaudeST quits (only when it moved). A place that isn't on the screen at the start, or none, opens the window on the whole desk |
