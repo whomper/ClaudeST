@@ -159,7 +159,9 @@ Until the owner ends it:
 - **Messages to the owner** (decided 12 Dec 2026; the guidelines' "Messages to the owner"): only when a
   milestone is reached (a release out, a phase done, a body of work finished), an analysis has reached its
   conclusion, or the owner has a decision to make. No intermediate steps or progress logs; work between
-  milestones goes to the AERA Orchestrator. A turn that reaches none of these ends without a message to the owner.
+  milestones goes to the AERA Orchestrator. A turn that reaches none of these (a rig ended, a message read)
+  ends with no text at all: no "still running" or "nothing needs your decision" line, never the same status
+  twice, no summary of what was just checked.
 - Messages to the AERA Orchestrator session stay complete, with the evidence.
 
 ## ClaudeST
