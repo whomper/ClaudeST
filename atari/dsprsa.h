@@ -18,4 +18,10 @@ int dsp_rsa_public(unsigned char *x, size_t xlen, const unsigned char *n, size_t
 extern unsigned short dsprsa_turns;
 extern unsigned long dsprsa_turn_ms;
 
+/* x = x^e mod n for an exponent of any length (a DH's 320 or 2048 bits):
+   dsp/rsa.a56's streamed exponents, through src/dspmodexp.c; GEM's turns
+   (pf_idle) while the DSP works. 1 if the DSP did it, 0 if it couldn't */
+int dsp_modexp(unsigned char *x, size_t xlen, const unsigned char *n, size_t nlen, const unsigned char *e,
+	       size_t elen);
+
 #endif

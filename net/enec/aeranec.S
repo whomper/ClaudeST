@@ -733,6 +733,10 @@ cn_fnavail:
 RXQ_SIZE = 16384
 TC_FAST	= 6			| frames a timer tick takes (a 68020 or better):
 				| the ring's four, and two a missed tick left
+TC_DEPTH = 2			| ticks whose work may wait at once (01.07):
+				| one more than 01.06 allowed, so a tick that
+				| comes during STinG's poll (the chain below
+				| the hook) still takes frames off the card
 
 | (d3 the record's size, even) d0 1 with a0 the record's place and q_new
 | the queue's end after it, else d0 0; d1, d2 changed
@@ -881,26 +885,33 @@ dr_bad:					| the ring's pointers lost: start it again
 | gives it a frame of its own to return through (tc_work), so _hz_200 counts
 | on time and Timer C's in-service bit is cleared before any frame is read,
 | and the work runs at the IPL of the code the tick interrupted (0 to 5),
-| where every interrupt that code lets through comes. Before, the frames
+| where every interrupt that code lets through comes. A tick that comes
+| while an earlier one's work waits (STinG polls below the hook, in the
+| chain, for up to some milliseconds) gives its own work too, up to
+| TC_DEPTH at once (01.07: 01.06 passed such ticks by, and a card of four
+| frames filled during STinG's polls); its work finds the card's lock taken
+| when the earlier work or STinG has the card, and ends. Before, the frames
 | were read at IPL 5 inside Timer C's interrupt: up to six of them, some
 | milliseconds with _hz_200 a step behind Timer C's count (a clock read
 | from them, as EPlay's, came out 5 ms early, its tick's gap 5 ms too long),
 | the VBL, the SCC and the MFP below Timer C held off. A tick that comes
-| while the work runs finds hook_busy set and only goes on to TOS's. The
-| card's lock is taken in tc_work, not in the hook: STinG polls inside TOS's
-| handler (etv_timer), at IPL 3 when the tick interrupted IPL 3 or less (it
-| looks at the stacked SR and doesn't poll above), and wants the card then.
+| beyond TC_DEPTH only goes on to TOS's. The
+| card's lock is taken in tc_work, not in the hook: STinG polls from its own
+| Timer C hook, below ours in the chain, after TOS's handler and before our
+| work, at the interrupted code's IPL when that is 3 or less (it looks at
+| the stacked SR and doesn't poll above), and wants the card then.
 | Times are Timer C's steps (26 us): a hook shorter than one reads 0.
 	.long	0x58425241		| 'XBRA'
 	.long	0x41454e43		| 'AENC'
 old_tc:	.long	0
 tc_hook:
-	tas	hook_busy		| (a tick while the last one's work runs)
-	bne.s	9f
+	cmp.b	#TC_DEPTH,hook_busy	| (ticks whose work hasn't run yet: the
+	bcc.s	9f			| chain below can be long, STinG's poll)
 	tst.b	card_up
-	beq.s	8f
+	beq.s	9f
 	tst.w	my_port+P_ACTIVE
-	beq.s	8f
+	beq.s	9f
+	addq.b	#1,hook_busy
 	movem.l	%d0-%d3,-(%sp)
 	bsr	fine			| (both ends before TOS counts the tick)
 	move.l	%d0,-(%sp)
@@ -922,16 +933,15 @@ tc_hook:
 	move.w	tc_sr,-(%sp)		| (the interrupted code's IPL, supervisor)
 	move.l	old_tc(%pc),-(%sp)
 	rts
-8:	sf	hook_busy
-9:	move.l	old_tc(%pc),-(%sp)
+9:	addq.l	#1,ah_passed		| (a tick that takes nothing)
+	move.l	old_tc(%pc),-(%sp)
 	rts
 
-tc_work:				| TOS's handler done, IPL 6 still
+tc_work:				| TOS's handler done (its rte: our SR)
 	movem.l	%d0-%d7/%a0-%a6,-(%sp)
-	move.w	tc_sr,%d4		| down to the interrupted code's IPL
-	move.w	%d4,%sr
+	move.w	%sr,%d4			| the interrupted code's IPL, this tick's
 	tas	card_busy		| the card's lock taken only now: STinG's
-	bne	6f			| poll runs in TOS's handler (etv_timer)
+	bne	60f			| poll runs in TOS's handler (etv_timer)
 	tst.b	ovw_on			| and wants it
 	bne	7f
 	tst.b	ovw_stop
@@ -968,7 +978,9 @@ tc_work:				| TOS's handler done, IPL 6 still
 	move.l	%d0,ah_where
 5:
 7:	sf	card_busy
-6:	sf	hook_busy
+	bra.s	6f
+60:	addq.l	#1,ah_passed		| the card held: nothing taken this tick
+6:	subq.b	#1,hook_busy
 	movem.l	(%sp)+,%d0-%d7/%a0-%a6
 	rte
 
@@ -2313,7 +2325,7 @@ msg_run:	.asciz	"AERANEC.STX: a STinG module, loaded by STinG.\r\n"
 msg_card:	.asciz	"AERANEC.STX: no EtherNEC or NetUSBee answers on the cartridge port.\r\n"
 msg_sting:	.asciz	"AERANEC.STX: STinG not found.\r\n"
 s_name:		.asciz	"EtherNet"
-s_version:	.asciz	"01.06"
+s_version:	.asciz	"01.09"
 dup_name:	.asciz	"AERANEC_DUPLEX"
 s_author:	.asciz	"AERA | Erez Yaary"
 s_none:		.asciz	"No selection"
@@ -2421,7 +2433,8 @@ ah_ipl_tx:	.space	4
 ah_hook:	.space	4
 ah_work:	.space	4
 ah_frames:	.space	4
-		.space	4
+ah_passed:	.space	4		| (01.07) ticks that took nothing: the card
+					| held, or TC_DEPTH ticks' work waiting
 AH_LONGS = 8
 aq_timer:	.space	4		| frames the timer took off the card
 aq_full:	.space	4		| times the queue had no room
@@ -2442,7 +2455,7 @@ rq_after:	.space	2
 drain_left:	.space	2
 dr_taken:	.space	2
 card_busy:	.space	1		| the card's lock (tas)
-hook_busy:	.space	1		| the timer's hook at work (tas)
+hook_busy:	.space	1		| ticks whose work hasn't ended
 	.even
 tc_sr:		.space	2		| the SR TOS's handler returns to tc_work with
 next_pkt:	.space	1

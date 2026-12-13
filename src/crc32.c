@@ -1,12 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 AERA | Erez Yaary */
 /*
- * crc32.c - CRC-32 a byte at a time from a 1 KB table (crc32.h). On a
- * 68000 a byte is a load, an eor, a table read and a shift by 8 (no
- * multiply or divide: no __mulsi3 or *di3 is called; tests/crc32 checks):
- * about 40 cycles a byte by its instructions, some 200 KB/s at 8 MHz (an
- * estimate, not a measurement), ahead of what an ST's network carries.
- * The table is constant, in the program's read-only data.
+ * crc32.c - CRC-32 from a 1 KB table (crc32.h). On a 68000 to a 68060 the
+ * loop is written by hand, four bytes a pass from four tables (slicing by
+ * 4: the three more, 3 KB, made on the first call of 16 bytes or more,
+ * where malloc gives them; else a byte a pass). tests/crc32's bench, in
+ * Hatari, 32 KB pieces: 91 -> 73 cycles a byte on an 8 MHz ST, 28 -> 19
+ * on a Falcon (an even address; 48 -> 33 from an odd one), 12 Dec 2026.
+ * Elsewhere (the ColdFire, this computer) it is C, a byte a pass. No
+ * multiply or divide either way: no __mulsi3 or *di3 is called (tests/crc32
+ * checks). The first table is constant, in the program's read-only data.
  */
 #include "crc32.h"
 
@@ -77,11 +80,107 @@ static const unsigned long crc_tab[256] = {
 	0xb40bbe37UL, 0xc30c8ea1UL, 0x5a05df1bUL, 0x2d02ef8dUL
 };
 
+#if defined(__m68k__) && !defined(__mcoldfire__)
+#include <stdlib.h>
+/* slicing by 4: four tables of 256, T0 crc_tab itself, Tk[i] = (Tk-1[i] >> 8) ^ crc_tab[Tk-1[i] & 255]; made on
+   first use (3 KB), not in the program's data */
+static unsigned long *crc_t4;
+
+static int t4_make(void)
+{
+	int i, k;
+	if (crc_t4)
+		return 1;
+	if (!(crc_t4 = malloc(3 * 256 * sizeof(unsigned long))))
+		return 0;
+	for (k = 0; k < 3; k++)
+		for (i = 0; i < 256; i++) {
+			unsigned long v = k ? crc_t4[(k - 1) * 256 + i] : crc_tab[i];
+			crc_t4[k * 256 + i] = (v >> 8) ^ crc_tab[v & 255];
+		}
+	return 1;
+}
+#endif
+
 unsigned long crc32_update(unsigned long crc, const void *p, long n)
 {
 	const unsigned char *b = p;
 	unsigned long c = crc ^ 0xFFFFFFFFUL;
+#if defined(__m68k__) && !defined(__mcoldfire__)
+	/* four bytes a pass where the tables could be made: each byte, with c's byte in turn, picks from its table
+	   (the last byte from crc_tab, the first from the third made), and the four taken together are c. dbra
+	   counts a word: at most 65536 passes, 256 KB, a loop */
+	if (n >= 16 && t4_make()) {
+		long q = n >> 2;
+		n &= 3;
+		while (q > 0) {
+			long k = q > 65536L ? 65536L : q;
+			unsigned short left = (unsigned short)(k - 1);
+			unsigned long t, u;
+			q -= k;
+			__asm__ volatile(
+				"1:	moveq	#0,%[t]\n\t"
+				"	moveb	%[b]@+,%[t]\n\t"
+				"	eorb	%[c],%[t]\n\t"
+				"	addw	%[t],%[t]\n\t"
+				"	addw	%[t],%[t]\n\t"
+				"	movel	%[t3]@(0,%[t]:w),%[u]\n\t"
+				"	lsrl	#8,%[c]\n\t"
+				"	moveq	#0,%[t]\n\t"
+				"	moveb	%[b]@+,%[t]\n\t"
+				"	eorb	%[c],%[t]\n\t"
+				"	addw	%[t],%[t]\n\t"
+				"	addw	%[t],%[t]\n\t"
+				"	movel	%[t2]@(0,%[t]:w),%[t]\n\t"
+				"	eorl	%[t],%[u]\n\t"
+				"	lsrl	#8,%[c]\n\t"
+				"	moveq	#0,%[t]\n\t"
+				"	moveb	%[b]@+,%[t]\n\t"
+				"	eorb	%[c],%[t]\n\t"
+				"	addw	%[t],%[t]\n\t"
+				"	addw	%[t],%[t]\n\t"
+				"	movel	%[t1]@(0,%[t]:w),%[t]\n\t"
+				"	eorl	%[t],%[u]\n\t"
+				"	lsrl	#8,%[c]\n\t"
+				"	moveq	#0,%[t]\n\t"
+				"	moveb	%[b]@+,%[t]\n\t"
+				"	eorb	%[c],%[t]\n\t"
+				"	addw	%[t],%[t]\n\t"
+				"	addw	%[t],%[t]\n\t"
+				"	movel	%[t0]@(0,%[t]:w),%[c]\n\t"
+				"	eorl	%[u],%[c]\n\t"
+				"	dbra	%[left],1b"
+				: [c] "+d"(c), [b] "+a"(b), [left] "+d"(left), [t] "=&d"(t), [u] "=&d"(u)
+				: [t0] "a"(crc_tab), [t1] "a"(crc_t4), [t2] "a"(crc_t4 + 256), [t3] "a"(crc_t4 + 512)
+				: "cc", "memory");
+		}
+	}
+	/* the 68000 to the 68060: the loop by hand, 84 cycles a byte on a 68000 by its instructions (gcc's
+	   took some 140: andi.l #255, two add.l, a long count compared and branched; EBackup measured 17 ms a
+	   KB on an 8 MHz ST, 9 Dec 2026). dbra counts a word: at most 65536 bytes a pass. Not on the ColdFire,
+	   which has no dbra and no move.l with a word index: the C loop there */
+	while (n > 0) {
+		long k = n > 65536L ? 65536L : n;
+		unsigned short left = (unsigned short)(k - 1);
+		unsigned long t;
+		n -= k;
+		__asm__ volatile(
+			"1:	moveq	#0,%[t]\n\t"
+			"	moveb	%[b]@+,%[t]\n\t"
+			"	eorb	%[c],%[t]\n\t"
+			"	addw	%[t],%[t]\n\t"
+			"	addw	%[t],%[t]\n\t"
+			"	lsrl	#8,%[c]\n\t"
+			"	movel	%[tab]@(0,%[t]:w),%[t]\n\t"
+			"	eorl	%[t],%[c]\n\t"
+			"	dbra	%[left],1b"
+			: [c] "+d"(c), [b] "+a"(b), [left] "+d"(left), [t] "=&d"(t)
+			: [tab] "a"(crc_tab)
+			: "cc", "memory");
+	}
+#else
 	while (n-- > 0)
 		c = crc_tab[(unsigned char)(c ^ *b++)] ^ (c >> 8);
+#endif
 	return c ^ 0xFFFFFFFFUL;
 }

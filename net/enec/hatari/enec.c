@@ -513,9 +513,19 @@ static void deliver(const uint8_t *f, ssize_t n)
 	}
 }
 
+/* HATARI_ENEC_8K: a card of 8 KB, as most NetUSBees and EtherNECs: $60-$7F
+   the same memory as $40-$5F */
+static uint16_t at8k(uint16_t a)
+{
+	static int k = -1;
+	if (k < 0)
+		k = getenv("HATARI_ENEC_8K") != NULL;
+	return k && a >= 0x6000 && a < 0x8000 ? (uint16_t)(a - 0x2000) : a;
+}
+
 static uint8_t dma_rd(void)
 {
-	uint8_t v = mem[rsar++];
+	uint8_t v = mem[at8k(rsar++)];
 	if (rsar == (pstop << 8) && rsar > 32)
 		rsar = (uint16_t)(pstart << 8);
 	if (rbcr && !--rbcr)
@@ -526,7 +536,7 @@ static uint8_t dma_rd(void)
 static void dma_wr(uint8_t v)
 {
 	if (rsar >= 32)
-		mem[rsar] = v;
+		mem[at8k(rsar)] = v;
 	rsar++;
 	if (rbcr && !--rbcr)
 		isr |= 0x40;

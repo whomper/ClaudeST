@@ -16,6 +16,7 @@ $(B):
 test: $(B)/test_dialog $(B)/test_dialog_click
 	./$(B)/test_dialog
 	./$(B)/test_dialog_click
+	@if command -v $(CROSS)gcc >/dev/null; then $(MAKE) --no-print-directory gc; else echo "gc: no $(CROSS)gcc, skipped"; fi
 clean:
 	rm -rf $(B)
 .PHONY: test clean
@@ -74,3 +75,29 @@ $(C)/%.o: $(A)/%.S | $(C)
 $(C):
 	mkdir -p $@
 .PHONY: cmp
+
+# A dialog program linked as the apps link (-ffunction-sections -fdata-sections, --gc-sections), without
+# dlg_countdown and with it: make gc reads both with nm (gc_check.sh). Without it, none of the countdown is linked
+G       := $(B)/gc
+GCFLAGS := $(filter-out -DDLG_TRACE,$(TCFLAGS)) -ffunction-sections -fdata-sections
+GOBJS   := $(G)/crt0.o $(G)/dialog.o $(G)/gem.o $(G)/libc.o $(G)/tos.o $(G)/nf.o
+gc: $(G)/none.elf $(G)/with.elf gc_check.sh
+	sh gc_check.sh $(CROSS)nm $(G)/none.elf $(G)/with.elf
+	@$(CROSS)size $(G)/none.elf $(G)/with.elf
+$(G)/none.elf: $(G)/gc.o $(GOBJS)
+	$(CROSS)gcc $(TLDFLAGS) -Wl,--gc-sections -o $@ $^ -lgcc
+$(G)/with.elf: $(G)/gc_cd.o $(GOBJS)
+	$(CROSS)gcc $(TLDFLAGS) -Wl,--gc-sections -o $@ $^ -lgcc
+$(G)/gc.o: gc.c $(U)/dialog.h | $(G)
+	$(CROSS)gcc $(GCFLAGS) -c -o $@ $<
+$(G)/gc_cd.o: gc.c $(U)/dialog.h | $(G)
+	$(CROSS)gcc $(GCFLAGS) -DCD -c -o $@ $<
+$(G)/%.o: $(U)/%.c $(U)/dialog.h | $(G)
+	$(CROSS)gcc $(GCFLAGS) -c -o $@ $<
+$(G)/%.o: $(A)/%.c | $(G)
+	$(CROSS)gcc $(GCFLAGS) -c -o $@ $<
+$(G)/%.o: $(A)/%.S | $(G)
+	$(CROSS)gcc -m68000 -c -o $@ $<
+$(G):
+	mkdir -p $@
+.PHONY: gc

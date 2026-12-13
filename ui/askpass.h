@@ -23,6 +23,11 @@
    Cancel (buf all zeros), -1 no memory for the dialog (buf all zeros) */
 int askpass(const char *app, const char *file, char *buf, int max, int again);
 
+/* the same with two lines of the caller's (each up to 36 characters) in
+   place of the file's name and "This file needs a password." (EWeb's
+   master password: "Saved passwords are locked." and the like) */
+int askpass_said(const char *app, const char *first, const char *said, char *buf, int max);
+
 /* the bytes at p wiped, so the compiler can't leave them out (a memset
    before free is one it may) */
 void askpass_wipe(void *p, long n);

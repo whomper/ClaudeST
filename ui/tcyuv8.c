@@ -32,6 +32,29 @@ void tc8_init(TC_YUV8 *t)
 				t->lv[k][c][v] = (uint8_t) (((v * 3 + bayer[k] * 16 + 8) >> 8) * place[c]);
 }
 
+/* the cube of 6: [i] register 16 + i, i = red x 36 + green x 6 + blue */
+#define L6(x) ((x) * 200)
+#define S6(i) { L6((i) / 36), L6((i) / 6 % 6), L6((i) % 6) }
+#define S6x6(i) S6(i), S6(i + 1), S6(i + 2), S6(i + 3), S6(i + 4), S6(i + 5)
+#define S6x36(i) S6x6(i), S6x6(i + 6), S6x6(i + 12), S6x6(i + 18), S6x6(i + 24), S6x6(i + 30)
+const short tc8_rgb6[216][3] = { S6x36(0), S6x36(36), S6x36(72), S6x36(108), S6x36(144), S6x36(180) };
+
+void tc8_init6(TC_YUV8 *t)
+{
+	/* (tc8_row's pen is 255 - the three parts, a byte: each part here
+	   base - level x place, a byte, the bases 80 + 80 + 79 = 239, so the
+	   pen is 16 + red x 36 + green x 6 + blue; the level (v x 5 + the
+	   dither's threshold) >> 8, 0 to 5, 255 staying 5) */
+	int k, c, v;
+	static const int place[3] = { 36, 6, 1 }, base[3] = { 80, 80, 79 };
+	memset(t, 0, sizeof *t);
+	tc_yuv_sums(&t->s);
+	for (k = 0; k < 16; k++)
+		for (c = 0; c < 3; c++)
+			for (v = 0; v < 256; v++)
+				t->lv[k][c][v] = (uint8_t) (base[c] - ((v * 5 + bayer[k] * 16 + 8) >> 8) * place[c]);
+}
+
 void tc8_row(const TC_YUV8 *t, int line, const uint8_t *y, const uint8_t *u, const uint8_t *v, uint8_t *dst, long n)
 {
 	const TC_YUV *s = &t->s;

@@ -6,7 +6,8 @@ and more made from them here.
 
     run.py TEST_PIC                 every check (make test)
     run.py TEST_PIC_DSP             the same, and the DSP's dither against
-                                    the 68030's (make testdsp)
+                                    the 68030's, and its decodes stopped
+                                    part way (make testdsp)
     run.py --same TEST_PIC OTHER    OTHER (the 68030 build under QEMU) must
                                     give the very same bytes (make test68k)
 
@@ -18,8 +19,9 @@ WebP's chroma too, from Pillow's libwebp's). WebP only in EWeb's builds
 (libjpeg-turbo's and the DSP's: -DPIC_LIBWEBP); the others refuse it. Then
 shrunk to a third and enlarged by half, compared with Pillow's box filter
 and nearest neighbour, and dithered to 16 colours (the mean colour kept).
-Last, every file cut short and with bytes changed, under AddressSanitizer
-and UBSan. Needs Pillow and numpy."""
+A JPEG cut short and stopped by a turn part way, the picture kept: the
+rows it didn't reach clear. Last, every file cut short and with bytes
+changed, under AddressSanitizer and UBSan. Needs Pillow and numpy."""
 import glob
 import os
 import shlex
@@ -338,6 +340,21 @@ def main():
         if r.returncode != 0:
             fails += 1
             print("FAIL dithered on the DSP")
+    if "dsp" in os.path.basename(shlex.split(cmd)[0]):
+        # a DSP decode stopped by pic_poll at each of its turns (the first
+        # one in the DSP's check), another picture after each: still on the
+        # DSP, its pixels as before (EChat's photos, 13 Dec 2026)
+        for a, b in (((os.path.join(GEN, "s420.jpg"), "0", "0"), (os.path.join(IMG, "testorig.jpg"), "0", "0")),
+                     ((os.path.join(GEN, "big.jpg"), "530", "348"), (os.path.join(GEN, "s420.jpg"), "113", "74")),
+                     # progressive: libjpeg's scans, then the coefficients
+                     # to the DSP with a turn every MCU (libjpeg's builds)
+                     ((os.path.join(GEN, "bigprog.jpg"), "530", "348"), (os.path.join(GEN, "s420.jpg"), "113", "74"))):
+            r = subprocess.run(shlex.split(cmd) + ["-T"] + list(a) + list(b), capture_output=True, text=True)
+            checks += 1
+            print(r.stdout.strip()[-3000:], r.stderr.strip()[-2000:])
+            if r.returncode != 0:
+                fails += 1
+                print("FAIL stopped on the DSP")
     if "ovldsp" in os.path.basename(shlex.split(cmd)[0]):
         # PIC.OVL's check in steps (prepare_step) against its prepare in one
         r = subprocess.run(shlex.split(cmd) + ["-P"] + pictures(), capture_output=True, text=True)
@@ -353,6 +370,17 @@ def main():
     if r.returncode != 0:
         fails += 1
         print("FAIL in slices")
+    # a JPEG stopped part way, the picture kept: the rows not reached
+    # clear, with malloc's memory filled so that a row left unwritten shows
+    asan = os.environ.get("ASAN_OPTIONS", "")
+    env = dict(os.environ, ASAN_OPTIONS=(asan + ":" if asan else "") + "malloc_fill_byte=170:max_malloc_fill_size=268435456")
+    r = subprocess.run(shlex.split(cmd) + ["-C"] + [p for p in pictures() if p.endswith(".jpg")],
+                       capture_output=True, text=True, env=env)
+    checks += 1
+    print(r.stdout.strip()[-3000:], r.stderr.strip()[-2000:])
+    if r.returncode != 0:
+        fails += 1
+        print("FAIL stopped part way")
     # a JPEG a row at a time (pic_jpeg_rows), read in pieces: the same rows
     r = subprocess.run(shlex.split(cmd) + ["-R"] + pictures(), capture_output=True, text=True)
     checks += 1

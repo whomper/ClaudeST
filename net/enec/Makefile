@@ -3,7 +3,9 @@
 # AERANEC.STX, the STinG driver for an EtherNEC or NetUSBee (aeranec.S),
 # and its tests:
 #   make            build/AERANEC.STX
-#   make sttest     build/STTEST.PRG, the STinG client the tests run
+#   make sttest     build/STTEST.PRG, the STinG client the tests run, and
+#                   STTESTE.PRG, TCP in taken as EFTP takes it (run.py --eftp),
+#                   and CHAIN.PRG, a slow Timer C hook below STinG (--chain)
 #   make necduplx   build/NECDUPLX.TTP, the duplex in the card's EEPROM
 #                   (necduplx.c); its rig: test/necrig.py
 #   make hatari     Hatari 2.4.1 with the card on its cartridge port
@@ -32,13 +34,25 @@ $(B)/aeranec.elf: $(B)/aeranec.o aeranec.ld
 $(B)/aeranec.o: aeranec.S | $(B)
 	$(CC) -m68000 -c -o $@ $<
 
-sttest: $(B)/STTEST.PRG
+sttest: $(B)/STTEST.PRG $(B)/STTESTE.PRG $(B)/CHAIN.PRG
+$(B)/CHAIN.PRG: $(B)/chain.elf ../../tools/elf2tos.py
+	python3 ../../tools/elf2tos.py $< $@
+$(B)/chain.elf: $(B)/chain.o
+	$(CC) $(LDFLAGS) -Wl,-T,$(A)/link.ld -o $@ $<
+$(B)/chain.o: test/chain.S | $(B)
+	$(CC) -m68000 -c -o $@ $<
 $(B)/STTEST.PRG: $(B)/sttest.elf ../../tools/elf2tos.py
 	python3 ../../tools/elf2tos.py $< $@
 $(B)/sttest.elf: $(RT) $(B)/sttest.o
 	$(CC) $(LDFLAGS) -Wl,-T,$(A)/link.ld -o $@ $^ -lgcc
 $(B)/sttest.o: test/sttest.c | $(B)
 	$(CC) $(CFLAGS) -c -o $@ $<
+$(B)/STTESTE.PRG: $(B)/sttest_e.elf ../../tools/elf2tos.py
+	python3 ../../tools/elf2tos.py $< $@
+$(B)/sttest_e.elf: $(RT) $(B)/sttest_e.o
+	$(CC) $(LDFLAGS) -Wl,-T,$(A)/link.ld -o $@ $^ -lgcc
+$(B)/sttest_e.o: test/sttest.c | $(B)
+	$(CC) $(CFLAGS) -DEFTPLIKE -c -o $@ $<
 $(B)/sting_s.o: $(A)/sting.S | $(B)
 	$(CC) -m68000 -c -o $@ $<
 $(B)/%.o: $(A)/%.c | $(B)

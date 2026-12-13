@@ -13,7 +13,7 @@ What is in the zip
   necduplx.ttp  NECDUPLX 3: shows whether the card runs in full or half
                 duplex, and changes it where the chip takes it from: the
                 small EEPROM on the card.
-  nettest.ttp   NETTEST 8: measures the network through STinG. Run as
+  nettest.ttp   NETTEST 9: measures the network through STinG. Run as
                 "nettest.ttp WEB" it needs nothing but an internet line.
   readme.txt    This file.
   aeranec.txt   The driver in detail: its settings, what it counts,
@@ -83,10 +83,25 @@ Testing the network
 STinG's settings with AERANEC
   STinG CPX, Delay:                          10
   STinG Protocols CPX, TCP, MSS:             1460
-  STinG Protocols CPX, TCP, Receive Window:  4380, or 5840 once the card
-                                             is in half duplex
+  STinG Protocols CPX, TCP, Receive Window:  as below
   Don't set the MSS to 512 or 1024: STinG's TCP.STX 01.35 then stops for
   good after a while (with any driver).
+
+  Which Receive Window (NETTEST shows how many frames the card holds:
+  "the card's receive ring ... (4 full frames)" on most cards):
+    The card holds 9 frames (any Atari):       5840
+    A TT or Falcon, the card holds 4 frames:   5840 for the most speed;
+                                               4380 if NETTEST shows
+                                               frames missed
+    An ST or STE, the card holds 4 frames:     4380; 2920 if NETTEST
+                                               shows frames missed
+  2920 is the safe choice: it never overflows the card, at a cost in
+  speed. If NETTEST's runs show "missed" frames or overruns with waits
+  of 250 ms or more, take the window a step down (5840, 4380, 2920),
+  reboot and test again. aeranec.txt has the measurements: on a real
+  Falcon with an accelerator, 5840 gave 240 KB/s by TCP on the home
+  network and 72 to 183 KB/s from speed.cloudflare.com, depending on the
+  server's distance and on whether the card overflowed.
 
 The risk of writing the EEPROM
   The EEPROM holds the card's address and settings. NECDUPLX writes only

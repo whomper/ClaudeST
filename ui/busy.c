@@ -25,11 +25,17 @@ void busy_idle(void)
 	short msg[8], which, i;
 	AEVENT ev;
 	short flags = (short)((on ? MU_KEYBD : 0) | MU_TIMER | (busy_message ? MU_MESAG : 0));
+	/* data coming (conn_flowing): a turn without the timer's wait, which
+	   costs TOS 4.04's AES 15-18 ms (EMail's 100 headers through a Direct
+	   connection on Falcon-4:16: 4.50 s, 3.45 s without it); waiting for
+	   data, 5 ms, so nothing spins */
+	short ms = (short)(conn_flowing ? 0 : 5);
+	conn_flowing = 0;
 	if (!on && !busy_message) {
-		evnt_timer_(5);
+		evnt_timer_(ms);
 		return;
 	}
-	which = evnt_multi_(flags, 0, 0, 0, 5, msg, &ev);
+	which = evnt_multi_(flags, 0, 0, 0, ms, msg, &ev);
 	if ((which & MU_MESAG) && !av_modal_message(msg))
 		busy_message(msg);	/* the app's: redraws, a refused menu, ... */
 	if (!(which & MU_KEYBD))

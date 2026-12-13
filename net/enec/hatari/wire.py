@@ -107,8 +107,32 @@ def bridge(tap, s, drop):
     n = [0, 0]
     ra, rl = Resent(), Resent()
     model = ("127.0.0.1", HATARI_PORT)
+    delay = float(os.environ.get("WIREDELAY", "0")) / 1000	# ms on the way to the Atari
+    late = []
+    # BCAST=MS: a home network's broadcasts (another machine's ARP question)
+    # to the card every MS milliseconds, BCASTN at a time
+    bcast = float(os.environ.get("BCAST", "0")) / 1000
+    bcastn = int(os.environ.get("BCASTN", "1"))
+    arp = (b"\xff" * 6 + b"\x02\0\0\0\0\x99" + b"\x08\x06" + b"\0\x01\x08\0\x06\x04\0\x01" +
+           b"\x02\0\0\0\0\x99" + socket.inet_aton("192.168.77.98") + b"\0" * 6 +
+           socket.inet_aton("192.168.77.99") + b"\0" * 18)
+    next_b = time.monotonic() + bcast
     while True:
-        r, _, _ = select.select([s, tap], [], [])
+        r, _, _ = select.select([s, tap], [], [], 0.0005 if late or bcast else None)
+        if bcast and time.monotonic() >= next_b:
+            next_b += bcast
+            for _ in range(bcastn):
+                late.append((0, arp))
+            late.sort(key=lambda x: x[0])
+        while late and late[0][0] <= time.monotonic():
+            f = late.pop(0)[1]
+            now = time.monotonic()
+            if free > now:
+                time.sleep(free - now)
+                now = free
+            free = now + (max(len(f), 60) + 24) * 8 / 10e6
+            stats["to_atari"] += 1
+            s.sendto(f, model)
         if s in r:
             f, _ = s.recvfrom(4096)
             n[0] += 1
@@ -132,6 +156,9 @@ def bridge(tap, s, drop):
                         stats["dropped"] += 1
                         continue
             stats["resent_to_atari"] += rl.see(f)
+            if delay:
+                late.append((time.monotonic() + delay, f))
+                continue
             now = time.monotonic()
             if free > now:
                 time.sleep(free - now)

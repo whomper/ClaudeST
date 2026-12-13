@@ -65,6 +65,27 @@ int dlg_later_waiting(void);		/* 1 while objects wait */
 void dlg_press_later(short x, short y, short kstate);
 int dlg_press_waiting(void);		/* 1 while one waits */
 
+/* A countdown on a button (EChat's sign-in: "Send again in 0:59" ... "0:01", then "Send it again"):
+     dlg_countdown(tree, AGAIN, 60, "Send again in %u:%02u", "Send it again");
+     r = dlg_modal(tree, 0, CANCEL);
+   From now the button obj is greyed (DISABLED) and its text is fmt with the minutes and seconds left (two unsigned
+   ints; the seconds rounded up, so 60 shows "1:00", then "0:59"), written into a buffer of dialog.c's (47 characters
+   at most) that the button points to while it counts: fmt and plain are only read and must last until it ends. At
+   zero the button takes plain as its text and is live again. dlg_do counts it: it asks evnt_multi for a timer only
+   while a button of its own tree counts, wakes when the text changes, and draws that button alone (dlg_draw) when it
+   does; it goes on across dlg_do calls (a loop that runs dlg_do again), and a dialog put away and shown again finds
+   the time gone by. A press on the button, Return when it is the DEFAULT, or a dlg_keys key acting on it, does
+   nothing while it counts; Esc and Undo are as ever (cancel is never refused). Nothing is drawn by dlg_countdown
+   itself: call it before the dialog is drawn, or dlg_draw the button after. seconds 0 ends a countdown at once (the
+   plain text, live). Four buttons may count at once, in all the dialogs: 0 when there is no room, or no memory for
+   the four's slots (taken from the heap at the first call; the button as it was), else 1. dlg_do reaches the
+   countdown through one pointer that only dlg_countdown sets: an app that never calls it links none of it. dlg_countdown_left: the seconds left (rounded up), 0 when it doesn't count; the button's text and
+   state are brought up to date, not drawn. End a countdown (seconds 0) before its tree is freed; one forgotten is let
+   go, never written, once its button no longer shows the countdown's text (the app set the button itself, or the
+   tree's memory was taken again). */
+int dlg_countdown(OBJECT *tree, short obj, unsigned seconds, const char *fmt, const char *plain);
+unsigned dlg_countdown_left(OBJECT *tree, short obj);
+
 /* The band's badge (the Hebrew keyboard's, the guidelines 5.3), drawn by the app over the dialog's title band from
    dlg_band, on TOS where the band shows: when dlg_do starts and after F10 (the band drawn again first). NULL: none */
 extern void (*dlg_badge)(OBJECT *tree, short band);

@@ -13,6 +13,7 @@
  *
  *     test_ovl TLS.OVL
  */
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -594,7 +595,11 @@ static void entries(const char *built, const char *committed)
 		return;
 	}
 	t = be32(file + 2);
-	check((file[28 + 6] << 8 | file[28 + 7]) == 84, "the built table holds `waiting`: 84 bytes");
+	/* 1.26 adds nine entries after `waiting` (tlscrypto.h), 1.27 `aead`, 1.28 `random_bytes`, 1.31
+	   sha256_begin, _update and _end, 1.32 `random_fast`: 144 bytes */
+	check((file[28 + 6] << 8 | file[28 + 7]) == 144,
+	      "the built table holds `waiting`, 1.26's nine, 1.27's aead, 1.28's random_bytes, 1.31's three "
+	      "sha256_* and 1.32's random_fast: 144 bytes");
 	check(be32(file + 28 + 80) != 0 && be32(file + 28 + 80) < (uint32_t)t, "`waiting` points into its code");
 	fx = file + 28 + t + be32(file + 6) + be32(file + 14);
 	at = (long)be32(fx);	/* (as real() walks them: 1 a step of 254 alone) */
@@ -615,6 +620,28 @@ static void entries(const char *built, const char *committed)
 	      "an overlay of the first table: taken, without `waiting` (tls_waiting -1)");
 	o.size = (short)sizeof(TLS_OVL);
 	check(TLSOVL_HAS(&o, waiting), "an overlay of 1.24's table: `waiting` there");
+	check(TLSOVL_HAS(&o, pbkdf2_end), "an overlay of 1.26's table: tlscrypto's entries there");
+	check(TLSOVL_HAS(&o, aead), "an overlay of 1.27's table: aead there");
+	check(TLSOVL_HAS(&o, random_bytes), "an overlay of 1.28's table: random_bytes there");
+	check(TLSOVL_HAS(&o, sha256_end), "an overlay of 1.31's table: sha256_begin, _update and _end there");
+	check(TLSOVL_HAS(&o, random_fast), "an overlay of 1.32's table: random_fast there");
+	o.size = (short)offsetof(TLS_OVL, random_fast);
+	check(TLSOVL_HAS(&o, sha256_end) && !TLSOVL_HAS(&o, random_fast),
+	      "an overlay of 1.31's table: sha256_*, no random_fast (tlsc_random_fast -1)");
+	o.size = (short)offsetof(TLS_OVL, sha256_begin);
+	check(TLSOVL_HAS(&o, random_bytes) && !TLSOVL_HAS(&o, sha256_begin) && !TLSOVL_HAS(&o, sha256_end),
+	      "an overlay of 1.28's table: random_bytes, no sha256_* (tlsc_sha256_end zeros)");
+	o.size = (short)offsetof(TLS_OVL, sha256_end);
+	check(!TLSOVL_HAS(&o, sha256_end), "a table cut before sha256_end: not taken (each call asks for it)");
+	o.size = (short)offsetof(TLS_OVL, random_bytes);
+	check(TLSOVL_HAS(&o, aead) && !TLSOVL_HAS(&o, random_bytes),
+	      "an overlay of 1.27's table: aead, no random_bytes (tlsc_random -1)");
+	o.size = (short)offsetof(TLS_OVL, aead);
+	check(TLSOVL_HAS(&o, pbkdf2_end) && !TLSOVL_HAS(&o, aead),
+	      "an overlay of 1.26's table: tlscrypto's first nine, no aead (tlsc_aead -1)");
+	o.size = (short)offsetof(TLS_OVL, sha1);
+	check(TLSOVL_HAS(&o, waiting) && !TLSOVL_HAS(&o, pbkdf2_end),
+	      "an overlay of 1.24's table: `waiting`, no tlscrypto (tlsc_have 0)");
 	free(file);
 	free(old);
 }

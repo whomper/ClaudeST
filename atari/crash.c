@@ -74,6 +74,8 @@ static short c_sr, c_has_addr;
 /* TOS's own record of the last bombs, from $380 */
 static long prev[27];
 static const char *prev_name;
+static void text_check(void);
+static char prg[220];		/* the program's file (crash_program, else the folder and the app's name) */
 
 void crash_note(const char *what)
 {
@@ -515,6 +517,7 @@ void crash_landing(void)
 	}
 	if (note[0])
 		add("last status: %s\r\n", note);
+	text_check();
 	save();
 	Supexec(crash_restore);
 	if (crash_cleanup)
@@ -643,6 +646,13 @@ void crash_install(const char *workdir, const char *name, const char *version)
 	if (n > 0 && path[n - 1] != '\\' && n < (int)sizeof(path) - 1)
 		path[n++] = '\\', path[n] = 0;
 	strncat(path, "crash.log", sizeof(path) - strlen(path) - 1);
+	if (!prg[0]) {
+		/* (the family's programs are named as their files: EVideo, EVIDEO.PRG) */
+		memcpy(prg, path, (size_t)n);
+		prg[n] = 0;
+		strncat(prg, name, sizeof(prg) - strlen(prg) - 13);
+		strcat(prg, ".prg");
+	}
 	crash_cpu = (short)get_cookie(0x5F435055L);	/* _CPU: 0 on a plain ST */
 #ifdef __mcoldfire__
 	if (crash_cpu < 20)
@@ -754,3 +764,188 @@ int crash_test(short scan)
 	return 0;
 }
 #endif
+
+/* ---------------- the code as it is and as the file has it ---------------- */
+
+/* the program's file, for the report's comparison of its code (a crash in
+   code that was overwritten: what changed, where); without it, the folder
+   given to crash_install and the app's name with .prg */
+void crash_program(const char *file)
+{
+	strncpy(prg, file, sizeof(prg) - 1);
+	prg[sizeof(prg) - 1] = 0;
+}
+
+/* After a crash, with the report being written: the TEXT in memory against
+   the file's, fixed up for the address it was loaded at, read in pieces
+   into a static buffer (no malloc in the crash path; nothing at the start,
+   where 400 KB summed would cost a stock Falcon). Each range that differs
+   (gaps under 16 bytes joined), at most 8: its place, length and first 32
+   bytes as they are and as the file has them. A file that can't be read or
+   isn't this program is one line; the rest of the report stands */
+#define TC_BUF 1024
+#define TC_RANGES 8
+static unsigned char tc_buf[TC_BUF];
+
+static int tc_read(long h, void *b, long n)
+{
+	return Fread((short)h, n, b) == n;
+}
+
+/* the next fixup's offset from the TEXT's start, -1 at the end */
+static long tc_fx, tc_fpos;	/* (and where the fixups' next bytes are in the file) */
+static unsigned char tc_fb[64];
+static int tc_fn, tc_fi;
+
+/* one handle, sought before each read: two on one file shared their place
+   under Hatari's GEMDOS drive */
+static int tc_byte(long h)
+{
+	if (tc_fi >= tc_fn) {
+		long n = Fseek(tc_fpos, (short)h, 0) == tc_fpos ? Fread((short)h, sizeof(tc_fb), tc_fb) : 0;
+		if (n <= 0)
+			return 0;
+		tc_fpos += n;
+		tc_fn = (int)n;
+		tc_fi = 0;
+	}
+	return tc_fb[tc_fi++];
+}
+
+static void tc_next(long h)
+{
+	int b;
+	if (tc_fx < 0)
+		return;
+	for (;;) {
+		b = tc_byte(h);
+		if (b == 0) {
+			tc_fx = -1;
+			return;
+		}
+		if (b == 1) {
+			tc_fx += 254;
+			continue;
+		}
+		tc_fx += b;
+		return;
+	}
+}
+
+/* a byte of the handler-before slot in an XBRA block ('XBRA', the id,
+   then that long): written by design when the vector was hooked */
+static int tc_xbra(const unsigned char *mem, long a)
+{
+	long x;
+	for (x = a & ~1L; x > a - 4; x -= 2)
+		if (x >= 8 && mem[x - 8] == 'X' && mem[x - 7] == 'B' && mem[x - 6] == 'R' && mem[x - 5] == 'A')
+			return 1;
+	return 0;
+}
+
+static void tc_hex(const char *what, const unsigned char *p, long n)
+{
+	long i;
+	add("  %s", what);
+	for (i = 0; i < n && i < 32; i++)
+		add("%s%02X", i & 3 ? "" : " ", p[i]);
+	add("\r\n");
+}
+
+static void text_check(void)
+{
+	long h, len = (long)(text_hi - text_lo), o = 0, at = -1, last = -1, n, i;
+	unsigned short hd[14];
+	unsigned char was[32];
+	int ranges = 0, more = 0;
+	long diff = 0;
+	const unsigned char *mem = (const unsigned char *)text_lo;
+	if (!prg[0])
+		return;
+	h = Fopen(prg, 0);
+	if (h < 0) {
+		add("code check: %s not opened (%ld)\r\n", prg, h);
+		return;
+	}
+	if (!tc_read(h, hd, 28) || hd[0] != 0x601A || (long)((u32)hd[1] << 16 | hd[2]) != len) {
+		add("code check: %s isn't this program's file\r\n", prg);
+		Fclose((short)h);
+		return;
+	}
+	{
+		long tl = (long)((u32)hd[1] << 16 | hd[2]), dl = (long)((u32)hd[3] << 16 | hd[4]),
+		     sl = (long)((u32)hd[7] << 16 | hd[8]);
+		unsigned char f4[4];
+		tc_fn = tc_fi = 0;
+		tc_fx = -1;
+		tc_fpos = 28 + tl + dl + sl + 4;
+		if (Fseek(tc_fpos - 4, (short)h, 0) >= 0 && tc_read(h, f4, 4))
+			tc_fx = (long)((u32)f4[0] << 24 | (u32)f4[1] << 16 | (u32)f4[2] << 8 | f4[3]);
+		if (tc_fx == 0)
+			tc_fx = -1;		/* (no fixups) */
+	}
+	while (o < len) {
+		n = len - o < TC_BUF ? len - o : TC_BUF;
+		if (Fseek(28 + o, (short)h, 0) != 28 + o || !tc_read(h, tc_buf, n)) {
+			add("code check: %s ends early\r\n", prg);
+			break;
+		}
+		while (tc_fx >= 0 && tc_fx < o + n) {
+			unsigned char *q = tc_buf + (tc_fx - o);
+			if (tc_fx + 4 > o + n) {
+				if (o + n < len) {
+					n = tc_fx - o;	/* (the piece ends before a fixup's long; the next reads it whole) */
+					break;
+				}
+				/* (a long across the TEXT's end: its bytes here not compared) */
+				memcpy(q, mem + tc_fx, (size_t)(len - tc_fx));
+				tc_next(h);
+				continue;
+			}
+			u32 v = (u32)q[0] << 24 | (u32)q[1] << 16 | (u32)q[2] << 8 | q[3];
+			v += text_lo;
+			q[0] = (unsigned char)(v >> 24), q[1] = (unsigned char)(v >> 16);
+			q[2] = (unsigned char)(v >> 8), q[3] = (unsigned char)v;
+			tc_next(h);
+		}
+		for (i = 0; i < n; i++) {
+			long a = o + i;
+			if (mem[a] == tc_buf[i] || tc_xbra(mem, a))
+				continue;
+			diff++;
+			if (at >= 0 && a - last < 16) {
+				if (a - at < 32)
+					was[a - at] = tc_buf[i];
+				last = a;
+				continue;
+			}
+			if (at >= 0) {
+				add("  +$%06lX, %ld bytes\r\n", (unsigned long)at, last - at + 1);
+				tc_hex("now:  ", mem + at, last - at + 1);
+				tc_hex("file: ", was, last - at + 1);
+			}
+			if (ranges == TC_RANGES) {
+				more = 1;
+				at = -1;
+				continue;
+			}
+			if (!ranges)
+				add("code changed since it was loaded (in memory against %s):\r\n", prg);
+			ranges++;
+			at = last = a;
+			memcpy(was, mem + a, sizeof(was));	/* (bytes past the range: the same in both) */
+			was[0] = tc_buf[i];
+		}
+		o += n;
+	}
+	if (at >= 0) {
+		add("  +$%06lX, %ld bytes\r\n", (unsigned long)at, last - at + 1);
+		tc_hex("now:  ", mem + at, last - at + 1);
+		tc_hex("file: ", was, last - at + 1);
+	}
+	if (more)
+		add("  and more: %ld bytes changed in all\r\n", diff);
+	else if (o >= len && !ranges)
+		add("code check: the code is as its file has it\r\n");
+	Fclose((short)h);
+}

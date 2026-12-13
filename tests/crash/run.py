@@ -95,13 +95,13 @@ def run(machine, kind, reset=False):
     return d, text, open(rep, "rb").read().decode("latin-1") if os.path.exists(rep) else ""
 
 
-NAMES = {"b": "bus error, 2 bombs", "a": "address error, 3 bombs",
+NAMES = {"c": "bus error, 2 bombs", "b": "bus error, 2 bombs", "a": "address error, 3 bombs",
          "i": "illegal instruction, 4 bombs", "z": "division by zero, 5 bombs",
          "k": "bus error, 2 bombs", "f": "line F (an FPU instruction or none), 11 bombs",
          "w": "illegal instruction, 4 bombs"}
 
 for machine in [m for m in ("st", "falcon") if m in tos_for]:
-    for kind in "bizakfw":
+    for kind in "bizakfwc":
         if kind == "a" and machine != "st":
             continue			# a 68030 reads odd addresses
         d, con, rep = run(machine, kind)
@@ -125,6 +125,15 @@ for machine in [m for m in ("st", "falcon") if m in tos_for]:
                   tag + " where, as an offset into the program")
         if kind == "k":
             check(", SR 2" in rep, tag + " in supervisor mode")
+        if kind == "c":
+            m = re.search(r"CRASHT victim \+\$([0-9A-F]{6})", con)
+            check(m is not None and ("+$%s, 16 bytes" % m.group(1)) in rep and
+                  "now:   00000000 FFFF0000 FFFFFFFF 12345678" in rep and "code changed since it was loaded" in rep,
+                  tag + " the overwritten code: its range and what it holds now")
+            check(m is not None and "file: " in rep and "file:  00000000 FFFF0000" not in rep,
+                  tag + " ... and what the file has there")
+        elif kind != "w":
+            check("code check: the code is as its file has it" in rep, tag + " the code as its file has it")
         check("D0-D7" in rep and "A0-A6" in rep and "USP" in rep, tag + " the registers")
         check("last status: about to crash" in rep, tag + " the last status")
         cl = os.path.join(d, "CLEANUP.TXT")

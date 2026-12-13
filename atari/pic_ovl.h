@@ -48,4 +48,11 @@ void pic_ovl_quant_end(void *job);
 int pic_ovl_pens_take(short vdi, int n, const short rgb[][3]);
 void pic_ovl_pens_give(void);
 int pic_ovl_pens_held(void);
+/* PIC.OVL's dither of a whole picture once pic_ovl_step said 1: 1 the DSP
+   did it, 0 the program does it (no PIC.OVL, the 68030's, a palette of 2,
+   fewer than 1024 pixels or a row over 1280, or the DSP stopped
+   answering). pic_poll is called every 4 rows, its answer not taken; a
+   program whose pic_poll yields (coro.h) gives the event loop its turns
+   there */
+int pic_ovl_dither(const PIC *p, PIC_PAL *pal, unsigned char *out);
 #endif

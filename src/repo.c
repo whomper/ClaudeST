@@ -130,12 +130,30 @@ static int numbers(const char *s, const char *word, long *v, int n, const char *
 	return i;
 }
 
+/* YYYYMMDDHHMM[SS...] (UTC) */
+static CTIME stamp(const char *p)
+{
+	int v[5], i;
+	static const char w[5] = { 4, 2, 2, 2, 2 };
+	if (strlen(p) < 12)
+		return CT_NONE;
+	for (i = 0; i < 5; i++) {
+		char b[5];
+		memcpy(b, p, (size_t)w[i]);
+		b[(int)w[i]] = 0;
+		v[i] = atoi(b);
+		p += w[i];
+	}
+	return ct_make(v[0], v[1], v[2], v[3], v[4]);
+}
+
 int repo_parse_mlsd(char *line, REPO_ENT *e)
 {
 	char *sp = strstr(line, "; "), *fact, *next;
 	memset(e, 0, sizeof(*e));
 	e->size = -1;
 	e->mtime = CT_NONE;
+	e->added = CT_NONE;
 	if (!sp)
 		return 0;
 	*sp = 0;
@@ -154,19 +172,16 @@ int repo_parse_mlsd(char *line, REPO_ENT *e)
 			e->dir = !strcasecmp(eq, "dir");
 		} else if (!strcasecmp(fact, "size"))
 			e->size = atol(eq);
-		else if (!strcasecmp(fact, "modify") && strlen(eq) >= 12) {
-			int v[5], i;
-			static const char w[5] = { 4, 2, 2, 2, 2 };
-			const char *p = eq;
-			for (i = 0; i < 5; i++) {
-				char b[5];
-				memcpy(b, p, (size_t)w[i]);
-				b[(int)w[i]] = 0;
-				v[i] = atoi(b);
-				p += w[i];
-			}
-			e->mtime = ct_make(v[0], v[1], v[2], v[3], v[4]);
-		} else if (!strcasecmp(fact, "AERA.id"))
+		else if (!strcasecmp(fact, "modify"))
+			e->mtime = stamp(eq);
+		else if (!strcasecmp(fact, "AERA.added"))
+			e->added = stamp(eq);
+		else if (!strcasecmp(fact, "AERA.state"))
+			e->state = !strcasecmp(eq, "ready") ? REPO_ST_READY : !strcasecmp(eq, "making") ? REPO_ST_MAKING :
+				   !strcasecmp(eq, "locked") ? REPO_ST_LOCKED : REPO_ST_NONE;
+		else if (!strcasecmp(fact, "AERA.kind"))
+			e->word = !strcasecmp(eq, "word");
+		else if (!strcasecmp(fact, "AERA.id"))
 			e->id = atol(eq);
 		else if (!strcasecmp(fact, "AERA.ver"))
 			e->ver = atol(eq);
@@ -197,13 +212,43 @@ int repo_parse_hit(char *line, REPO_HIT *h)
 	h->pages = (short)(k > 32767 ? 32767 : k);
 	k = atol(f[3]);
 	h->hit = (short)(k > 32767 ? 32767 : k);
+	h->snip = "";
 	{
-		char *tab = strchr(f[4], '\t');	/* (a sixth field, a snippet, if the Pi sends one) */
-		if (tab)
-			*tab = 0;
+		char *tab = strchr(f[4], '\t');	/* the sixth field, a snippet (the AERA Gateway 1.90 on) */
+		if (tab) {
+			*tab++ = 0;
+			h->snip = tab;
+			if ((tab = strchr(tab, '\t')) != NULL)	/* (fields after it: a later Gateway's) */
+				*tab = 0;
+		}
 	}
 	h->path = f[4];
 	return h->id > 0 && h->path[0] == '/';
+}
+
+int repo_parse_trash(char *line, REPO_TRASH *t)
+{
+	char *f[7];
+	int i;
+	long k;
+	f[0] = line;
+	for (i = 1; i < 7; i++) {
+		f[i] = strchr(f[i - 1], '\t');
+		if (!f[i])
+			return 0;
+		*f[i]++ = 0;
+	}
+	if ((line = strchr(f[6], '\t')) != NULL)
+		*line = 0;
+	t->name = f[0];
+	t->id = atol(f[1]);
+	t->ver = atol(f[2]);
+	t->when = stamp(f[3]);
+	k = atol(f[4]);
+	t->pages = (short)(k > 32767 ? 32767 : k < 0 ? 0 : k);
+	t->size = atol(f[5]);
+	t->path = f[6];
+	return t->name[0] != 0 && !strchr(t->name, '/');
 }
 
 int repo_parse_work(const char *reply, long *done, long *of)
@@ -252,16 +297,12 @@ static void ent_line(char *s, void *u)
 		x->each(&e, x->u);
 }
 
-int repo_list(REPO *r, const char *dir, int by, int desc, void (*each)(const REPO_ENT *e, void *u), void *u)
+/* SITE SORT, sent only when it changes */
+static int sort(REPO *r, int by, int desc)
 {
-	static const char *const word[3] = { "name", "modify", "size" };
-	char cmdline[600];
-	struct each_ent x;
-	SBUF b;
-	int code;
-	if (!line_safe(r, dir))
-		return 0;
-	if (by < 0 || by > 2)
+	static const char *const word[6] = { "name", "modify", "size", "pages", "added", "state" };
+	char cmdline[40];
+	if (by < 0 || by > 5)
 		by = 0;
 	if (by != r->sort || desc != r->desc) {
 		snprintf(cmdline, sizeof(cmdline), "SITE SORT %s %s", word[by], desc ? "desc" : "asc");
@@ -270,6 +311,42 @@ int repo_list(REPO *r, const char *dir, int by, int desc, void (*each)(const REP
 		r->sort = (short)by;
 		r->desc = (short)desc;
 	}
+	return 1;
+}
+
+/* a list over the data connection (cmdline), its lines to line(u); 0 or REPO_STOPPED with r->err */
+static int listed(REPO *r, const char *cmdline, const char *what, void (*line)(char *s, void *u), void *u)
+{
+	SBUF b;
+	int code;
+	sb_init(&b);
+	code = ftp_data(r->f, cmdline, &b, 0, 0, 0);
+	if (code / 100 != 2) {
+		sb_free(&b);
+		return failed(r, what);
+	}
+	lines(&b, line, u);
+	sb_free(&b);
+	return 1;
+}
+
+/* a number after word in the last reply ("226 found 3 ready 1"), 0 if none */
+static long said(REPO *r, const char *word)
+{
+	const char *p = strstr(r->f->reply, word);
+	return p ? atol(p + strlen(word)) : 0;
+}
+
+int repo_list(REPO *r, const char *dir, int by, int desc, void (*each)(const REPO_ENT *e, void *u), void *u)
+{
+	char cmdline[600];
+	struct each_ent x;
+	SBUF b;
+	int code, k;
+	if (!line_safe(r, dir))
+		return 0;
+	if ((k = sort(r, by, desc)) != 1)
+		return k;
 	snprintf(cmdline, sizeof(cmdline), "MLSD %s", dir);
 	sb_init(&b);
 	code = ftp_data(r->f, cmdline, &b, 0, 0, 0);
@@ -323,6 +400,141 @@ int repo_search(REPO *r, const char *dir, const char *words, int from, int count
 	x.u = u;
 	lines(&b, hit_line, &x);
 	sb_free(&b);
+	return 1;
+}
+
+/* ---- the Library window's lists (the AERA Gateway 1.90 on) ---- */
+
+static int in_dir(REPO *r, const char *dir)
+{
+	char cmdline[600];
+	if (!line_safe(r, dir))
+		return 0;
+	snprintf(cmdline, sizeof(cmdline), "CWD %s", dir);
+	if (ftp_quote(r->f, cmdline) / 100 != 2)
+		return failed(r, "Can't go there");
+	return 1;
+}
+
+int repo_find_title(REPO *r, const char *dir, const char *words, int by, int desc, int from, int count,
+		    void (*each)(const REPO_ENT *e, void *u), void *u, long *total, long *ready)
+{
+	char cmdline[600];
+	struct each_ent x;
+	int k;
+	*total = *ready = 0;
+	if (!line_safe(r, words))
+		return 0;
+	if ((k = in_dir(r, dir)) != 1 || (k = sort(r, by, desc)) != 1)
+		return k;
+	if (count > 50)
+		count = 50;
+	snprintf(cmdline, sizeof(cmdline), "SITE FIND TITLE %d %d%s%s", from, count, words[0] ? " " : "", words);
+	x.each = each;
+	x.u = u;
+	if ((k = listed(r, cmdline, "Can't find", ent_line, &x)) != 1)
+		return k;
+	*total = said(r, "found ");
+	*ready = said(r, "ready ");
+	return 1;
+}
+
+int repo_recent(REPO *r, int from, int count, void (*each)(const REPO_ENT *e, void *u), void *u, long *total)
+{
+	char cmdline[60];
+	struct each_ent x;
+	int k;
+	*total = 0;
+	if (count > 50)
+		count = 50;
+	snprintf(cmdline, sizeof(cmdline), "SITE FIND RECENT %d %d", from, count);
+	x.each = each;
+	x.u = u;
+	if ((k = listed(r, cmdline, "Can't list the recent documents", ent_line, &x)) != 1)
+		return k;
+	*total = said(r, "found ");
+	return 1;
+}
+
+struct each_trash { void (*each)(const REPO_TRASH *t, void *u); void *u; };
+static void trash_line(char *s, void *u)
+{
+	struct each_trash *x = u;
+	REPO_TRASH t;
+	if (repo_parse_trash(s, &t))
+		x->each(&t, x->u);
+}
+
+int repo_trash_list(REPO *r, int from, int count, void (*each)(const REPO_TRASH *t, void *u), void *u,
+		    long *total)
+{
+	char cmdline[60];
+	struct each_trash x;
+	int k;
+	*total = 0;
+	if (count > 50)
+		count = 50;
+	snprintf(cmdline, sizeof(cmdline), "SITE TRASH LIST %d %d", from, count);
+	x.each = each;
+	x.u = u;
+	if ((k = listed(r, cmdline, "Can't list the trash", trash_line, &x)) != 1)
+		return k;
+	*total = said(r, "found ");
+	return 1;
+}
+
+int repo_trash_restore(REPO *r, const char *name, char *where, int wherelen, long *id, long *ver)
+{
+	char cmdline[600];
+	const char *rest = 0;
+	long v[2] = { 0, 0 };
+	if (!line_safe(r, name))
+		return 0;
+	snprintf(cmdline, sizeof(cmdline), "SITE TRASH RESTORE %s", name);
+	if (ftp_quote(r->f, cmdline) / 100 != 2)
+		return failed(r, "Can't restore it");
+	/* "226 restored 318 6 /Manuals/Atari ST Internals.pdf" */
+	numbers(r->f->reply, "restored", v, 2, &rest);
+	*id = v[0];
+	*ver = v[1];
+	if (where && wherelen > 0)
+		snprintf(where, (size_t)wherelen, "%s", rest && *rest == '/' ? rest : "");
+	return 1;
+}
+
+int repo_trash_empty(REPO *r, long *n)
+{
+	long v = 0;
+	if (ftp_quote(r->f, "SITE TRASH EMPTY") / 100 != 2)
+		return failed(r, "Can't empty the trash");
+	numbers(r->f->reply, "emptied", &v, 1, 0);
+	*n = v;
+	return 1;
+}
+
+int repo_prepare_later(REPO *r, const char *path)
+{
+	char cmdline[600];
+	int k;
+	if (!line_safe(r, path))
+		return 0;
+	snprintf(cmdline, sizeof(cmdline), "SITE PREPARE LATER %s", path);
+	if (ftp_quote(r->f, cmdline) / 100 == 2)
+		return 1;
+	if (r->f->code == 450 && !strncmp(r->f->reply, "protected", 9))
+		return REPO_PASSWORD;
+	k = answer450(r, 0);
+	return k ? k : failed(r, "Can't have it made");
+}
+
+int repo_delete(REPO *r, const char *path, int dir)
+{
+	char cmdline[600];
+	if (!line_safe(r, path))
+		return 0;
+	snprintf(cmdline, sizeof(cmdline), "%s %s", dir ? "RMD" : "DELE", path);
+	if (ftp_quote(r->f, cmdline) / 100 != 2)
+		return failed(r, dir ? "Can't delete the folder" : "Can't delete it");
 	return 1;
 }
 
@@ -535,4 +747,22 @@ int repo_edit(REPO *r, const char *path, long b, const char *const *files, int n
 		return k ? k : failed(r, "Can't edit the document");
 	}
 	return stored(r, kept, keptlen, id, ver);
+}
+
+/* a document or folder renamed, or moved to another folder (RNFR, then
+   RNTO): the Library keeps its id, its made copies and its index. Last in
+   the file, as every new function in common (--gc-sections keeps the rest
+   where it was) */
+int repo_rename(REPO *r, const char *from, const char *to)
+{
+	char cmdline[600];
+	if (!line_safe(r, from) || !line_safe(r, to))
+		return 0;
+	snprintf(cmdline, sizeof(cmdline), "RNFR %s", from);
+	if (ftp_quote(r->f, cmdline) / 100 != 3)
+		return failed(r, "Can't rename it");
+	snprintf(cmdline, sizeof(cmdline), "RNTO %s", to);
+	if (ftp_quote(r->f, cmdline) / 100 != 2)
+		return failed(r, "Can't rename it");
+	return 1;
 }

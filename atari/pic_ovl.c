@@ -210,3 +210,15 @@ int pic_ovl_pens_held(void)
 {
 	return pens_vdi >= 0;
 }
+
+/* the whole picture's pens on the DSP (PIC.OVL's dither: pic_dither's
+   pens to the bit, its error carried down every row, where dither_cells
+   in bands starts each band afresh), once pic_ovl_step said 1. The
+   program's pic_poll is called every 4 rows, a stop not taken (the DSP's
+   job ends cleanly, out whole); the caller looks at its own flag after */
+#pragma weak pic_poll		/* (pic.c's: a program without it links pic_ovl.o all the same) */
+
+int pic_ovl_dither(const PIC *p, PIC_PAL *pal, unsigned char *out)
+{
+	return state == 2 && share(pal) && ov->dither(p, pal, out, &pic_poll ? pic_poll : NULL);
+}

@@ -52,6 +52,9 @@ typedef struct {
 	void (*conn_log)(const char *who, const char *dir, const char *text, long n);
 	long (*supexec)(void *f);	/* tos.h's tos_supexec */
 	long (*get_cookie)(long id);
+	/* since TLS.OVL 1.25 (size tells): conn.h's conn_flowing, set to 1
+	   before a turn taken while a record is decrypted */
+	int *flowing;
 } TLS_HOST;
 
 /* the settings tls.h's variables hold, where TLS.OVL keeps its own copies:
@@ -95,6 +98,35 @@ typedef struct {
 	const char *(*dsp_ec_state)(void);
 	/* since 1.24 (size tells): the bytes come and not yet read */
 	long (*waiting)(struct TLS *t);
+	/* since 1.26 (size tells): the cryptography on its own (tlscrypto.h),
+	   for EChat's MTProto; the program's tlsc_* reach them */
+	void (*sha1)(const void *a, size_t alen, const void *b, size_t blen, unsigned char *out);
+	void (*sha256)(const void *a, size_t alen, const void *b, size_t blen, const void *c, size_t clen,
+		       unsigned char *out);
+	void (*sha512)(const void *d, size_t n, unsigned char *out);
+	void (*aes_ige)(const unsigned char *key, const unsigned char *iv, unsigned char *data, size_t n,
+			int encrypt);
+	int (*modexp)(unsigned char *out, const unsigned char *x, const unsigned char *e, size_t elen,
+		      const unsigned char *m, size_t mlen);
+	const char *(*modexp_by)(void);
+	void (*pbkdf2_begin)(void *j, const void *pass, size_t plen, const void *salt, size_t slen,
+			     unsigned long iterations);
+	unsigned long (*pbkdf2_step)(void *j, unsigned long iterations);
+	void (*pbkdf2_end)(void *j, unsigned char *out);
+	/* since 1.27 (size tells): ChaCha20-Poly1305 on its own (tlsc_aead),
+	   for EWeb's saved passwords */
+	int (*aead)(const unsigned char *key, const unsigned char *nonce, const void *aad, size_t alen,
+		    unsigned char *data, size_t n, unsigned char *tag, int seal);
+	/* since 1.28 (size tells): random bytes (tlsc_random), for EChat's MTProto */
+	int (*random_bytes)(void *out, size_t n);
+	/* since 1.31 (size tells): SHA-256 in pieces, the state the caller's
+	   (tlsc_sha256_begin, _update, _end), for EChat's MTProto */
+	void (*sha256_begin)(void *s);
+	void (*sha256_update)(void *s, const void *d, size_t n);
+	void (*sha256_end)(void *s, unsigned char *out);
+	/* since 1.32 (size tells): random bytes stirred every 16 calls and
+	   4 KB (tlsc_random_fast), for EChat's MTProto */
+	int (*random_fast)(void *out, size_t n);
 } TLS_OVL;
 
 /* the table as the first TLS.OVLs of this major had it, up to dsp_ec_state:

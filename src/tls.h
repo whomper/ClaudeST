@@ -47,6 +47,10 @@ extern unsigned long (*tls_file_info)(const char *path, long *size);
 extern void (*tls_note)(const char *msg);
 /* the handshake's steps and their times, for the log (conn.c), or NULL */
 extern void (*tls_log)(const char *msg);
+/* tls.c's own (TLS.OVL's): where to say that a turn it takes is between
+   pieces of work, not a wait (the program's conn_flowing, from TLS_HOST;
+   0: nowhere) */
+extern int *tls_flowing;
 
 /* load the root certificates from a PEM file (once; later calls are
    cheap). Returns how many, or 0 with err filled in */

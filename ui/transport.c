@@ -49,7 +49,7 @@ static const short theme[TP_PENS][3] = {
 };
 
 static short (*bar_pal)[3];	/* the screen's 256 pens, while they are searched */
-static short n_pens = 256;	/* the pens searched: 192 with TPC_PIC */
+static short n_pens = 256;	/* the pens searched: 192 with TPC_PIC, 16 with TPC_SYS */
 
 /* the nearest of the screen's 256 pens to a theme colour (pen_nearest's
    weights), not one of the pens in not[0..nn-1] while another is near.
@@ -132,12 +132,14 @@ void tp_colours(int flags)
 {
 	int i;
 	tp_mono = planes < 2 || (flags & TPC_MONO);
-	n_pens = flags & TPC_PIC ? 192 : 256;
+	n_pens = flags & TPC_SYS ? 16 : flags & TPC_PIC ? 192 : 256;
 	themed = planes > 8 && !tp_mono;
 	if (planes == 8 && !tp_mono) {
 		short not[3];
 		for (i = 0; i < NSTD && !std_holds(i); i++)
 			;
+		if (flags & TPC_SYS)
+			i = NSTD;	/* (the standard palette's pens are past 15: searched) */
 		if (i < NSTD) {
 std:
 			p_bar = std_pal[i].pen[0];

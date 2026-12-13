@@ -128,6 +128,8 @@ static int grow(SBUF *b, long n)
 	return 1;
 }
 int sb_room(SBUF *b, long n) { return grow(b, n); }
+/* util.c's exact-room reserve (inflate.c's whole-stream path): grow's room is enough here */
+int sb_reserve(SBUF *b, long n) { return grow(b, n); }
 int sb_add(SBUF *b, const char *s, long n)
 {
 	if (!grow(b, n))

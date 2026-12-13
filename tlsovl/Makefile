@@ -30,9 +30,9 @@ B       := build-060
 OUT     := tls060.ovl
 MCPU    := -m68060
 LIBGCC  := $(B)/ll64.o
-DSPSRC  := $(C)/src/ecdsp.c $(C)/ui/dsp.c $(C)/ui/dsp_ec.c $(C)/atari/dsprsa.c $(C)/atari/dspec.c \
+DSPSRC  := $(C)/src/ecdsp.c $(C)/src/dspmodexp.c $(C)/ui/dsp.c $(C)/ui/dsp_ec.c $(C)/atari/dsprsa.c $(C)/atari/dspec.c \
            $(C)/src/polydsp.c $(C)/atari/dsppoly.c
-GCMOBJ  := $(B)/gcm030.o
+GCMOBJ  := $(B)/gcm030.o $(B)/ige030.o
 else ifeq ($(CPU),5475)
 B       := build-5475
 OUT     := tlsfb.ovl
@@ -45,11 +45,12 @@ B       := build
 OUT     := tls.ovl
 MCPU    := -m68030
 LIBGCC  := -lgcc
-DSPSRC  := $(C)/src/ecdsp.c $(C)/ui/dsp.c $(C)/ui/dsp_ec.c $(C)/atari/dsprsa.c $(C)/atari/dspec.c \
+DSPSRC  := $(C)/src/ecdsp.c $(C)/src/dspmodexp.c $(C)/ui/dsp.c $(C)/ui/dsp_ec.c $(C)/atari/dsprsa.c $(C)/atari/dspec.c \
            $(C)/src/polydsp.c $(C)/atari/dsppoly.c
 # AES-GCM's AES rounds in 68030 assembly (src/gcmfast.c's; the ColdFire
-# build takes gcmfast.c's C)
-GCMOBJ  := $(B)/gcm030.o
+# build takes gcmfast.c's C); AES-256-IGE's too (src/tlscrypto.c's, the
+# 68060 build's as well)
+GCMOBJ  := $(B)/gcm030.o $(B)/ige030.o
 endif
 VERSION := $(shell cat VERSION)
 
@@ -74,7 +75,7 @@ CFLAGS  += $(TRAILFLAG)
 LDFLAGS := $(MCPU) -nostdlib -static -no-pie -Wl,--emit-relocs -Wl,-T,ovl.ld \
            -Wl,--build-id=none -Wl,-z,noexecstack -Wl,--no-warn-rwx-segments
 
-SRC     := head.c $(C)/src/tls.c $(C)/src/util.c $(DSPSRC) $(C)/atari/libc.c $(C)/src/rsa030.c
+SRC     := head.c $(C)/src/tls.c $(C)/src/tlscrypto.c $(C)/src/util.c $(DSPSRC) $(C)/atari/libc.c $(C)/src/rsa030.c
 OBJS    := $(addprefix $(B)/,$(notdir $(SRC:.c=.o))) $(B)/mont030.o $(B)/i31_montmul_030.o $(B)/mont31_030.o $(GCMOBJ)
 BSSLOBJ := $(patsubst $(BSSL)/src/%.c,$(B)/bssl/%.o,$(BSSLSRC))
 HDRS    := $(wildcard src/*.h $(C)/src/*.h $(C)/atari/*.h $(C)/atari/include/*.h $(C)/dsp/*.h)
@@ -100,6 +101,8 @@ $(B)/i31_montmul_030.o: i31_montmul_030.c | $(B)
 $(B)/mont31_030.o: mont31_030.S | $(B)
 	$(CC) $(MCPU) -c -o $@ $<
 $(B)/gcm030.o: $(C)/atari/gcm030.S | $(B)
+	$(CC) $(MCPU) -c -o $@ $<
+$(B)/ige030.o: $(C)/atari/ige030.S | $(B)
 	$(CC) $(MCPU) -c -o $@ $<
 $(B)/mont030.o: $(C)/atari/mont030.S | $(B)
 	$(CC) $(MCPU) -c -o $@ $<

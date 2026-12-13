@@ -15,6 +15,7 @@
 #include "pic.h"
 #include "../../dsp/jpeg_prog.h"
 #include "../../dsp/dither_prog.h"
+#include "../../dsp/png_prog.h"
 
 /* what the core calls in the rest of Hatari */
 void DSP_SsiTransmit_SC1(uint32_t v) { (void)v; }
@@ -106,6 +107,9 @@ static void put1(unsigned long w)
 	long n = 0;
 	while (!(dsp_core_read_host(CPU_HOST_ISR) & 2))
 		if (!step() || ++n > 10000000) {
+			if (getenv("PIC_DSP_WHY"))
+				fprintf(stderr, "put1: not taken (pc %04x, isr %02x)\n", dsp_core.pc,
+					dsp_core_read_host(CPU_HOST_ISR));
 			pic_dsp_failed = 1;
 			return;
 		}
@@ -121,6 +125,8 @@ static unsigned long get1(void)
 	long n = 0;
 	while (!(dsp_core_read_host(CPU_HOST_ISR) & 1))
 		if (!step() || ++n > 10000000) {
+			if (getenv("PIC_DSP_WHY"))
+				fprintf(stderr, "get1: no word (pc %04x)\n", dsp_core.pc);
 			pic_dsp_failed = 1;
 			return 0;
 		}
@@ -141,6 +147,12 @@ static void put16(const unsigned short *w, long n)
 {
 	while (n-- > 0 && !pic_dsp_failed)
 		put1(*w++);
+}
+
+static void put24(const unsigned char *b, long n)
+{
+	for (; n > 0 && !pic_dsp_failed; n--, b += 3)
+		put1((unsigned long)b[0] << 16 | (unsigned long)b[1] << 8 | b[2]);
 }
 
 static void putpx(const unsigned short *px, const unsigned char *alpha, long n)
@@ -182,9 +194,10 @@ static int alive;			/* the program left clean at its commands, + 1 */
 
 static int begin(int prog)
 {
-	static const unsigned long ext[2][3] = {
+	static const unsigned long ext[3][3] = {
 		{ 6, DSP_JPEG_PROG_EXT_AT, DSP_JPEG_PROG_EXT_N },
-		{ 6, DSP_DITHER_PROG_EXT_AT, DSP_DITHER_PROG_EXT_N }
+		{ 6, DSP_DITHER_PROG_EXT_AT, DSP_DITHER_PROG_EXT_N },
+		{ 6, DSP_PNG_PROG_EXT_AT, DSP_PNG_PROG_EXT_N }
 	};
 	static int inited;
 	if (sim_busy)
@@ -199,7 +212,8 @@ static int begin(int prog)
 		/* its PING */
 		static const unsigned long ping = 5;
 		put(&ping, 1);
-		if (get1() == (prog == PIC_DSP_JPEG ? 0x4A5047UL : 0x445448UL) && !pic_dsp_failed)
+		if (get1() == (prog == PIC_DSP_JPEG ? 0x4A5047UL : prog == PIC_DSP_PNG ? 0x504E47UL : 0x445448UL) &&
+		    !pic_dsp_failed)
 			return 2;
 	}
 	alive = prog + 1;
@@ -209,6 +223,10 @@ static int begin(int prog)
 		put(dsp_jpeg_prog, 512);
 		put(ext[0], 3);			/* LOADP: the rest */
 		put(dsp_jpeg_prog_ext, DSP_JPEG_PROG_EXT_N);
+	} else if (prog == PIC_DSP_PNG) {
+		put(dsp_png_prog, 512);
+		put(ext[2], 3);
+		put(dsp_png_prog_ext, DSP_PNG_PROG_EXT_N);
 	} else {
 		put(dsp_dither_prog, 512);
 		put(ext[1], 3);
@@ -236,7 +254,7 @@ static void end(int clean)
 			i % 8 == 7 ? '\n' : ' ');
 	fprintf(stderr, "\n");
 }
-static const PIC_DSP port = { begin, end, put, put16, putpx, get16, get24 };
+static const PIC_DSP port = { begin, end, put, put16, putpx, get16, get24, put24 };
 
 const PIC_DSP *sim_dsp(void)
 {

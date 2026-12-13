@@ -5,7 +5,8 @@
 record's ChaCha20, Poly1305, the whole ChaCha20-Poly1305 open, AES-128
 CTR and GHASH, each over 8 records of 16 KB. Prints each step's time,
 KB/s and cycles a byte (at the machine's clock), and the sums (which
-must not change with the code); exit 1 when it didn't end.
+must not change with the code); tlsc_random and tlsc_random_fast for 64
+bytes, the time and cycles a call; exit 1 when it didn't end.
 
     run.py WORK MACHINE [PRG]
 """
@@ -38,4 +39,9 @@ for l in lines:
         ms = int(m.group(2))
         cpb = ms / 1000.0 * mhz * 1e6 / (8 * 16384)
         print("  %-7s %6d ms  %5s KB/s  %5.0f cycles a byte  sum %s" % (m.group(1), ms, m.group(3), cpb, m.group(4)))
+    m = re.match(r"call (\w+) (\d+) calls (\d+) ms sum (\w+)", l)
+    if m:
+        n, ms = int(m.group(2)), int(m.group(3))
+        print("  %-7s %6d ms  %5d calls  %7.2f ms a call  %7.0f cycles a call" %
+              (m.group(1), ms, n, ms / n, ms / 1000.0 * mhz * 1e6 / n))
 sys.exit(0 if "done" in lines else 1)

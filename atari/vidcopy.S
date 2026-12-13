@@ -110,4 +110,166 @@ vid_frame6:
 	move.l	%a0,%d0
 	movem.l	(%sp)+,%d2-%d7/%a2
 	rts
+| const u8 *vid_frame_q(const u8 *src, u8 *row, long stride, long upr, long shift, u8 *book)
+|
+| One codebook frame (EVideo's Q, decided 12 Dec 2026: docs/FRAMESTUDY.md
+| in EVideo) onto the screen: src at its u16 run count, then each run's
+| u16 skip and u16 count as vid_frame's, but each group a u16: under
+| 0x8000 the book's group of that number, copied to the screen; 0x8000 |
+| N the group's bytes follow, put on the screen and in the book as N. The
+| book: 4096 groups of the screen's own bytes, the caller's. shift 3 st4,
+| 4 f8, 5 tc16 (2, 4 or 8 longs a group: a jump into eight unrolled
+| moves, as vid_frame's). 68000 code; the groups start on even bytes.
+
+	.section .text.vid_frame_q,"ax"
+	.globl	vid_frame_q
+vid_frame_q:
+	movem.l	%d2-%d7/%a2-%a6,-(%sp)
+	move.l	48(%sp),%a0		| src
+	move.l	52(%sp),%a1		| the current row's start
+	move.l	56(%sp),%d5		| stride
+	move.l	60(%sp),%d6		| groups a row
+	move.l	64(%sp),%d7		| shift
+	move.l	68(%sp),%a3		| the book
+	moveq	#1,%d0
+	move.w	%d7,%d1
+	subq.w	#2,%d1
+	lsl.w	%d1,%d0			| longs a group
+	moveq	#8,%d1
+	sub.w	%d0,%d1			| the unrolled moves passed over
+	lea	20f(%pc),%a5
+	add.w	%d1,%a5
+	add.w	%d1,%a5			| the book's copy: 2 bytes a move
+	lea	30f(%pc),%a6
+	move.w	%d1,%d0
+	add.w	%d1,%d1
+	add.w	%d0,%d1
+	add.w	%d1,%a6
+	add.w	%d1,%a6			| the literal's: 6 bytes a long
+	move.w	(%a0)+,%d4		| runs
+	moveq	#0,%d3			| x, in groups, within the row
+	bra.s	9f
+1:	add.w	(%a0)+,%d3		| skip
+2:	cmp.w	%d6,%d3			| past the row's end: the next rows
+	blo.s	3f
+	sub.w	%d6,%d3
+	add.l	%d5,%a1
+	bra.s	2b
+3:	moveq	#0,%d0
+	move.w	%d3,%d0
+	lsl.l	%d7,%d0
+	lea	0(%a1,%d0.l),%a2	| where the run goes
+	move.w	(%a0)+,%d2		| count
+	add.w	%d2,%d3
+	bra.s	8f
+4:	moveq	#0,%d1
+	move.w	(%a0)+,%d1		| the group's u16
+	bmi.s	5f
+	lsl.l	%d7,%d1
+	lea	0(%a3,%d1.l),%a4	| the book's group
+	jmp	(%a5)
+20:	move.l	(%a4)+,(%a2)+
+	move.l	(%a4)+,(%a2)+
+	move.l	(%a4)+,(%a2)+
+	move.l	(%a4)+,(%a2)+
+	move.l	(%a4)+,(%a2)+
+	move.l	(%a4)+,(%a2)+
+	move.l	(%a4)+,(%a2)+
+	move.l	(%a4)+,(%a2)+
+	bra.s	8f
+5:	and.w	#0x7fff,%d1
+	lsl.l	%d7,%d1
+	lea	0(%a3,%d1.l),%a4	| its place in the book
+	jmp	(%a6)
+30:	move.l	(%a0)+,%d0
+	move.l	%d0,(%a2)+
+	move.l	%d0,(%a4)+
+	move.l	(%a0)+,%d0
+	move.l	%d0,(%a2)+
+	move.l	%d0,(%a4)+
+	move.l	(%a0)+,%d0
+	move.l	%d0,(%a2)+
+	move.l	%d0,(%a4)+
+	move.l	(%a0)+,%d0
+	move.l	%d0,(%a2)+
+	move.l	%d0,(%a4)+
+	move.l	(%a0)+,%d0
+	move.l	%d0,(%a2)+
+	move.l	%d0,(%a4)+
+	move.l	(%a0)+,%d0
+	move.l	%d0,(%a2)+
+	move.l	%d0,(%a4)+
+	move.l	(%a0)+,%d0
+	move.l	%d0,(%a2)+
+	move.l	%d0,(%a4)+
+	move.l	(%a0)+,%d0
+	move.l	%d0,(%a2)+
+	move.l	%d0,(%a4)+
+8:	dbra	%d2,4b
+9:	dbra	%d4,1b
+	move.l	%a0,%d0
+	movem.l	(%sp)+,%d2-%d7/%a2-%a6
+	rts
+
+| const u8 *vid_frame_q6(const u8 *src, u8 *row, long stride, long upr, u8 *book)
+|
+| The same for f6: a group's bytes come as its six low planes, 12, and go
+| to the screen and the book as the screen's 16 (planes 6 and 7 all ones);
+| the book's groups are the screen's 16.
+
+	.section .text.vid_frame_q6,"ax"
+	.globl	vid_frame_q6
+vid_frame_q6:
+	movem.l	%d2-%d7/%a2-%a4,-(%sp)
+	move.l	40(%sp),%a0		| src
+	move.l	44(%sp),%a1		| the current row's start
+	move.l	48(%sp),%d5		| stride
+	move.l	52(%sp),%d6		| groups a row
+	move.l	56(%sp),%a3		| the book
+	moveq	#-1,%d7			| planes 6 and 7
+	move.w	(%a0)+,%d4		| runs
+	moveq	#0,%d3
+	bra.s	9f
+1:	add.w	(%a0)+,%d3
+2:	cmp.w	%d6,%d3
+	blo.s	3f
+	sub.w	%d6,%d3
+	add.l	%d5,%a1
+	bra.s	2b
+3:	moveq	#0,%d0
+	move.w	%d3,%d0
+	lsl.l	#4,%d0
+	lea	0(%a1,%d0.l),%a2
+	move.w	(%a0)+,%d2
+	add.w	%d2,%d3
+	bra.s	8f
+4:	moveq	#0,%d1
+	move.w	(%a0)+,%d1
+	bmi.s	5f
+	lsl.l	#4,%d1
+	lea	0(%a3,%d1.l),%a4
+	move.l	(%a4)+,(%a2)+
+	move.l	(%a4)+,(%a2)+
+	move.l	(%a4)+,(%a2)+
+	move.l	(%a4)+,(%a2)+
+	bra.s	8f
+5:	and.w	#0x7fff,%d1
+	lsl.l	#4,%d1
+	lea	0(%a3,%d1.l),%a4
+	move.l	(%a0)+,%d0
+	move.l	%d0,(%a2)+
+	move.l	%d0,(%a4)+
+	move.l	(%a0)+,%d0
+	move.l	%d0,(%a2)+
+	move.l	%d0,(%a4)+
+	move.l	(%a0)+,%d0
+	move.l	%d0,(%a2)+
+	move.l	%d0,(%a4)+
+	move.l	%d7,(%a2)+
+	move.l	%d7,(%a4)+
+8:	dbra	%d2,4b
+9:	dbra	%d4,1b
+	move.l	%a0,%d0
+	movem.l	(%sp)+,%d2-%d7/%a2-%a4
+	rts
 #endif

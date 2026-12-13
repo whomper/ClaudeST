@@ -8,7 +8,8 @@
  * field) giving 0 and a buffer of zeros; a password at the field's cap;
  * the wrong-password line; and no block the dialog gives back holding the
  * password (free wrapped: each block read before it goes). That a
- * password field is never copied out, eye open or shut, is tests/dialog's.
+ * password field is never copied out, eye open or shut, is tests/dialog's;
+ * askpass_said with the caller's own two lines.
  *   make test
  */
 #include <malloc.h>
@@ -77,6 +78,27 @@ static int zeros(const char *b, int n)
 		if (*b++)
 			return 0;
 	return 1;
+}
+
+/* a G_STRING in the dialog's tree reading text */
+static int shows(const char *text)
+{
+	short i = 0;
+
+	if (!stub_tree)
+		return 0;
+	do {
+		if ((stub_tree[i].ob_type & 0xff) == G_STRING && stub_tree[i].ob_spec
+		    && !strcmp((const char *)stub_tree[i].ob_spec, text))
+			return 1;
+	} while (!(stub_tree[i++].ob_flags & LASTOB));
+	return 0;
+}
+
+static int lines_seen;
+static void note_lines(void)
+{
+	lines_seen = shows("Saved passwords") && shows("The master password:");
 }
 
 static int run(const STEP *s, char *buf, int max, int again)
@@ -160,6 +182,28 @@ int main(void)
 		leaks = 0;
 		r = run(s, buf, sizeof buf, 0);
 		check(r == 0 && zeros(buf, sizeof buf) && leaks == 0, "the eye opened, then Cancel: zeros, no copy left");
+	}
+	{
+		/* the caller's own two lines (EWeb's master password) */
+		static const STEP s[] = { KEY(K('m')), KEY(K('k')), CALL(note_lines), KEY(KEY_RETURN), END };
+		secret = "mk";
+		leaks = 0;
+		script = s;
+		lines_seen = 0;
+		if (setjmp(script_out))
+			r = -9;
+		else
+			r = askpass_said("EWeb", "Saved passwords", "The master password:", buf, sizeof buf);
+		check(r == 1 && !strcmp(buf, "mk"), "askpass_said: typed and OK, the password");
+		check(lines_seen,
+		      "... the caller's two lines shown");
+		check(leaks == 0, "... no block given back holds it");
+		script = s;
+		if (setjmp(script_out))
+			r = -9;
+		else
+			r = askpass_said("EWeb", "x", "y", buf, 1);
+		check(r == -1, "askpass_said: a buffer of 1 refused");
 	}
 	check(run((const STEP[]){ END }, buf, 1, 0) == -1, "a buffer of 1: refused");
 	printf("%d checks, %d failed\n", checks, failed);

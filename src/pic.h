@@ -95,9 +95,13 @@ typedef struct {
 	   in bytes), read into d; else the word (the DSP asks for data) */
 	unsigned long (*get16)(unsigned short *d, int cols, int rows, long pitch);
 	unsigned long (*get24)(unsigned char *d, int cols, int rows, long pitch);
+	/* n words of 3 bytes each to the DSP, from b (a PNG's R G B row);
+	   NULL in a port without it (the 68030 unfilters PNGs) */
+	void (*put24)(const unsigned char *b, long n);
 } PIC_DSP;
 #define PIC_DSP_JPEG   0
 #define PIC_DSP_DITHER 1
+#define PIC_DSP_PNG    2		/* dsp/png.a56 */
 /* set by the program where it may use the DSP (atari/dspjpeg.c's
    dspjpeg_port), NULL: the 68030 does it all. The first JPEG decoded
    with it checks it on a known picture; if the DSP gets it wrong, or
@@ -119,6 +123,17 @@ extern int pic_dsp_shrink;
    more, pictures big enough to be worth it); 0: the 68030 (the tests
    compare the two) */
 extern int pic_dsp_dither;
+/* 1 (as it starts): an 8-bit R G B PNG (not interlaced, no
+   transparency) is unfiltered and scaled on the DSP (dsp/png.a56), where
+   the port has put24; 0: the 68030 (the tests compare the two) */
+extern int pic_dsp_png;
+/* those PNGs of fewer source pixels than this the 68030's all the same: the
+   DSP's start costs more than it saves (65536; 0: every one, the tests) */
+extern long pic_dsp_png_min;
+extern int pic_gif_own;		/* 0: every GIF through libnsgif (for the tests) */
+/* where those PNGs are unfiltered: "DSP", "68030" (not to be had, or it
+   failed its check or stopped answering), "-" (not tried yet) */
+const char *pic_png_state(void);
 /* where pictures are dithered (16 colours and more): "DSP", "68030"
    (not to be had, or it failed its check or stopped answering), "-" (not
    tried yet) */

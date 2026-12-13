@@ -43,6 +43,9 @@ typedef struct {
 #define REPO_BY_NAME   0
 #define REPO_BY_MODIFY 1
 #define REPO_BY_SIZE   2
+#define REPO_BY_PAGES  3	/* the AERA Gateway 1.90 on */
+#define REPO_BY_ADDED  4
+#define REPO_BY_STATE  5
 
 /* a folder's entry (MLSD with the Library's facts) */
 typedef struct {
@@ -52,14 +55,33 @@ typedef struct {
 	short pages;		/* 0 not known; at most 32767 */
 	short dir, locked;	/* a folder; a document that needs a password (AERA.locked=1) */
 	CTIME mtime;		/* UTC, CT_NONE not known */
+	/* the Library window's facts (LIBRARY.md, the AERA Gateway 1.90; added at the end) */
+	CTIME added;		/* AERA.added: when it first came into the Library, UTC; CT_NONE not known */
+	short state;		/* AERA.state for the session's variant: REPO_ST_* */
+	short word;		/* AERA.kind=word: a Word file, made a PDF when opened */
 } REPO_ENT;
+
+#define REPO_ST_NONE   0	/* not said: not made for this Atari yet */
+#define REPO_ST_READY  1	/* its copy is made: it opens at once */
+#define REPO_ST_MAKING 2	/* being made (PREPARE LATER, or another session's PREPARE) */
+#define REPO_ST_LOCKED 3	/* protected: the password comes with PREPARE */
 
 /* a search's result */
 typedef struct {
 	const char *path;	/* from the top: "/Manuals/Atari ST Internals.pdf" */
 	long id, ver;
 	short pages, hit;	/* hit: the page of its best match */
+	const char *snip;	/* the words round it (UTF-8, each match between STX and ETX), "" none */
 } REPO_HIT;
+
+/* a trash item (SITE TRASH LIST) */
+typedef struct {
+	const char *name;	/* its own name in the trash, for RESTORE and RETR /.aera/trash/NAME */
+	const char *path;	/* the path it had */
+	long id, ver, size;	/* id 0: an item from before the index kept its row */
+	short pages;
+	CTIME when;		/* when it went to the trash, UTC */
+} REPO_TRASH;
 
 /* log in (USER library) to the Gateway's FTP site at host:port; pass: the
    Library's password, "" when it has none. NULL with err set */
@@ -76,6 +98,32 @@ int repo_list(REPO *r, const char *dir, int by, int desc, void (*each)(const REP
    how many there are in all */
 int repo_search(REPO *r, const char *dir, const char *words, int from, int count,
 		void (*each)(const REPO_HIT *h, void *u), void *u, long *total);
+
+/* the Library window's lists (the AERA Gateway 1.90 on), each line to each():
+   the documents under dir and every folder under it whose titles hold every
+   word (the last a prefix; "" all of them), in the order asked, from the
+   from'th, count (50 at most); *total how many in all, *ready how many of
+   them are made for the session's variant. e->name is the path from dir */
+int repo_find_title(REPO *r, const char *dir, const char *words, int by, int desc, int from, int count,
+		    void (*each)(const REPO_ENT *e, void *u), void *u, long *total, long *ready);
+/* the documents opened last from the Library, newest first (50 at most) */
+int repo_recent(REPO *r, int from, int count, void (*each)(const REPO_ENT *e, void *u), void *u, long *total);
+/* the trash, newest first; RESTORE: back at its path or as "NAME 2" (*where
+   the path it has now, *id, *ver); EMPTY: everything removed (*n how many) */
+int repo_trash_list(REPO *r, int from, int count, void (*each)(const REPO_TRASH *t, void *u), void *u,
+		    long *total);
+int repo_trash_restore(REPO *r, const char *name, char *where, int wherelen, long *id, long *ver);
+int repo_trash_empty(REPO *r, long *n);
+/* the session's variant of the document at path made while the app goes on
+   (SITE PREPARE LATER): 1 queued; REPO_PASSWORD a protected one (its
+   password comes with an opening's PREPARE) */
+int repo_prepare_later(REPO *r, const char *path);
+/* a document or folder to the trash (DELE / RMD) */
+int repo_delete(REPO *r, const char *path, int dir);
+/* a document or folder from one path to another, in its folder or another
+   (RNFR, RNTO): the id, the made copies and the index go with it. 1 done;
+   0 not (the name taken or refused: r->err says) */
+int repo_rename(REPO *r, const char *from, const char *to);
 
 /* the variant the documents are made in for this Atari: RESET, then each
    of the n option lines ("pages=mono&pictures=screen..."; pens= over
@@ -112,6 +160,7 @@ int repo_edit(REPO *r, const char *path, long base, const char *const *files, in
    into line); a search's line into h; "112 work 12 of 126" */
 int repo_parse_mlsd(char *line, REPO_ENT *e);
 int repo_parse_hit(char *line, REPO_HIT *h);
+int repo_parse_trash(char *line, REPO_TRASH *t);
 int repo_parse_work(const char *reply, long *done, long *of);
 
 #endif

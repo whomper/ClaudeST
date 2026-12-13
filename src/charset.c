@@ -82,6 +82,8 @@ static int is_dropped(unsigned long u)
 		return 1;
 	if (u >= 0x0591 && u <= 0x05C7 && u != 0x05BE && u != 0x05C0 && u != 0x05C3 && u != 0x05C6)
 		return 1;				/* Hebrew points (niqqud) */
+	if (u == 0x00AD)
+		return 1;				/* the soft hyphen: a place a word may break */
 	if ((u >= 0x200B && u <= 0x200F) || (u >= 0x202A && u <= 0x202E) ||
 	    (u >= 0x2066 && u <= 0x2069) || u == 0x061C || u == 0xFEFF ||
 	    (u >= 0xFE00 && u <= 0xFE0F))
@@ -126,6 +128,10 @@ int uni_to_atari(unsigned long u, char *out)
 	}
 	if (is_dropped(u))
 		return 0;
+	if ((u >= 0x2000 && u <= 0x200A) || u == 0x202F || u == 0x205F || u == 0x3000) {
+		out[0] = ' ';			/* Unicode's spaces of other widths: a space */
+		return 1;
+	}
 	lo = 0;
 	hi = sizeof(fallback) / sizeof(fallback[0]) - 1;
 	while (lo <= hi) {

@@ -29,6 +29,9 @@
 #define END        { 0, 0, 0, 0 }
 #define MSG(t, wh)  { MU_MESAG, (t), (wh), 0 }	/* an AES message for window wh */
 #define OUTSIDE    -2				/* a click off the dialog's window */
+#define TICK       { MU_TIMER, 0, 0, 0 }	/* nothing before dlg_do's timer runs out: the clock moves on by it */
+#define ADVANCE    0x4000			/* not an event: the clock moves on by key ms, then the next step */
+#define LATER(ms)  { ADVANCE, (ms), 0, 0 }
 
 typedef struct {
 	short which, key, obj, clicks;
@@ -308,6 +311,13 @@ static short asked_clicks;
 static short held_obj, held_left, release_in;
 static short fake_mb;
 static int timer_script, timer_waits;	/* a timer-0 wait takes the script's next event (dlg_later's turns) */
+static unsigned long fake_ms, ms_step;	/* the clock (tos_ms) */
+/* dlg_do's waits that asked for a timer of more than 0 ms (a countdown's), and, while cd_log is set, the countdown
+   button's text and the timer asked (0: none) at each of dlg_do's waits */
+static int timer_asks, cd_log, cd_n;
+static short cd_obj;
+static char cd_text[16][24];
+static unsigned long cd_timer[16];
 #ifdef DLG_CLICK
 static void idle_mark(void) { }
 #endif
@@ -319,6 +329,34 @@ short evnt_multi_(short flags, short clicks, short mask, short state,
 	if (!(flags & MU_TIMER))
 		asked_clicks = clicks;
 	memset(ev, 0, sizeof(*ev));
+	if ((flags & MU_BUTTON) && (flags & MU_TIMER) && timer > 0)
+		timer_asks++;
+	if ((flags & MU_BUTTON) && !((flags & MU_TIMER) && timer == 0)) {
+		/* dlg_do's own wait (not flush_keys' look, nor dlg_later's timer-0 turns) */
+		while (script->which == ADVANCE) {
+			fake_ms += (unsigned short)script->key;
+			script++;
+		}
+		if (cd_log) {
+			if (cd_n < 16) {
+				snprintf(cd_text[cd_n], sizeof(cd_text[0]), "%s", (const char *)tree[cd_obj].ob_spec);
+				cd_timer[cd_n] = flags & MU_TIMER ? timer : 0;
+			}
+			cd_n++;
+		}
+		if (script->which == MU_TIMER) {
+			if (!(flags & MU_TIMER)) {
+				checks++, failed++;
+				printf("FAIL the script's timer step, but no timer asked\n");
+				longjmp(out, 1);
+			}
+			fake_ms += timer;	/* the timer ran out: nothing else came */
+			script++;
+			ev->which = MU_TIMER;
+			return ev->which;
+		}
+		flags &= ~MU_TIMER;		/* a key or click comes before the timer runs out */
+	}
 	if (!(flags & MU_TIMER))
 		evnt_updates = updates;
 	if (flags & MU_TIMER) {
@@ -988,8 +1026,7 @@ void vq_color(short h, short index, short *rgb)
 	rgb[2] = tt_pal[index][2];
 }
 
-/* the clock: still, unless a case steps it (dlg_later's 30 ms slices) */
-static unsigned long fake_ms, ms_step;
+/* the clock (fake_ms, ms_step: above): still, unless a case steps it (dlg_later's 30 ms slices) */
 static int dlg_turns;		/* dlg_open's turn between the save and the drawing */
 short evnt_timer_(unsigned long ms)
 {
@@ -1137,6 +1174,194 @@ static void test_form_loop(void)
 	}
 	dlg_badge = 0;
 	hebrew_kbd = 0;
+}
+
+/* ---------------- a countdown on a button (dlg_countdown) ---------------- */
+
+#define CD_FMT   "Again in %u:%02u"
+#define CD_PLAIN "Send it again"
+
+static int idles;
+static void idle_count(void)
+{
+	idles++;
+}
+
+/* the button's texts and timers dlg_do's waits saw, against the expected ones */
+static int cd_seen(int n, const char *const *text, const unsigned long *timer)
+{
+	int i;
+	if (cd_n != n)
+		return 0;
+	for (i = 0; i < n; i++)
+		if (strcmp(cd_text[i], text[i]) || cd_timer[i] != timer[i])
+			return 0;
+	return 1;
+}
+
+static void cd_start(unsigned seconds)
+{
+	setup();
+	tree[OK].ob_spec = (long)CD_PLAIN;
+	cd_obj = OK;
+	cd_n = 0;
+	cd_log = 1;
+	draws = 0;
+	dlg_countdown(tree, OK, seconds, CD_FMT, CD_PLAIN);
+}
+
+static void test_countdown(void)
+{
+	static OBJECT other[2];
+	short r;
+	int ok;
+
+	/* no button counts: dlg_do never asks for a timer (every case above ran so) */
+	check(timer_asks == 0, "countdown: none counting, no timer asked of evnt_multi in any dialog so far");
+	setup();
+	other[0].ob_next = -1, other[0].ob_head = other[0].ob_tail = 1;
+	other[1].ob_next = 0, other[1].ob_head = other[1].ob_tail = -1;
+	other[1].ob_type = G_BUTTON, other[1].ob_flags = SELECTABLE | EXIT | LASTOB;
+	other[1].ob_spec = (long)CD_PLAIN;
+	dlg_countdown(other, 1, 30, CD_FMT, CD_PLAIN);
+	{
+		static const STEP s[] = { KEY(K('a')), KEY(KEY_RETURN), END };
+		r = run(0, CANCEL, s);
+	}
+	check(r == OK && timer_asks == 0, "countdown: a button counting in another dialog: still no timer asked in this one");
+	check(dlg_countdown_left(other, 1) == 30 && (other[1].ob_state & DISABLED), "... the other one counts on (30 s left)");
+	dlg_countdown(other, 1, 0, CD_FMT, CD_PLAIN);
+	check(!(other[1].ob_state & DISABLED) && !strcmp((const char *)other[1].ob_spec, CD_PLAIN) &&
+	      dlg_countdown_left(other, 1) == 0, "dlg_countdown, 0 seconds: ended at once, the plain text, live");
+
+	/* a countdown left running on a tree whose memory is then another dialog's: let go, never written, no timer */
+	setup();
+	other[1].ob_spec = (long)CD_PLAIN;
+	other[1].ob_state = 0;
+	dlg_countdown(other, 1, 30, CD_FMT, CD_PLAIN);
+	other[1].ob_spec = (long)"Another";	/* the memory taken again: a button of another dialog */
+	other[1].ob_state = 0;
+	timer_asks = 0;
+	ok = dlg_countdown_left(other, 1) == 0 && !strcmp((const char *)other[1].ob_spec, "Another") &&
+	     !(other[1].ob_state & DISABLED);
+	check(ok, "countdown on a tree taken again: let go, the new button untouched");
+	cd_start(2);
+	check(dlg_countdown_left(tree, OK) == 2, "... its slot free again: a new countdown counts (2 s)");
+	dlg_countdown(tree, OK, 0, CD_FMT, CD_PLAIN);
+	cd_log = 0;
+
+	/* the text each second, from 3 to 0, across the clock's wrap */
+	fake_ms = (unsigned long)-1500;
+	ms_step = 0;
+	cd_start(3);
+	check(!strcmp((const char *)tree[OK].ob_spec, "Again in 0:03") && (tree[OK].ob_state & DISABLED) && draws == 0,
+	      "dlg_countdown(3 s): \"Again in 0:03\", greyed, nothing drawn");
+	{
+		static const STEP s[] = { TICK, TICK, TICK, CLICK(OK), END };
+		static const char *const seen[] = { "Again in 0:03", "Again in 0:02", "Again in 0:01", CD_PLAIN };
+		static const unsigned long timer[] = { 1000, 1000, 1000, 0 };
+		timer_asks = 0;
+		r = run(0, CANCEL, s);
+		check(r == OK && cd_seen(4, seen, timer),
+		      "3, 2, 1 s left: \"0:03\", \"0:02\", \"0:01\", a timer of a second each; at 0: \"Send it again\", no timer, a click takes it");
+		check(draws == 3, "... the button drawn once each time its text changed, nothing else");
+		check(!(tree[OK].ob_state & DISABLED) && dlg_countdown_left(tree, OK) == 0, "... live at zero");
+		tidy("countdown");
+	}
+
+	/* a press, and Return on the default, refused while it counts; live at zero */
+	cd_start(2);
+	{
+		static const STEP s[] = { CLICK(OK), KEY(KEY_RETURN), TICK, CLICK(OK), KEY(KEY_RETURN), TICK, KEY(KEY_RETURN), END };
+		r = run(0, CANCEL, s);
+		ok = r == OK && cd_n == 7 && !strcmp(cd_text[4], "Again in 0:01") && !strcmp(cd_text[6], CD_PLAIN);
+		check(ok, "a click and Return on the button while it counts (2 s, 1 s): refused, the dialog goes on; at 0 Return takes it");
+		check(!strcmp(text[0], "hello") && bells == 0, "... nothing typed into the field, no bell");
+		tidy("countdown refused");
+	}
+
+	/* a press in the middle of a second: the timer then asked is what is left of it */
+	cd_start(2);
+	{
+		static const STEP s[] = { LATER(400), KEY(K('a')), TICK, KEY(KEY_UNDO), END };
+		static const char *const seen[] = { "Again in 0:02", "Again in 0:02", "Again in 0:01" };
+		static const unsigned long timer[] = { 1000, 600, 1000 };
+		r = run(0, CANCEL, s);
+		check(r == CANCEL && cd_seen(3, seen, timer) && !strcmp(text[0], "helloa"),
+		      "a key 0.4 s in: typed, the next wake 0.6 s on, when \"0:01\" shows");
+	}
+
+	/* Esc and Undo throughout, and the count goes on across dlg_do calls */
+	{
+		static const STEP s[] = { KEY(KEY_ESC), TICK, KEY(KEY_UNDO), END };
+		cd_start(3);
+		r = run(0, CANCEL, s);
+		check(r == CANCEL && !strcmp(text[0], "") && ed_char_esc == 1 && (tree[OK].ob_state & DISABLED),
+		      "counting: Esc in the field empties it, as ever; Undo: Cancel, the button still counting");
+		check(dlg_countdown_left(tree, OK) == 2, "... 2 s left after it");
+		tidy("countdown Undo");
+	}
+	{
+		static const STEP s[] = { TICK, KEY(KEY_ESC), END };
+		static const char *const seen[] = { "Again in 0:02", "Again in 0:01" };
+		static const unsigned long timer[] = { 1000, 1000 };
+		cd_n = 0;
+		tree[F1].ob_flags &= ~EDITABLE;
+		tree[F2].ob_flags &= ~EDITABLE;
+		r = run(0, CANCEL, s);
+		check(r == CANCEL && cd_seen(2, seen, timer) && !(tree[OK].ob_state & SELECTED),
+		      "dlg_do again: the count goes on from 0:02; no field: Esc is Cancel while it counts");
+	}
+	{
+		static const STEP s[] = { TICK, KEY(KEY_UNDO), END };
+		cd_n = 0;
+		r = run(0, CANCEL, s);
+		check(r == CANCEL && cd_n == 2 && !strcmp(cd_text[1], CD_PLAIN) && cd_timer[1] == 0 &&
+		      !(tree[OK].ob_state & DISABLED), "at zero: live, no timer; Undo is Cancel still");
+	}
+	{
+		static const STEP s[] = { KEY(KEY_ESC), END };
+		cd_start(3);
+		tree[F1].ob_flags &= ~EDITABLE;
+		tree[F2].ob_flags &= ~EDITABLE;
+		r = run(0, -1, s);
+		check(r == -1, "counting, cancel -1, no field: Esc gives -1 as ever");
+		dlg_countdown(tree, OK, 0, CD_FMT, CD_PLAIN);
+	}
+
+	/* minutes; the app's dlg_idle still called while the button counts */
+	cd_start(65);
+	check(!strcmp((const char *)tree[OK].ob_spec, "Again in 1:05"), "65 s: \"Again in 1:05\"");
+	dlg_idle = idle_count;
+	idles = 0;
+	{
+		static const STEP s[] = { TICK, TICK, KEY(KEY_UNDO), END };
+		r = run(0, CANCEL, s);
+		check(r == CANCEL && cd_n == 3 && cd_timer[0] == 20 && cd_timer[2] == 20 && idles == 2,
+		      "with dlg_idle set: woken every 20 ms, dlg_idle called each time");
+	}
+	dlg_idle = 0;
+	dlg_countdown(tree, OK, 0, CD_FMT, CD_PLAIN);
+
+	/* four at once; a fifth refused, the button as it was */
+	setup();
+	{
+		static OBJECT t5[4][2];
+		int i, n = 0;
+		for (i = 0; i < 4; i++) {
+			t5[i][1].ob_spec = (long)"x";
+			n += dlg_countdown(t5[i], 1, 5, CD_FMT, "x");
+		}
+		tree[OK].ob_spec = (long)"OK";
+		check(n == 4 && !dlg_countdown(tree, OK, 5, CD_FMT, CD_PLAIN) && !strcmp((const char *)tree[OK].ob_spec, "OK") &&
+		      !(tree[OK].ob_state & DISABLED), "four buttons count at once; a fifth: 0, the button as it was");
+		for (i = 0; i < 4; i++)
+			dlg_countdown(t5[i], 1, 0, CD_FMT, "x");
+		check(dlg_countdown(tree, OK, 5, CD_FMT, CD_PLAIN) == 1, "... room again once they end");
+		dlg_countdown(tree, OK, 0, CD_FMT, CD_PLAIN);
+	}
+	cd_log = 0;
+	fake_ms = 0;
 }
 
 int main(void)
@@ -1690,6 +1915,7 @@ int main(void)
 
 	test_long_fields();
 	test_form_loop();
+	test_countdown();
 
 	check(dlg_esc(KEY_ESC) && dlg_esc(KEY_UNDO) && !dlg_esc(KEY_RETURN) && !dlg_esc(K('a')) &&
 	      !dlg_esc(0x0e08), "dlg_esc: Esc and Undo only");

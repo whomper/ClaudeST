@@ -93,6 +93,21 @@ class Lib(socketserver.StreamRequestHandler):
                 c.sendall("".join(l + "\r\n" for l in out).encode("utf-8"))
                 c.close()
                 self.reply(226, "done")
+            elif verb in ("DELE", "RMD"):
+                GOT.setdefault("deleted", []).append((verb, arg))
+                self.reply(250, "to the trash")
+            elif verb == "RNFR":
+                self.rnfr = arg
+                self.reply(350, "the name to give it")
+            elif verb == "RNTO":
+                fr, self.rnfr = getattr(self, "rnfr", None), None
+                if fr is None:
+                    self.reply(503, "RNFR first")
+                elif arg in DOCS:
+                    self.reply(550, "already there")
+                else:
+                    GOT.setdefault("renamed", []).append((fr, arg))
+                    self.reply(250, "renamed")
             elif verb == "SITE":
                 self.site(arg)
             elif verb == "RETR":
@@ -163,6 +178,59 @@ class Lib(socketserver.StreamRequestHandler):
                 GOT["pieces"] = GOT.get("pieces", 0) + 1
                 self.pw = (self.pw or "") + v
             self.reply(200, "variant set")
+        elif w == "FIND":
+            a = rest.split(None, 3)
+            kind = a[0].upper()
+            start, count = int(a[1]), int(a[2])
+            words = a[3].lower().split() if len(a) > 3 else []
+            GOT.setdefault("find", []).append((kind, self.cwd, " ".join(words)))
+            top = self.cwd.rstrip("/") + "/"
+            rows = []
+            for p, (i, v, pg, n, lk) in sorted(DOCS.items()):
+                if kind == "TITLE" and not p.startswith(top):
+                    continue
+                title = p.rsplit("/", 1)[1].lower()
+                if kind == "TITLE" and not all(w_ in title for w_ in words):
+                    continue
+                state = "locked" if lk else "ready" if i == 318 else "making" if i == 1 else None
+                rows.append("type=file;size=%d;modify=20261130120000;AERA.id=%d;AERA.ver=%d;AERA.pages=%d;%s"
+                            "AERA.added=20261128091500;%s %s" % (n, i, v, pg, "AERA.locked=1;" if lk else "",
+                                                                  "AERA.state=%s;" % state if state else "",
+                                                                  p[len(top):] if kind == "TITLE" else p[1:]))
+            rows.append("type=file;size=4096;modify=20261130120000;AERA.id=50;AERA.ver=1;AERA.kind=word; Letter.docx")
+            self.reply(150, "the documents")
+            c = self.data()
+            c.sendall("".join(l + "\r\n" for l in rows[start:start + count]).encode("utf-8"))
+            c.close()
+            self.reply(226, "found %d ready %d" % (len(rows), 1) if kind == "TITLE" else "found %d" % len(rows))
+        elif w == "TRASH":
+            a = rest.split(None, 1)
+            if a[0].upper() == "LIST":
+                f, k = (int(x) for x in a[1].split())
+                rows = ["318-3-20261209101500.pdf\t318\t3\t20261209101500\t120\t19000\t/Manuals/Atari ST Internals.pdf",
+                        "old.pdf\t0\t0\t20261201080000\t0\t777\t/Old/old.pdf"]
+                self.reply(150, "the trash")
+                c = self.data()
+                c.sendall("".join(l + "\r\n" for l in rows[f:f + k]).encode("utf-8"))
+                c.close()
+                self.reply(226, "found %d" % len(rows))
+            elif a[0].upper() == "RESTORE":
+                GOT["restore"] = a[1]
+                self.reply(226, "restored 318 6 /Manuals/Atari ST Internals 2.pdf")
+            elif a[0].upper() == "EMPTY":
+                self.reply(226, "emptied 7")
+            else:
+                self.reply(501, "no")
+        elif w == "PREPARE" and rest.upper().startswith("LATER "):
+            path = rest[6:]
+            d = DOCS.get(path)
+            if not d:
+                self.reply(550, "no such document")
+            elif d[4]:
+                self.reply(450, "protected: the password comes with PREPARE")
+            else:
+                GOT["later"] = path
+                self.reply(200, "queued")
         elif w == "SEARCH":
             a = rest.split(None, 2)
             start, count = int(a[0]), int(a[1])
@@ -170,7 +238,8 @@ class Lib(socketserver.StreamRequestHandler):
                    [(100 + i, 1, 10 + i, i + 1, "/Notes/Internals note %d.pdf" % (i + 2)) for i in range(59)]
             self.reply(150, "the results")
             c = self.data()
-            c.sendall("".join("%d\t%d\t%d\t%d\t%s\r\n" % r for r in rows[start:start + count]).encode("utf-8"))
+            c.sendall("".join("%d\t%d\t%d\t%d\t%s%s\r\n" % (r + ("\t\u2026the \x02Atari\x03 has\u2026\tlater" if r[0] == 318 else "",))
+                              for r in rows[start:start + count]).encode("utf-8"))
             c.close()
             GOT["search_cwd"] = self.cwd
             GOT["search_words"] = a[2]
@@ -289,6 +358,49 @@ def main():
     check("W 9 9" in out, "the edit's 112 lines to the work")
     check(e[1].startswith("edit -3 "), "an edit based on an old version: REPO_CHANGED")
     check(not left, "the session's copies deleted at its close (%s)" % left)
+
+    # the Library window's lists (the AERA Gateway 1.90): titles as typed, Recent, the trash, made later
+    SEEN.clear()
+    GOT.clear()
+    out, _, err = session(exe, port, "\n".join([
+        "find /Manuals 3 1 0 50 atari int", "find / 0 0 0 50", "recent 0 50", "trash 0 50",
+        "restore 318-3-20261209101500.pdf", "empty", "later\t/Manuals/Atari ST Internals.pdf",
+        "later /Manuals/Secret.pdf", "delete /Welcome.pdf 0", "delete /Old 1",
+        "find / 0 0 0 50 a\\rDELE /Welcome.pdf"]) + "\n")
+    if err.strip():
+        print(err)
+    o = "\n".join(out)
+    check(GOT.get("find", [])[:1] == [("TITLE", "/Manuals", "atari int")] and "SITE SORT pages desc" in SEEN,
+          "FIND TITLE from the folder, the words as typed, sorted by pages (%s)" % GOT.get("find"))
+    check("E Atari ST Internals.pdf|0|318|4|126|0|20000" in out and "find 1 total 2 ready 1 " in o,
+          "its rows and the 226's counts")
+    x = [l for l in out if l.startswith("X Atari ST Internals.pdf|")]
+    check(x and x[0].split("|")[2:] == ["1", "0"] and x[0].split("|")[1] != "-1", "AERA.added and AERA.state=ready (%s)" % x)
+    check("X Manuals/Secret.pdf|" in o and any(l.startswith("X Manuals/Secret.pdf|") and l.endswith("|3|0") for l in out),
+          "a path under the folder, and locked")
+    check(any(l.startswith("X Letter.docx|-1|0|1") for l in out), "AERA.kind=word")
+    check("recent 1 total 4 " in o and GOT["find"][2][0] == "RECENT", "Recent")
+    t = [l for l in out if l.startswith("T ")]
+    check(len(t) == 2 and t[0].startswith("T 318-3-20261209101500.pdf|318|3|") and t[0].endswith("|120|19000|/Manuals/Atari ST Internals.pdf")
+          and t[1].startswith("T old.pdf|0|0|"), "the trash's lines (%s)" % t)
+    check("restore 1 318 6 /Manuals/Atari ST Internals 2.pdf " in o and GOT.get("restore") == "318-3-20261209101500.pdf",
+          "RESTORE: the id, version and the path it has now")
+    check("empty 1 7 " in o, "EMPTY: how many")
+    check("later 1 " in o and GOT.get("later") == "/Manuals/Atari ST Internals.pdf" and "later -2 " in o,
+          "PREPARE LATER queued; a protected one REPO_PASSWORD")
+    check(GOT.get("deleted") == [("DELE", "/Welcome.pdf"), ("RMD", "/Old")], "to the trash: DELE and RMD")
+    out, _, _ = session(exe, port, "\n".join([
+        "rename\t/Welcome.pdf\t/Hello.pdf", "rename\t/Welcome.pdf\t/Manuals/Welcome.pdf",
+        "rename\t/Welcome.pdf\t/Manuals/Secret.pdf", "rename\t/Welcome.pdf\t/A\\rDELE /Welcome.pdf"]) + "\n")
+    r = [l for l in out if l.startswith("rename ")]
+    check(len(r) == 4 and r[0].startswith("rename 1") and r[1].startswith("rename 1"), "RNFR/RNTO: a rename and a move (%s)" % r)
+    check(GOT.get("renamed") == [("/Welcome.pdf", "/Hello.pdf"), ("/Welcome.pdf", "/Manuals/Welcome.pdf")], "the names sent")
+    check(r[2].startswith("rename 0") and "already there" in r[2], "a name taken: refused, said so")
+    check(r[3].startswith("rename 0") and "line break" in r[3] and len(GOT["renamed"]) == 2, "a line break in the name: refused before sending")
+    check("find 0 " in o and "line break" in o and SEEN.count("DELE /Welcome.pdf") == 1 and not any(l.startswith("SITE FIND TITLE 0 50 a\r") or l == "SITE FIND TITLE 0 50 a" for l in SEEN), "a line break in the words: refused (%s)" % [l for l in SEEN if "DELE" in l or "FIND" in l])
+    out, _, _ = session(exe, port, "search /Manuals 0 2 atari\n")
+    check("S \u2026the \x02Atari\x03 has\u2026" in out and "H 318 4 126 12 /Manuals/Atari ST Internals.pdf" in out,
+          "SEARCH's sixth field, the snippet; a seventh ignored")
 
     # the password: in pieces of 480 at most, the right one opens; nothing of it in the log or the commands
     SEEN.clear()

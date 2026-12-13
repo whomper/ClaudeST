@@ -13,6 +13,7 @@
 #include "plat.h"
 #include "tls.h"
 #include "tlsovl.h"
+#include "tlscrypto.h"
 
 #ifndef TLSOVL_VERSION
 #define TLSOVL_VERSION "0.0"
@@ -43,15 +44,16 @@ static const TLS_VARS vars = {
 	&tls_file_stamp, &tls_read_at, &tls_file_info, &tls_note, &tls_log, &pf_idle
 };
 
-/* the program's table as far as this overlay uses it: TLS_HOST's first
-   version, every entry */
-#define HOST_NEEDS ((long)sizeof(TLS_HOST))
+/* the program's table as far as this overlay needs it: TLS_HOST's first
+   version, up to get_cookie; flowing where the program's size holds it */
+#define HOST_NEEDS ((long)offsetof(TLS_HOST, flowing))
 
 static int init(const TLS_HOST *h)
 {
 	if (!h || h->size < HOST_NEEDS)
 		return 0;
 	H = h;
+	tls_flowing = h->size >= (long)(offsetof(TLS_HOST, flowing) + sizeof(h->flowing)) ? h->flowing : 0;
 	mem_unaligned_ok = 1;		/* a 68020 or later, or a ColdFire: the program checked */
 	return 1;
 }
@@ -63,7 +65,17 @@ const TLS_OVL tlsovl = {
 	tls_forget_sessions, tls_load_anchors, tls_anchor_count, tls_free_anchors,
 	tls_start, tls_read, tls_write, tls_close, tls_describe, tls_ec_fast,
 	falcon_dsp_use, falcon_dsp_state, falcon_dsp_ec_use, falcon_dsp_ec_state,
-	tls_waiting
+	tls_waiting,
+	tlsc_sha1, tlsc_sha256, tlsc_sha512, tlsc_aes_ige, tlsc_modexp, tlsc_modexp_by,
+	(void (*)(void *, const void *, size_t, const void *, size_t, unsigned long))tlsc_pbkdf2_begin,
+	(unsigned long (*)(void *, unsigned long))tlsc_pbkdf2_step,
+	(void (*)(void *, unsigned char *))tlsc_pbkdf2_end,
+	tlsc_aead,
+	tlsc_random,
+	(void (*)(void *))tlsc_sha256_begin,
+	(void (*)(void *, const void *, size_t))tlsc_sha256_update,
+	(void (*)(void *, unsigned char *))tlsc_sha256_end,
+	tlsc_random_fast
 };
 
 /* ---- the program's, through TLS_HOST ---- */

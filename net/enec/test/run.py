@@ -21,6 +21,10 @@ card's EEPROM in full duplex (HATARI_ENEC_FUDUP; else half). --stx runs
 another build of AERANEC.STX (an earlier one, for before and after). The last two
 parts tick at 997 Hz on Timer A, as EPlay does, and print the tick's
 longest gap ("ticking").
+--eftp runs STTESTE.PRG instead: TCP in once as STTEST takes it, then three
+times as EFTP takes it while it downloads (the program spinning on the
+200 Hz clock through Supexec, a read at each step of it), the last with the
+tick.
 """
 import argparse
 import os
@@ -77,6 +81,8 @@ def floppy(path, sting, driver_file, driver_name, sttest, size):
     os.makedirs(os.path.join(work, "STING"))
     shutil.copy(os.path.join(sting, "AUTO", "STING.PRG"), os.path.join(work, "AUTO", "STING.PRG"))
     shutil.copy(sttest, os.path.join(work, "AUTO", "STTEST.PRG"))
+    if CHAIN:
+        shutil.copy(os.path.join(ENEC, "build", "CHAIN.PRG"), os.path.join(work, "AUTO", "CHAIN.PRG"))
     with open(os.path.join(work, "AUTO", "STING.INF"), "w") as f:
         f.write("A:\\STING\\\r\n")
     for x in ("TCP.STX", "UDP.STX"):
@@ -87,9 +93,9 @@ def floppy(path, sting, driver_file, driver_name, sttest, size):
     with open(os.path.join(work, "STING", "ROUTE.TAB"), "w") as f:
         f.write("0.0.0.0\t\t0.0.0.0\t\tEtherNet\t0.0.0.0\r\n")
     env = dict(os.environ, MTOOLS_SKIP_CHECK="1")
-    # AUTO's order is the directory's: STING.PRG first
+    # AUTO's order is the directory's: STING.PRG first (CHAIN.PRG before it)
     subprocess.run(["mmd", "-i", path, "::AUTO", "::STING"], check=True, env=env)
-    for d, names in (("AUTO", ["STING.PRG", "STING.INF", "STTEST.PRG"]),
+    for d, names in (("AUTO", (["CHAIN.PRG"] if CHAIN else []) + ["STING.PRG", "STING.INF", "STTEST.PRG"]),
                      ("STING", ["TCP.STX", "UDP.STX", driver_name, "DEFAULT.CFG", "ROUTE.TAB"])):
         for n in names:
             subprocess.run(["mcopy", "-i", path, os.path.join(work, d, n), "::%s/%s" % (d, n)],
@@ -100,6 +106,8 @@ def floppy(path, sting, driver_file, driver_name, sttest, size):
 HALFSW = False
 FULL = False
 STX = None
+STT = "STTEST.PRG"
+CHAIN = False
 
 
 def run(machine, driver, hatari, sting, enec, size, timeout=900):
@@ -107,10 +115,10 @@ def run(machine, driver, hatari, sting, enec, size, timeout=900):
     tmp = tempfile.mkdtemp()
     img = os.path.join(tmp, "boot.st")
     if driver == "enec":
-        floppy(img, sting, enec, "ENEC.STX", os.path.join(ENEC, "build", "STTEST.PRG"), size)
+        floppy(img, sting, enec, "ENEC.STX", os.path.join(ENEC, "build", STT), size)
     else:
         floppy(img, sting, STX or os.path.join(ENEC, "build", "AERANEC.STX"), "AERANEC.STX",
-               os.path.join(ENEC, "build", "STTEST.PRG"), size)
+               os.path.join(ENEC, "build", STT), size)
     env = dict(os.environ, HOME=tmp, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
                HATARI_ENEC="%d,%d" % (wire.HATARI_PORT, wire.OUR_PORT))
     if HALFSW:
@@ -159,8 +167,13 @@ def main():
     ap.add_argument("--halfsw", action="store_true")
     ap.add_argument("--full", action="store_true")
     ap.add_argument("--stx")
+    ap.add_argument("--eftp", action="store_true")
+    ap.add_argument("--chain", action="store_true")
     a = ap.parse_args()
-    global HALFSW, FULL, STX
+    global HALFSW, FULL, STX, STT, CHAIN
+    CHAIN = a.chain
+    if a.eftp:
+        STT = "STTESTE.PRG"
     HALFSW, FULL, STX = a.halfsw, a.full, a.stx and os.path.abspath(a.stx)
     stats = wire.start(lambda m: print("  wire:", m, flush=True))
     res = {}
@@ -179,7 +192,7 @@ def main():
         print("%-9s %-8s KB/s out,in,out,in: %s, ticking in,out: %s  resent by the Atari %d, to it %d" %
               (m, d, ",".join(kb[:4]), ",".join(kb[4:]), delta["resent_by_atari"], delta["resent_to_atari"]))
         for x in out:
-            if "longest gap" in x or "deferred" in x:
+            if "longest gap" in x or "deferred" in x or "EFTP's way" in x:
                 print("    " + x.split(": ", 1)[-1] if ": enec" not in x else "    " + x)
 
 

@@ -1,0 +1,492 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (C) 2026 AERA | Erez Yaary
+; png.a56 - a PNG's rows unfiltered and shrunk (or enlarged) on the
+; Falcon's DSP56001, for pic.c's decode_png (atari/dspjpeg.c loads it):
+; the very pixels of the 68030's way (png.c's unfilter, pic.c's scaler
+; with its 16-bit sums, sc_16 and flush_in), to the bit. The 68030 only
+; inflates: each row comes as its filter and its filtered bytes, three
+; to a word (one pixel: an 8-bit R G B picture's), and the rows shown come
+; back as 5-6-5 words.
+;
+; Commands (a word each, then their words):
+;   1 LOADX  ADDR, N, then N words into X memory from ADDR
+;   4 LOADY  the same into Y memory
+;   6 LOADP  the same into P memory
+;   5 PING   "PNG" ($504E47) back: the program is here, at its commands
+;  10 ROWS   SW, DW, H, DOWN, MAXCW: H rows of SW pixels, each a word of
+;            its filter (0-4) and what is done after it (bit 8: the rows
+;            shown made from the sums, bit 9: the sums cleared), then SW
+;            words $RRGGBB (filtered), by the host's receive interrupt
+;            into a ring of two; after each row a word back: 1, or 0 and
+;            the DW pixels made (bit 8)
+;
+; Tables, loaded first (LOADX, LOADY):
+;   Y:T   DOWN 1: each source column's sums (their address, S + 3 d);
+;         DOWN 0: each column shown's source column (its place, s)
+;   Y:CW  each column shown: the address of its divisor, KT2 + (the
+;         columns in it)
+;   X:KR  for n = 0..257 pixels in a sum: 2^7 x 65536 / n rounded
+;         (flush_in's recip), $7FFFFF for 0 and 1 (the sum as it is)
+;   Y:TR, TG, TB  for v = 0..255: (v & $F8) << 8, (v & $FC) << 3, v >> 3
+;
+; A pixel shown is (S K + 2^15) >> 16 a component, S the sum and K its
+; divisor for the rows in the sums (KR[c ny]): the sum times K 2^7 is
+; 2 S K 2^7 in the accumulator, so a1 is S K >> 16 with 2^23 added below
+; for the rounding (and the table's base above, to look it up at once).
+
+HCR	equ	$ffe8
+HSR	equ	$ffe9
+HRX	equ	$ffeb
+
+; internal X: the variables (short addresses)
+V_SW	equ	$00		; source pixels a row
+V_DW	equ	$01		; pixels shown a row
+V_H	equ	$02		; rows
+V_DOWN	equ	$03		; 1: shrinking across
+V_MAXC	equ	$04		; the most columns in a pixel shown
+V_NY	equ	$05		; rows in the sums
+V_IN0	equ	$06		; this row's record in the ring, the next's
+V_IN1	equ	$07
+V_REC	equ	$08		; SW + 1: a record
+V_HDR	equ	$09		; this row's first word
+V_C0	equ	$0a		; constants: $0000FF, 2^-8, 2^-16
+V_C8	equ	$0b
+V_C16	equ	$0c
+V_DW3	equ	$0d		; DW x 3
+V_LEFT	equ	$0e		; rows still to come
+RNDR	equ	$10		; l: TR | 2^23, TG | 2^23, TB | 2^23 (X: the table, Y: $800000)
+RNDG	equ	$11
+RNDB	equ	$12
+
+; external X
+KT2	equ	$0a00		; the divisor for c columns: KR[c ny], c = 0..MAXCW
+KR	equ	$0b10		; 258 words
+RING	equ	$1000		; the rows as they come: two records (modulo 2 (SW + 1))
+PR	equ	$2000		; the row above, unfiltered (and the row, once done)
+PG	equ	$2800
+PB	equ	$0200
+S	equ	$3000		; the sums, three words (R G B) a pixel shown
+; external Y
+UR	equ	$0200		; this row's bytes, as they came (filtered)
+UG	equ	$0a00
+UB	equ	$1200
+T	equ	$1a00
+CW	equ	$2200
+TR	equ	$2600
+TG	equ	$2700
+TB	equ	$2800
+OUT	equ	$2900		; the row shown, as it goes back
+
+	org	p:$0
+	jmp	start
+
+	org	p:$20			; a word from the host: into the ring
+	movep	x:HRX,x:(r3)+
+	nop
+
+	org	p:$40
+start
+	movep	#1,x:$ffe0		; port B is the host port
+	movep	#0,x:$fffe		; no wait states
+	movep	#$0400,x:$ffff		; the host's interrupts at level 0
+	andi	#$fc,mr
+	move	#>$ff,x0
+	move	x0,x:<V_C0
+	move	#>$008000,x0
+	move	x0,x:<V_C8
+	move	#>$000080,x0
+	move	x0,x:<V_C16
+	move	#>TR,x0
+	move	x0,x:<RNDR
+	move	#>TG,x0
+	move	x0,x:<RNDG
+	move	#>TB,x0
+	move	x0,x:<RNDB
+	move	#>$800000,x0
+	move	x0,y:<RNDR
+	move	x0,y:<RNDG
+	move	x0,y:<RNDB
+
+cmd
+	jsr	rd
+	move	x0,a
+	move	#>10,x1
+	cmp	x1,a
+	jeq	rows
+	move	#>1,x1
+	cmp	x1,a
+	jeq	ldx
+	move	#>4,x1
+	cmp	x1,a
+	jeq	ldy
+	move	#>6,x1
+	cmp	x1,a
+	jeq	ldp
+	move	#>5,x1
+	cmp	x1,a
+	jeq	ping
+	jmp	cmd
+ldx
+	jsr	rdan
+	do	x0,lx1
+	jsr	rd
+	move	x0,x:(r0)+
+lx1
+	jmp	cmd
+ldy
+	jsr	rdan
+	do	x0,ly1
+	jsr	rd
+	move	x0,y:(r0)+
+ly1
+	jmp	cmd
+ldp
+	jsr	rdan
+	do	x0,lp1
+	jsr	rd
+	movem	x0,p:(r0)+
+lp1
+	jmp	cmd
+rdan
+	jsr	rd
+	move	x0,r0
+	jsr	rd
+	rts
+rd	jclr	#0,x:HSR,rd
+	movep	x:HRX,x0
+	rts
+wr	jclr	#1,x:HSR,wr
+	movep	x0,x:HRX
+	rts
+ping
+	move	#>$504E47,x0
+	jsr	wr
+	jmp	cmd
+
+; ---- ROWS
+rows
+	jsr	rd
+	move	x0,x:<V_SW
+	jsr	rd
+	move	x0,x:<V_DW
+	jsr	rd
+	move	x0,x:<V_H
+	jsr	rd
+	move	x0,x:<V_DOWN
+	jsr	rd
+	move	x0,x:<V_MAXC
+	; the row above zeros (above the first), the sums zeros
+	clr	a
+	move	a,x:<V_NY
+	move	#PR,r0
+	move	#PG,r1
+	move	#PB,r2
+	do	x:<V_SW,rz1
+	move	a,x:(r0)+
+	move	a,x:(r1)+
+	move	a,x:(r2)+
+rz1
+	move	x:<V_DW,b
+	move	b1,x0
+	asl	b			; 3 DW
+	add	x0,b
+	move	b1,x:<V_DW3
+	move	#S,r0
+	rep	b1
+	move	a,x:(r0)+
+	; the ring: two records of SW + 1
+	move	x:<V_SW,b
+	move	#>1,x0
+	add	x0,b
+	move	b1,x:<V_REC
+	move	#>RING,x0
+	move	x0,x:<V_IN0
+	add	x0,b
+	move	b1,x:<V_IN1
+	move	x:<V_REC,b
+	asl	b	#>1,x0
+	sub	x0,b	#RING,r3
+	movec	b1,m3			; modulo 2 (SW + 1)
+	move	x:<V_H,x0
+	move	x0,x:<V_LEFT
+	movep	#1,x:HCR		; HRIE
+	do	x:<V_H,rw9
+	jsr	row
+	nop
+rw9
+	movep	#0,x:HCR
+	movec	#$ffff,m3
+	jmp	cmd
+
+; a row: once it is all in, unfiltered, into the sums, and its word back
+row
+	move	x:<V_IN0,r2
+	move	x:<V_REC,y0
+rw0	ori	#$03,mr			; a word waiting, taken here: Hatari 2.4.1
+	nop				; raises no interrupt for one sent to a DSP
+	jclr	#0,x:HSR,rw2		; that had none (its direct transfer)
+	movep	x:HRX,x:(r3)+
+rw2	andi	#$fc,mr
+	move	r3,a			; past this row's record yet?
+	move	r2,x0
+	sub	x0,a
+	jlt	rw1
+	cmp	y0,a
+	jlt	rw0
+rw1
+	; its first word; then its pixels into UR, UG, UB
+	move	x:(r2)+,x0
+	move	x0,x:<V_HDR
+	move	#UR,r4
+	move	#UG,r5
+	move	#UB,r6
+	move	x:<V_C0,y1
+	move	x:<V_C8,x1
+	move	x:<V_C16,y0
+	move	x:(r2)+,x0
+	do	x:<V_SW,up1
+	tfr	x0,a			; B: the low byte
+	and	y1,a
+	mpy	x0,x1,b		a1,y:(r6)+	; G: >> 8
+	and	y1,b
+	mpy	x0,y0,a		b1,y:(r5)+	; R: >> 16
+	and	y1,a		x:(r2)+,x0
+	move	a1,y:(r4)+
+up1
+	; each component unfiltered by the row's filter, into PR, PG, PB
+	move	#UR,r4
+	move	#PR,r0
+	jsr	unf
+	move	#UG,r4
+	move	#PG,r0
+	jsr	unf
+	move	#UB,r4
+	move	#PB,r0
+	jsr	unf
+	; into the sums
+	move	x:<V_NY,a
+	move	#>1,x0
+	add	x0,a
+	move	a,x:<V_NY
+	move	#PR,r0
+	move	#PG,r1
+	move	#PB,r2
+	move	#T,r5
+	jclr	#0,x:<V_DOWN,sup
+	; shrinking across: each source pixel into its sums
+	do	x:<V_SW,sd1
+	move	y:(r5)+,r6
+	move	x:(r0)+,x0
+	move	x:(r6),a
+	add	x0,a		x:(r1)+,x0
+	move	a,x:(r6)+
+	move	x:(r6),a
+	add	x0,a		x:(r2)+,x0
+	move	a,x:(r6)+
+	move	x:(r6),a
+	add	x0,a
+	move	a,x:(r6)
+sd1
+	jmp	sdone
+sup
+	; enlarging across (or the same): each pixel shown its source's
+	move	#S,r6
+	do	x:<V_DW,su1
+	move	y:(r5)+,n0
+	move	n0,n1
+	move	n0,n2
+	move	x:(r6),a
+	move	x:(r0+n0),x0
+	add	x0,a		x:(r1+n1),x0
+	move	a,x:(r6)+
+	move	x:(r6),a
+	add	x0,a		x:(r2+n2),x0
+	move	a,x:(r6)+
+	move	x:(r6),a
+	add	x0,a
+	move	a,x:(r6)+
+su1
+sdone
+	; the last row: no more words into the ring (the 68030's next, once
+	; it has the reply, is a command)
+	move	x:<V_LEFT,a
+	move	#>1,x0
+	sub	x0,a
+	move	a,x:<V_LEFT
+	jne	sd2
+	movep	#0,x:HCR
+sd2
+	; what after it: the row shown made (and the sums cleared), or the
+	; sums cleared, or nothing
+	jset	#8,x:<V_HDR,fl
+	jclr	#9,x:<V_HDR,rq
+	jsr	clear
+rq	move	#>1,x0			; no row shown: 1 back
+	jsr	wr
+	jmp	rnext
+fl
+	jsr	flush
+	jsr	clear
+rnext
+	move	x:<V_IN0,x0		; the other record next
+	move	x:<V_IN1,x1
+	move	x1,x:<V_IN0
+	move	x0,x:<V_IN1
+	rts
+
+; a component unfiltered: its bytes at Y:(r4) by the row's filter against
+; the row above at X:(r0), which they replace. y1 $FF
+unf
+	move	x:<V_C0,y1
+	move	x:<V_HDR,a
+	move	x:<V_C0,x0
+	and	x0,a
+	tst	a
+	jeq	f0
+	move	#>1,x0
+	cmp	x0,a
+	jeq	f1
+	move	#>2,x0
+	cmp	x0,a
+	jeq	f2
+	move	#>3,x0
+	cmp	x0,a
+	jeq	f3
+	jmp	f4
+; none
+f0
+	do	x:<V_SW,f0e
+	move	y:(r4)+,x0
+	move	x0,x:(r0)+
+f0e
+	rts
+; sub: + the one to the left (0 for the first)
+f1
+	clr	a
+	do	x:<V_SW,f1e
+	move	y:(r4)+,x0
+	add	x0,a
+	and	y1,a
+	move	a1,x:(r0)+
+f1e
+	rts
+; up: + the one above
+f2
+	do	x:<V_SW,f2e
+	move	x:(r0),a	y:(r4)+,y0
+	add	y0,a
+	and	y1,a
+	move	a1,x:(r0)+
+f2e
+	rts
+; average: + (left + above) >> 1
+f3
+	clr	b			; b1: the one to the left
+	do	x:<V_SW,f3e
+	move	x:(r0),a	y:(r4)+,y0
+	add	b,a
+	asr	a
+	add	y0,a
+	and	y1,a
+	move	a1,x:(r0)+
+	move	a1,b
+f3e
+	rts
+; Paeth's: of left (a), above (b) and above-left (c), the nearest to
+; a + b - c (ties in that order): pa = |b - c|, pb = |a - c|, pc = |a + b
+; - 2c|; the best starts as c, b if pb <= pc, a if pa <= the less of
+; them. The values twice over: x1 a, y0 c, x0 b, and in r1, r5, r2 for
+; the transfers (Tcc), the best into r6
+f4
+	clr	a
+	move	a1,x1			; left 0, above-left 0 for the first
+	move	a1,y0
+	move	a1,r1
+	move	a1,r5
+	do	x:<V_SW,f4e
+	move	x:(r0),x0		; b
+	move	r5,r6			; the best: c
+	tfr	x0,a		x0,r2
+	sub	y0,a		x0,r5	; b - c (r5: the next's c)
+	tfr	x1,b		a,y1
+	sub	y0,b		x0,y0	; a - c
+	add	b,a			; (b - c) + (a - c)
+	abs	a			; pc
+	abs	b			; pb
+	cmp	a,b
+	tle	b,a		r2,r6	; pb <= pc: b
+	tfr	y1,b
+	abs	b			; pa
+	cmp	a,b		y:(r4)+,x0	; (the byte as it came)
+	tle	b,a		r1,r6	; pa <= both: a
+	move	r6,a
+	add	x0,a		x:<V_C0,y1
+	and	y1,a
+	move	a1,x1			; the next's left
+	move	a1,r1
+	move	x1,x:(r0)+
+f4e
+	rts
+
+; ---------------------------------------------------------------- the rest
+; (loaded by LOADP after the bootstrap: P:$7E00 on is X:$3E00 on)
+	org	p:$7e00
+
+; the sums cleared (and the rows in them)
+clear
+	clr	a
+	move	#S,r0
+	move	x:<V_DW3,b
+	rep	b1
+	move	a,x:(r0)+
+	move	a,x:<V_NY
+	rts
+
+; the row shown: each pixel's sums times its divisor for the rows in
+; them, by the tables to 5-6-5, out to the 68030 after a 0
+flush
+	; KT2[c] = KR[c ny], c = 0..MAXCW (c ny <= 257: the 68030 checked)
+	move	#KT2,r0
+	move	#KR,r1
+	move	x:<V_NY,n1
+	move	x:<V_MAXC,b
+	move	#>1,x0
+	add	x0,b
+	do	b1,fk1
+	move	x:(r1)+n1,x0
+	move	x0,x:(r0)+
+fk1
+	move	#S,r6
+	move	#CW,r5
+	move	#OUT,r4
+	do	x:<V_DW,fo1
+	move	y:(r5)+,r7		; its divisor's place
+	move	l:<RNDR,a
+	move	x:(r6)+,x0		; R's sum
+	move	x:(r7),y0		; the divisor
+	mac	x0,y0,a		x:(r6)+,x0	; G's sum
+	move	a1,r0
+	move	l:<RNDG,a
+	mac	x0,y0,a		x:(r6)+,x0	; B's sum
+	move	a1,r1
+	move	l:<RNDB,a
+	mac	x0,y0,a		y:(r0),b
+	move	a1,r2
+	move	y:(r1),x0
+	add	x0,b
+	move	y:(r2),x0
+	add	x0,b
+	move	b1,y:(r4)+
+fo1
+	; out: 0, then the pixels
+	clr	a
+	move	a1,x0
+	jsr	wr
+	move	#OUT,r4
+	do	x:<V_DW,fo2
+	move	y:(r4)+,x0
+fw	jclr	#1,x:HSR,fw
+	movep	x0,x:HRX
+fo2
+	rts
+

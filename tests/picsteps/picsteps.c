@@ -10,8 +10,11 @@
  * drawing call), and with the after one the same made beforehand by
  * pic_ovl_chunky8_prepare (each call's time, then the draw's), and once
  * after a single step; the screen read back each time and compared with
- * the first, byte for byte. Lines go to the emulator's console as "PST
- * ...", the last "PST done".
+ * the first, byte for byte. Then, with the after one, a picture dithered
+ * whole by pic_ovl_dither (PIC.OVL's dither entry, pic_poll every 4 rows)
+ * against the 68000's pic_dither, the same pens to the bit, with pic_poll
+ * answering 1 and then 0 (a stop isn't taken: the picture is whole). Lines
+ * go to the emulator's console as "PST ...", the last "PST done".
  */
 #include <stdio.h>
 #include <string.h>
@@ -97,7 +100,7 @@ static void palette(void)
 }
 
 /* pic_ovl_step to its answer: each call timed */
-static void check(const char *which)
+static int check(const char *which)
 {
 	unsigned long t, most = 0, all = 0;
 	int r, n = 0;
@@ -117,6 +120,7 @@ static void check(const char *which)
 	snprintf(line, sizeof(line), "PST %s check: %d (%d calls, longest %lu ms, all %lu ms):%s", which, r, n,
 		 most, all, b);
 	say(line);
+	return r;
 }
 
 /* the ground under the photo: a pattern of two pens */
@@ -196,6 +200,57 @@ static void draw_prepared(const char *which, long key, int most_steps, unsigned 
 	say(line);
 }
 
+/* pic_ovl_dither's whole picture (a gradient across the colour cube, 96
+   x 64) against the 68000's pic_dither: polled every 4 rows, the longest
+   stretch between the polls told */
+#define DW 96
+#define DH 64
+static unsigned short dpx[DW * DH];
+static unsigned char by_dsp[DW * DH], by_cpu[DW * DH];
+static int dpolls, dstop;
+static unsigned long dlast, dmost;
+
+static int dpoll(void)
+{
+	unsigned long t = tos_ms();
+	if (t - dlast > dmost)
+		dmost = t - dlast;
+	dlast = t;
+	dpolls++;
+	return !dstop;
+}
+
+static void whole(int stop)
+{
+	PIC p;
+	unsigned long t;
+	int r, x, y;
+	for (y = 0; y < DH; y++)
+		for (x = 0; x < DW; x++)
+			dpx[y * DW + x] = (unsigned short)((((x * 21) >> 6) << 11) | (y << 5) |
+							    ((x + y * 3) & 31));
+	memset(&p, 0, sizeof(p));
+	p.w = DW;
+	p.h = DH;
+	p.px = dpx;
+	pic_poll = 0;
+	pic_dither(&p, &pal, by_cpu);
+	memset(by_dsp, 0, sizeof(by_dsp));
+	dpolls = 0;
+	dmost = 0;
+	dstop = stop;
+	pic_poll = dpoll;
+	dlast = t = tos_ms();
+	r = pic_ovl_dither(&p, &pal, by_dsp);
+	t = tos_ms() - t;
+	pic_poll = 0;
+	snprintf(line, sizeof(line), "PST dither whole%s: %d (%d polls, longest between them %lu ms, all %lu ms): %s",
+		 stop ? ", its poll saying stop" : "", r, dpolls, dmost, t,
+		 !r ? "not the DSP's: DIFFER" : dpolls < DH / 4 ? "too few polls: DIFFER" :
+		 memcmp(by_dsp, by_cpu, sizeof(by_dsp)) ? "the 68000's pens DIFFER" : "the 68000's pens, the same");
+	say(line);
+}
+
 static void same(const char *what)
 {
 	snprintf(line, sizeof(line), "PST %s: %s", what, memcmp(grab_a, grab_b, gbytes) ? "DIFFER" : "the same");
@@ -241,7 +296,11 @@ int main(void)
 	/* after: C:\A\pic.ovl */
 	str_copy(tls_ovl_path, "C:\\A\\TLS.OVL", sizeof(tls_ovl_path));
 	palette();
-	check("after");
+	if (check("after") == 1) {
+		whole(0);
+		whole(1);
+	} else
+		say("PST dither whole: not tried (the check said the 68030's)");
 	if (planes == 8) {
 		draw_whole("after", 1, grab_b);
 		same("after's draw against before's");

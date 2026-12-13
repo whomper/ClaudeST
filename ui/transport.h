@@ -59,6 +59,11 @@ extern int tp_mono;		/* black and white: a mono screen, or TPC_MONO */
    which a picture of the program's own takes while its window is on top
    (EVideo's video): the nearest of pens 0-191 */
 #define TPC_PIC 2
+/* TPC_SYS: on 256 colours GEM's 16 pens alone, 0-15 (which are the
+   registers 0-14 and 255): a picture of the program's own holds every
+   other register while its window is on top (EVideo's f8, its 239 colours
+   in registers 16-254) */
+#define TPC_SYS 4
 void tp_colours(int flags);
 void tp_colours_back(void);
 

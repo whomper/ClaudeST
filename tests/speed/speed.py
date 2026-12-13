@@ -60,6 +60,20 @@ JOB_000 = 100   # a sliced job's turns between event calls on a 68000 (guideline
 JOB_030 = 50    # and on a 68020 or better
 
 
+class KeyboardLost(RuntimeError):
+    """Hatari's keyboard interrupt lost (Rig.keyboard_lost): not the program's"""
+
+
+def again_once(rig, e):
+    """a KeyboardLost: the rig stopped, the line said, and the same rig run
+    once more (its arguments as given); a second one fails it"""
+    print("  %s" % e, flush=True)
+    rig.stop()
+    if os.environ.get("AERA_SPEED_AGAIN"):
+        sys.exit("%s again: the run failed" % e)
+    os.execve(sys.executable, [sys.executable] + sys.argv, dict(os.environ, AERA_SPEED_AGAIN="1"))
+
+
 class Rig:
     def __init__(self, work, machine, nvdi=False, display=":91", extra=()):
         self.work = os.path.abspath(work)
@@ -190,7 +204,14 @@ class Rig:
             for m in parts[:-1]:
                 self.xdo("keydown", m)
                 self.held.append(m)
-            self.xdo("key", "--delay", "120", parts[-1])
+            # down, 0.1 s, up: a make and break sent together can overrun the
+            # keyboard ACIA while FAKESTNG's bridge streams (Hatari passes
+            # the serial bytes to the MFP back to back, its interrupt first)
+            # and the break is lost, the key auto-repeated (EPlay, 8 Dec 2026)
+            self.xdo("keydown", parts[-1])
+            time.sleep(0.1)
+            self.xdo("keyup", parts[-1])
+            time.sleep(0.02)
             if not self.in_act:
                 self.release()
 
@@ -205,7 +226,9 @@ class Rig:
         g = dict(l.split("=") for l in self.xdo("getwindowgeometry", "--shell", self.win()).split())
         self.xdo("mousemove", str(int(g["X"]) + x), str(int(g["Y"]) + y))
         time.sleep(0.4)
-        self.xdo("click", button)
+        self.xdo("mousedown", button)   # down, 0.1 s, up: as key() above
+        time.sleep(0.1)
+        self.xdo("mouseup", button)
 
     def dclick(self, x, y):
         """a double click: two presses 80 ms apart (xdotool's own repeat)"""
@@ -218,6 +241,39 @@ class Rig:
         self.click(title_x, 8)
         time.sleep(1)
         self.click(title_x + 20, row_y)
+
+    # Hatari's lost keyboard interrupt (EVideo, 8 Dec 2026): under FAKESTNG's
+    # stream the keyboard ACIA can hold its interrupt raised (status 0x83)
+    # while the MFP reads GPIP4 high with nothing pending, and no edge comes
+    # again: keys and the mouse are lost for good. No program wrote the MFP's
+    # register B (Hatari's mfp_write trace), so it is the emulator's, not
+    # the program's. A rig whose menu or key got no answer asks lost_input();
+    # KeyboardLost then runs the rig once more (again_once), and a second
+    # one fails it. Needs Hatari's --cmd-fifo among the rig's extra arguments.
+    def keyboard_lost(self):
+        """1 when Hatari shows the lost interrupt: the keyboard ACIA's IRQ
+        set (status bit 7) and GPIP4 high"""
+        fifo = next((self.extra[i + 1] for i, a in enumerate(self.extra[:-1]) if a == "--cmd-fifo"), None)
+        if not fifo or not self.hatari:
+            return False
+        start = os.path.getsize(self.log)
+        for c in ("hatari-debug info acia", "hatari-debug info mfp"):
+            with open(fifo, "w") as f:
+                f.write(c + "\n")
+            time.sleep(1)
+        with open(self.log, "rb") as f:
+            f.seek(start)
+            t = f.read().decode("latin-1")
+        acia = re.search(r"Keyboard ACIA:\s*- Control / status: 0x([0-9a-fA-F]+)", t)
+        gpip = re.search(r"General Purpose Pins:\s*0x([0-9a-fA-F]+)", t)
+        return bool(acia and gpip and int(acia.group(1), 16) & 0x80 and int(gpip.group(1), 16) & 0x10)
+
+    def lost_input(self, what):
+        """after a menu or a key that got no answer: KeyboardLost where
+        Hatari lost the keyboard interrupt (else nothing: the caller fails
+        as it would)"""
+        if self.keyboard_lost():
+            raise KeyboardLost("Hatari lost the keyboard interrupt (%s)" % what)
 
     def act(self, what, budget, do, job=False, moving=False):
         """does it, waits until the Atari is still, and keeps the longest

@@ -32,8 +32,19 @@ typedef struct {
 
 void tc8_init(TC_YUV8 *t);
 
+/* the same, for a picture holding the screen's registers 16 to 231 (its
+   colours set by the hardware's index while the program is on top,
+   GEM's 0-15 and 255 left as they are: EVideo's 256 colours, decided 10
+   Dec 2026): a cube of 6 levels a colour, 216 colours, tc8_row's pen 16
+   + red's level x 36 + green's x 6 + blue's. tc8_row and tc8_planes
+   unchanged (its tables' parts wrap a byte to it) */
+void tc8_init6(TC_YUV8 *t);
+/* the cube of 6's colours, VDI's 0-1000: [i] is register 16 + i; its
+   levels 0, 200, 400, 600, 800, 1000; [0] black, [215] white */
+extern const short tc8_rgb6[216][3];
+
 /* n pixels of a picture's row (line: its number from the top, the
-   dither's row) made pens (192 to 255) at dst, a byte each; y, u and v as
+   dither's row) made pens (192 to 255; tc8_init6's 16 to 231) at dst, a byte each; y, u and v as
    tc_yuv_row's */
 void tc8_row(const TC_YUV8 *t, int line, const uint8_t *y, const uint8_t *u, const uint8_t *v, uint8_t *dst, long n);
 

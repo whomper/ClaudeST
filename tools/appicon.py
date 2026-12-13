@@ -22,9 +22,12 @@ It writes, each when asked:
              it and the 16- and 256-colour images, each with its selected
              one, both labelled --label (NAME). Desktop
              icons bring no palette, so a pixel is a register of the
-             screen's standard palette. Copy it into DESKCICN.RSC with a
-             resource editor (Interface, ORCS, RSM...), or use it as it is
-             in Thing or Teradesk.
+             screen's standard palette. Copy it into the desktop's icon
+             file with a resource editor (Interface, ORCS, RSM...): TOS
+             4.04 reads C:\\DESKICON.RSC (a GEMDOS trace, 13 Dec 2026),
+             and NEWDESK.INF's line for the program, #G ... NAME.PRG@ @ @,
+             must come after the *.TOS and *.PRG lines, as the last match
+             wins. Or use it as it is in Thing or Teradesk.
   --rscnv    the same for NVDI's own 256 colours (decided 23 Oct 2026): the
              desktop draws a pixel as a hardware register, and NVDI's 256
              colours share only 4 registers with TOS's, so --rsc's

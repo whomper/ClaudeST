@@ -29,6 +29,16 @@ int png_decode_rgb(const unsigned char *d, long n, long max_px,
 		   int (*row)(void *ud, long y, const unsigned char *rgba),
 		   int (*row_rgb)(void *ud, long y, const unsigned char *rgb), void *ud);
 
+/* the same, but an 8-bit R G B picture that isn't interlaced and has no
+   transparency, if raw(ud, -1, NULL) takes it, gives each row y as it is
+   in the file to raw: its filter byte (0-4: another is PNG_DAMAGED) and
+   its w * 3 filtered bytes, for unfiltering elsewhere (pic.c's DSP). One
+   of those cut short answers PNG_MORE, for decoding it again the usual
+   way (its rows given, then transparent ones). -DPNG_STEPS: never raw */
+int png_decode_raw(const unsigned char *d, long n, long max_px,
+		   int (*row)(void *ud, long y, const unsigned char *rgba),
+		   int (*row_rgb)(void *ud, long y, const unsigned char *rgb),
+		   int (*raw)(void *ud, long y, const unsigned char *frow), void *ud);
 #ifdef PNG_STEPS
 /* -DPNG_STEPS: the same decode as a job, a few rows a turn. png_begin
    reads the chunks and takes the memory (rgb: rows as R G B where the

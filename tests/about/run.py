@@ -5,8 +5,10 @@
 emulator: ABOUT.PRG (make prg [REF=...] [ICON=...]: build/new and
 build/ref) on each machine, each build's shots of what the box covers, of
 the box, and of what it put back. Exit 1 when the two boxes differ by a
-pixel, when either put back anything but what was there, or when a box
-didn't open or close.
+pixel, when either put back anything but what was there, when the new
+box's bold "Created by" line has pixels standing alone in a row (a bold
+ORed a pixel to the right has none: its last letter dotted grey, TOS
+3.06's VDI on a TT), or when a box didn't open or close.
 
     run.py WORK [MACHINE...] [--nvdi]
 
@@ -88,6 +90,76 @@ def differ(a, b):
     return n, box
 
 
+def bold_dots(box_png, under_png):
+    """black runs a pixel wide in the box's bold "Created by" line (the
+    line under the rule): a bold made by ORing the text a pixel to the right
+    has none; its last letter drawn as a grey dotted pattern, vro_cpyfm's
+    self-OR under TOS 3.06's VDI on a TT where the line ends inside a
+    16-pixel word, has some 34. None when the line wasn't found"""
+    box = Image.open(box_png).convert("L")
+    bb = ImageChops.difference(box, Image.open(under_png).convert("L")).getbbox()
+    if not bb:
+        return None
+    x0, y0, x1, y1 = bb
+    px = box.load()
+    blk = [[px[x, y] < 128 for x in range(x0, x1)] for y in range(y0, y1)]
+    w, h = x1 - x0, y1 - y0
+    # the box's frame: columns black nearly all the way down; inside them
+    frame = [x for x in range(w) if sum(blk[y][x] for y in range(h)) > h * 0.8]
+    left = [x for x in frame if x < w // 2]
+    right = [x for x in frame if x >= w // 2]
+    if not left or not right:
+        return None
+    a, b = max(left) + 1, min(right)
+    # a pixel's width in the shot: the narrowest black run in the box
+    runs = []
+    for row in blk:
+        x = a
+        while x < b:
+            if row[x]:
+                e = x
+                while e < b and row[e]:
+                    e += 1
+                runs.append((x, e - x))
+                x = e
+            else:
+                x += 1
+    if not runs:
+        return None
+    sx = min(n for _, n in runs)
+    bands, band = [], None
+    for y in range(h):
+        xs = [x for x in range(a, b) if blk[y][x]]
+        if xs and band is None:
+            band = [y, y, xs[0], xs[-1]]
+        elif xs:
+            band[1], band[2], band[3] = y, min(band[2], xs[0]), max(band[3], xs[-1])
+        elif band:
+            bands.append(band)
+            band = None
+    if band:
+        bands.append(band)
+    thin = [i for i, bd in enumerate(bands) if bd[1] - bd[0] <= 2 and i + 1 < len(bands) and
+            bd[3] - bd[2] < (b - a) * 9 // 10]   # (not the frame's own lines)
+    if not thin:
+        return None
+    rule = max(thin, key=lambda i: bands[i][3] - bands[i][2])
+    t0, t1 = bands[rule + 1][0], bands[rule + 1][1]
+    n = 0
+    for y in range(t0, t1 + 1):
+        row, x = blk[y], a
+        while x < b:
+            if row[x]:
+                e = x
+                while e < b and row[e]:
+                    e += 1
+                n += e - x <= sx
+                x = e
+            else:
+                x += 1
+    return n
+
+
 def main(argv):
     nvdi_all = "--nvdi" in argv
     a = [x for x in argv if not x.startswith("--")]
@@ -117,6 +189,14 @@ def main(argv):
             if n:
                 line.append("%s put back %s pixels wrong" % (b, n if n > 0 else "a screen of another size:"))
                 bad = 1
+        dots = {b: bold_dots(got[b][1], got[b][0]) for b in ("ref", "new")}
+        if dots["new"]:
+            bad = 1
+            line.append("new's bold line dotted: %s pixels alone" % dots["new"])
+        elif dots["ref"]:
+            line.append("ref's bold line dotted (%s pixels alone), new's not" % dots["ref"])
+        elif dots["new"] is None:
+            line.append("the bold line not found")
         n, where_box = differ(got["ref"][1], got["new"][1])
         if n:
             bad = 1

@@ -7,11 +7,13 @@
  * for test_vidcopy.py to compare with the frames decoded in Python.
  *
  *   test_vidcopy FILE.VID OUT
+ *   test_vidcopy FILE.VIQ OUT q     (vid_frame_q and vid_frame_q6: its frames codebook frames)
  */
 #include "rt.h"
 #include "../../atari/vidcopy.h"
 
 static unsigned char vid[4 << 20];
+static unsigned char book[4096 * 32];
 
 static unsigned be16(const unsigned char *p) { return (unsigned)p[0] << 8 | p[1]; }
 static unsigned long be32(const unsigned char *p) { return (unsigned long)be16(p) << 16 | be16(p + 2); }
@@ -21,7 +23,8 @@ int main(int argc, char **argv)
 	long n, fd, stride, at;
 	unsigned fmt, w, h, frames, npal, i, upr, gb, shift;
 	unsigned char *scr;
-	if (argc != 3)
+	int q = argc == 4 && argv[3][0] == 'q';
+	if (argc != 3 && !q)
 		return 2;
 	n = read_file(argv[1], vid, sizeof(vid));
 	if (n < 64 || memcmp(vid, "AVID", 4))
@@ -39,7 +42,9 @@ int main(int argc, char **argv)
 	at += at & 1;
 	for (i = 0; i < frames && at + 4 <= n; i++) {
 		unsigned long len = be32(vid + at);
-		const unsigned char *end = fmt == 6 ? vid_frame6(vid + at + 4, scr, stride, upr) :
+		const unsigned char *end = q ? (fmt == 6 ? vid_frame_q6(vid + at + 4, scr, stride, upr, book) :
+						vid_frame_q(vid + at + 4, scr, stride, upr, shift, book)) :
+			fmt == 6 ? vid_frame6(vid + at + 4, scr, stride, upr) :
 			vid_frame(vid + at + 4, scr, stride, upr, shift);
 		if (end != vid + at + 4 + len) {
 			out("frame ");
