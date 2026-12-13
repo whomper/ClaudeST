@@ -35,6 +35,8 @@ static void check(int ok, const char *what)
 static unsigned long now;
 static char sent[8][20000];	/* what the client wrote to each connection */
 static long sentlen[8];
+static long opened_buf[8];	/* net_sendbuf when each connection was opened */
+static long writes[8], first_write[8];	/* net_write calls on each connection, and the first's length */
 static char host_of[8][80];
 static const char *answers[8];
 static long answer_len[8];
@@ -73,6 +75,9 @@ int net_open(const char *host, unsigned short port, char *err, int errlen)
 	snprintf(host_of[nconn], sizeof(host_of[nconn]), "%s:%u", host, port);
 	sentlen[nconn] = 0;
 	sent[nconn][0] = 0;
+	opened_buf[nconn] = net_sendbuf;
+	net_sendbuf_got = net_sendbuf;	/* (as STinG with room in its pool) */
+	writes[nconn] = first_write[nconn] = 0;
 	fed[nconn] = 0;
 	seg[nconn] = 0;
 	return 100 + nconn++;
@@ -80,6 +85,8 @@ int net_open(const char *host, unsigned short port, char *err, int errlen)
 long net_write(int h, const void *buf, long n)
 {
 	int i = h - 100;
+	if (!writes[i]++)
+		first_write[i] = n;
 	if (sentlen[i] + n < (long)sizeof(sent[i])) {
 		memcpy(sent[i] + sentlen[i], buf, (size_t)n);
 		sentlen[i] += n;
@@ -296,6 +303,182 @@ static void t_eplay(void)
 		check(strstr(sent[0], "Content-Type: application/octet-stream\r\nContent-Length: 3000\r\n") && hd &&
 		      sentlen[0] == (hd + 4 - sent[0]) + (long)sizeof(bin) && !memcmp(hd + 4, bin, sizeof(bin)),
 		      "a POST of bytes: its length, and every byte after the head");
+
+		check(writes[0] == 1, "a POST of bytes, head and body under 4 KB: one write");
+	}
+
+	/* a piece of 16 KB: the head and the body's first bytes in one 4 KB write (not the head alone, which
+	   waited for a delayed ACK under Nagle on every piece), the rest in 4 KB writes */
+	{
+		static char big[16384];
+		const char *hd;
+		HTTPREQ qb;
+		int i;
+		for (i = 0; i < (int)sizeof(big); i++)
+			big[i] = (char)(i * 13 + 1);
+		reset();
+		script(0, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nat 16384\n", -1);
+		memset(&qb, 0, sizeof(qb));
+		qb.url = "http://192.168.1.x:8980/v1/put?a=Falcon&p=C%3A%5CBIG";
+		qb.post = big;
+		qb.post_len = sizeof(big);
+		qb.ctype = "application/octet-stream";
+		sb_reset(&b);
+		check(http_request(&qb, &b, 1000, &rs, err, sizeof(err)) && rs.status == 200, "a 16 KB piece answered");
+		hd = strstr(sent[0], "\r\n\r\n");
+		check(hd && first_write[0] == CONN_PIECE && first_write[0] > hd + 4 - sent[0],
+		      "a 16 KB piece: its head and its first bytes in one 4 KB write");
+		check(hd && sentlen[0] == (hd + 4 - sent[0]) + (long)sizeof(big) && !memcmp(hd + 4, big, sizeof(big)),
+		      "a 16 KB piece: every byte, in order");
+		check(writes[0] == 5, "a 16 KB piece: 5 writes (16 KB and the head in 4 KB pieces)");
+	}
+
+	/* an upload's output buffer (STinG's: 4 KB held each 4 KB back for the receiver's delayed ACK): a GET on
+	   the stack's own 4 KB, then a 16 KB piece to the same server on a connection opened again with 16 KB, then
+	   a GET on that one, kept; a small POST asks nothing more */
+	{
+		static char big[16384];
+		HTTPREQ qb, qg;
+		memset(big, 'x', sizeof(big));	/* (no NUL: the stand-in counts the requests sent as text) */
+		reset();
+		script(0, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", -1);
+		script(1, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nat 16384\n\001HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+		       -1);
+		memset(&qg, 0, sizeof(qg));
+		qg.url = "http://192.168.1.x:8980/v1/manifest?a=Falcon";
+		sb_reset(&b);
+		check(http_request(&qg, &b, 1000, &rs, err, sizeof(err)) && rs.status == 200 && nconn == 1 &&
+		      opened_buf[0] == 4096, "a GET: the stack's 4 KB output buffer");
+		memset(&qb, 0, sizeof(qb));
+		qb.url = "http://192.168.1.x:8980/v1/put?a=Falcon&p=C%3A%5CBIG";
+		qb.post = big;
+		qb.post_len = sizeof(big);
+		qb.ctype = "application/octet-stream";
+		sb_reset(&b);
+		check(http_request(&qb, &b, 1000, &rs, err, sizeof(err)) && rs.status == 200 && nconn == 2 &&
+		      opened_buf[1] == 16384 && net_sendbuf == 4096,
+		      "an upload: a connection opened again with a 16 KB output buffer, the default as it was");
+		sb_reset(&b);
+		check(http_request(&qg, &b, 1000, &rs, err, sizeof(err)) && rs.status == 200 && nconn == 2,
+		      "a GET after it: the 16 KB connection kept");
+		reset();
+		script(0, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", -1);
+		qb.post_len = 3000;
+		sb_reset(&b);
+		check(http_request(&qb, &b, 1000, &rs, err, sizeof(err)) && opened_buf[0] == 4096,
+		      "a POST of under 4 KB: no more than the 4 KB");
+		/* HTTP_UPLOAD: a GET that uploads follow opens with the upload's buffer, and the upload takes its
+		   connection as it is, not opened again */
+		reset();
+		script(0, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok\001HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nat 16384\n",
+		       -1);
+		qg.flags = HTTP_UPLOAD;
+		qb.post_len = sizeof(big);
+		sb_reset(&b);
+		check(http_request(&qg, &b, 1000, &rs, err, sizeof(err)) && rs.status == 200 && nconn == 1 &&
+		      opened_buf[0] == 16384 && net_sendbuf == 4096,
+		      "HTTP_UPLOAD: a GET opened with the 16 KB output buffer, the default as it was");
+		sb_reset(&b);
+		check(http_request(&qb, &b, 1000, &rs, err, sizeof(err)) && rs.status == 200 && nconn == 1,
+		      "HTTP_UPLOAD: the upload after it on the same connection, none opened again");
+		qg.flags = 0;
+	}
+
+	/* pipelining (http_send, http_recv): two pieces sent before either answer is read, the answers read in
+	   order, one connection; an ordinary request meanwhile takes another; a connection lost with two pending:
+	   both answers fail, and the next send opens a new one */
+	{
+		static char p1[6000], p2[6000];
+		HTTPREQ a1, a2, g;
+		SBUF b2;
+		memset(p1, '1', sizeof(p1));
+		memset(p2, '2', sizeof(p2));
+		reset();
+		script(0, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nat 6000\n"
+			  "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nat 12000\n", -1);
+		script(1, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", -1);
+		memset(&a1, 0, sizeof(a1));
+		a1.url = "http://192.168.1.x:8980/v1/put?a=Falcon&off=0";
+		a1.post = p1;
+		a1.post_len = sizeof(p1);
+		a1.ctype = "application/octet-stream";
+		a2 = a1;
+		a2.url = "http://192.168.1.x:8980/v1/put?a=Falcon&off=6000";
+		a2.post = p2;
+		check(http_send(&a1, err, sizeof(err)) && http_send(&a2, err, sizeof(err)) && nconn == 1 &&
+		      requests(0) == 2, "pipelining: two pieces sent, one connection, before any answer is read");
+		memset(&g, 0, sizeof(g));
+		g.url = "http://192.168.1.x:8980/v1/manifest?a=Falcon";
+		sb_reset(&b);
+		check(http_request(&g, &b, 1000, &rs, err, sizeof(err)) && nconn == 2 && !strcmp(b.s, "ok"),
+		      "pipelining: an ordinary request meanwhile on a connection of its own");
+		sb_reset(&b);
+		sb_init(&b2);
+		check(http_recv(&a1, &b, 1000, &rs, err, sizeof(err)) && rs.status == 200 && !strcmp(b.s, "at 6000\n") &&
+		      http_recv(&a2, &b2, 1000, &rs, err, sizeof(err)) && b2.s && !strcmp(b2.s, "at 12000\n"),
+		      "pipelining: the answers read in the order sent");
+		check(!memcmp(strstr(sent[0], "\r\n\r\n") + 4, p1, sizeof(p1)) &&
+		      strstr(sent[0], "off=6000 HTTP/1.1") != 0, "pipelining: both pieces whole, in order");
+		sb_free(&b2);
+		/* lost: the server closes after the first answer */
+		reset();
+		script(0, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nat 6000\n", -1);
+		script(1, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nat 6000\n", -1);
+		sb_reset(&b);
+		check(http_send(&a1, err, sizeof(err)) && http_send(&a2, err, sizeof(err)) &&
+		      http_recv(&a1, &b, 1000, &rs, err, sizeof(err)) && !http_recv(&a2, &b, 1000, &rs, err, sizeof(err)),
+		      "pipelining: the line gone after one answer, the other's read fails");
+		check(http_send(&a2, err, sizeof(err)) && nconn == 2, "pipelining: sent again, on a new connection");
+		/* an app that pipelines asks for a piece's whole: up to 32000 */
+		reset();
+		script(0, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nat 6000\n", -1);
+		http_upload_buf = 32000;
+		check(http_send(&a1, err, sizeof(err)) && opened_buf[0] == 32000 && net_sendbuf == 4096,
+		      "pipelining: http_upload_buf's 32000 asked, the default as it was");
+		http_upload_buf = 16384;
+		/* a body in parts (post_now, http_send_more): the head and 1000 bytes now, the rest after; a send or a read
+		   meanwhile refused; more than is left drops the line; post_now in an ordinary request is never read */
+		reset();
+		script(0, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nat 6000\n", -1);
+		script(1, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", -1);
+		a1.post_now = 1000;
+		sb_reset(&b);
+		check(http_send(&a1, err, sizeof(err)) && !http_send(&a2, err, sizeof(err)) &&
+		      !http_recv(&a1, &b, 1000, &rs, err, sizeof(err)),
+		      "parts: the head and 1000 bytes sent; another send and the answer refused till the body is all sent");
+		check(http_send_more(&a1, p1 + 1000, 3000, err, sizeof(err)) &&
+		      http_send_more(&a1, p1 + 4000, 2000, err, sizeof(err)) &&
+		      http_recv(&a1, &b, 1000, &rs, err, sizeof(err)) && !strcmp(b.s, "at 6000\n") &&
+		      !memcmp(strstr(sent[0], "\r\n\r\n") + 4, p1, sizeof(p1)),
+		      "parts: the rest in two calls, the body whole, its answer read");
+		g.post = p2;
+		g.post_len = 6000;
+		g.post_now = 5;			/* not cleared: never read outside http_send */
+		sb_reset(&b);
+		check(http_request(&g, &b, 1000, &rs, err, sizeof(err)) && !strcmp(b.s, "ok") &&
+		      !memcmp(strstr(sent[1], "\r\n\r\n") + 4, p2, sizeof(p2)),
+		      "parts: post_now in an ordinary request ignored, its body whole");
+		reset();
+		script(0, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nat 6000\n", -1);
+		check(http_send(&a1, err, sizeof(err)) && !http_send_more(&a1, p1, 6000, err, sizeof(err)) &&
+		      !http_send_more(&a1, p1 + 1000, 10, err, sizeof(err)),
+		      "parts: more than is left refused, the line dropped");
+		/* A whole, B in parts: A's answer read while B's body is still being sent; B's refused till it ends */
+		reset();
+		script(0, "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nat 6000\n"
+			  "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nat 12000\n", -1);
+		a1.post_now = 0;
+		a2.post_now = 2000;
+		sb_reset(&b);
+		check(http_send(&a1, err, sizeof(err)) && http_send(&a2, err, sizeof(err)) &&
+		      http_recv(&a1, &b, 1000, &rs, err, sizeof(err)) && !strcmp(b.s, "at 6000\n"),
+		      "parts: an earlier request's answer read while the next one's body is still being sent");
+		sb_reset(&b);
+		check(!http_recv(&a2, &b, 1000, &rs, err, sizeof(err)) &&
+		      http_send_more(&a2, p2 + 2000, 4000, err, sizeof(err)) &&
+		      http_recv(&a2, &b, 1000, &rs, err, sizeof(err)) && !strcmp(b.s, "at 12000\n"),
+		      "parts: its own answer refused till its body ends, then read");
+		a2.post_now = 0;
 	}
 
 	/* a POST redirected: 302 a GET, without the key on another host */

@@ -14,4 +14,13 @@ const unsigned char *vid_frame(const unsigned char *src, unsigned char *row,
    (pens 192-255) */
 const unsigned char *vid_frame6(const unsigned char *src, unsigned char *row,
                                 long stride, long upr);
+/* a codebook frame (EVideo's Q): each group a u16, under 0x8000 the
+   book's group of that number, else 0x8000 | N and the group's bytes,
+   shown and put in the book as N. book: 4096 groups of the screen's
+   bytes, the caller's. shift 3 st4, 4 f8, 5 tc16 (no mono) */
+const unsigned char *vid_frame_q(const unsigned char *src, unsigned char *row,
+                                 long stride, long upr, long shift, unsigned char *book);
+/* the same for f6: 12 bytes come, 16 go to the screen and the book */
+const unsigned char *vid_frame_q6(const unsigned char *src, unsigned char *row,
+                                  long stride, long upr, unsigned char *book);
 #endif

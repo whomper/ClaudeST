@@ -41,6 +41,11 @@ xdotool, coordinates the Atari screen's (the window is the screen, 1:1):
             (WORK/out/FILE, its name's case as the disk has it): a program that logs
             its quit to its own log (EUpdate's EUPDATE.LOG with LOG=1)
 
+--inet      MiNTnet on a network card: a tap on this computer (HOST_IP, made and taken away by the run,
+            after a failure too), ARAnyM's [ETH0] bridged to it, FreeMiNT's inet4.xdd and nfeth.xif in
+            the mint folder, and SETIF.PRG (setif/, its address ATARI_IP; the archive has no ifconfig)
+            run from MINT.CNF. A test's far end listens on HOST_IP; no route is set. Needs root (ip tuntap)
+
 describe() names the configuration for a gate report. Needs aranym (apt install aranym), Xvfb, xdotool,
 ImageMagick's import and mtools; FreeMiNT's archive is fetch.py's, fVDI's files are in fvdi/.
 """
@@ -66,6 +71,30 @@ FVDI = {"fvdi.prg": "eef7d35cfd3c05ce7e1aaff4af386b683bd4d19b80101d0b6533bb4fc1c
         "aranym.sys": "01a7dad00912b675c58fc2778f18a5d86d6e35b4949154b8224516d311930b6d"}
 
 
+# --inet's link: private addresses of its own (a tap per run, its name the run's)
+HOST_IP, ATARI_IP, NETMASK = "192.168.78.1", "192.168.78.20", "255.255.255.0"
+
+
+def setif():
+    """setif/build/SETIF.PRG, made when it isn't there"""
+    d = os.path.join(HERE, "setif")
+    prg = os.path.join(d, "build", "SETIF.PRG")
+    if not os.path.exists(prg):
+        subprocess.run(["make", "-s", "-C", d], check=True)
+    return prg
+
+
+def tap_up(name):
+    subprocess.run(["ip", "tuntap", "add", "dev", name, "mode", "tap"], check=True)
+    subprocess.run(["ip", "addr", "add", "%s/24" % HOST_IP, "dev", name], check=True)
+    subprocess.run(["ip", "link", "set", name, "up"], check=True)
+
+
+def tap_down(name):
+    subprocess.run(["ip", "tuntap", "del", "dev", name, "mode", "tap"], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def describe(depth=32, size="800x600"):
     return ("ARAnyM (68040), EmuTOS 1.4, FreeMiNT 1.17.0 + XaAES, fVDI at %sx%d (row 5: a %d-bit screen)"
             % (size, depth, depth))
@@ -79,7 +108,7 @@ def fvdi(name):
     return data
 
 
-def tree(root, prg, copies, depth, size, cnf):
+def tree(root, prg, copies, depth, size, cnf, inet=False):
     """C:'s files in root; the archive (for the kernel)"""
     shutil.rmtree(root, ignore_errors=True)
     z = zipfile.ZipFile(mintfetch.get_zip(None))
@@ -97,8 +126,14 @@ def tree(root, prg, copies, depth, size, cnf):
     shutil.copy(os.path.join(src, "mint.ini"), os.path.join(mdir, "mint.ini"))
     with open(os.path.join(src, "mint.cnf")) as f:
         mint = f.read()
+    if inet:
+        for src_name in ("driver/xdd/inet4.xdd", "driver/xif/nfeth.xif"):
+            with open(os.path.join(mdir, os.path.basename(src_name)), "wb") as f:
+                f.write(z.read(src_name))
+        shutil.copy(setif(), os.path.join(root, "setif.prg"))
     with open(os.path.join(mdir, "mint.cnf"), "w") as f:
-        f.write("exec u:\\c\\fvdi.prg\n" + mint)		# (the VDI before the AES)
+        f.write(("exec u:\\c\\setif.prg eth0 %s %s\n" % (ATARI_IP, NETMASK) if inet else "") +
+                "exec u:\\c\\fvdi.prg\n" + mint)		# (the VDI before the AES)
     xcnf = os.path.join(root, mintfetch.XA, "xaaes.cnf")
     shutil.copy(os.path.join(src, "xaaes.cnf"), xcnf)
     with open(xcnf, "a") as f:
@@ -158,9 +193,13 @@ def read_back(img, out):
     os.remove(plain)
 
 
-def config(path, kernel, img, mb):
+def config(path, kernel, img, mb, tap=None):
     cyl = mb * 2048 // (16 * 63)
     with open(path, "w") as f:
+        if tap:
+            # (bridge: ARAnyM opens the tap made here as it is; ptp would set it up through aratapif)
+            f.write("[ETH0]\nType = bridge\nTunnel = %s\nHostIP = %s\nAtariIP = %s\nNetmask = %s\n"
+                    % (tap, HOST_IP, ATARI_IP, NETMASK))
         f.write("[GLOBAL]\nFastRAM = 64\nBootstrap = %s\nBootstrapArgs = MEM_PROT=NO\nEmuTOS = %s\n"
                 "BootDrive = C\n[STARTUP]\nGrabMouse = No\nDebugger = No\n[VIDEO]\nFullScreen = No\n"
                 "BootColorDepth = 8\n[IDE0]\nPresent = Yes\nIsCDROM = No\nByteSwap = No\nReadOnly = No\n"
@@ -274,7 +313,7 @@ class Run:
         return None
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("work")
     ap.add_argument("prg")
@@ -287,7 +326,24 @@ def main():
     ap.add_argument("--cnf", action="append", default=[])
     ap.add_argument("--expect", action="append", default=[])
     ap.add_argument("--expect-in", nargs=2, action="append", default=[], metavar=("FILE", "TEXT"))
-    a = ap.parse_args()
+    ap.add_argument("--inet", action="store_true", help="MiNTnet on a network card, a tap here (HOST_IP)")
+    a = ap.parse_args(argv)
+    tap = None
+    if a.inet:
+        tap = "aera%d" % (os.getpid() % 100000)
+        tap_up(tap)
+        # (stopped by a signal, the run still ends through its finallys: ARAnyM stopped, the tap taken away)
+        import signal
+        signal.signal(signal.SIGTERM, lambda *x: sys.exit("aranym/run.py: stopped"))
+        signal.signal(signal.SIGHUP, lambda *x: sys.exit("aranym/run.py: stopped"))
+    try:
+        return run(a, tap)
+    finally:
+        if tap:
+            tap_down(tap)
+
+
+def run(a, tap):
     for tool in ("aranym", "mformat", "mcopy", "import", "xdotool", "Xvfb"):
         if shutil.which(tool) is None:
             sys.exit("aranym/run.py: %s is needed (aranym: apt install aranym)" % tool)
@@ -295,14 +351,14 @@ def main():
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
     root = os.path.join(work, "c")
-    z = tree(root, a.prg, a.copy, a.depth, a.size, a.cnf)
+    z = tree(root, a.prg, a.copy, a.depth, a.size, a.cnf, inet=bool(tap))
     kernel = os.path.join(work, "mintara.prg")
     with open(kernel, "wb") as f:
         f.write(z.read("auto/mintara.prg"))
     img = os.path.join(work, "disk.img")
     mb = disk(root, img)
     cfg = os.path.join(work, "config")
-    config(cfg, kernel, img, mb)
+    config(cfg, kernel, img, mb, tap)
     print(describe(a.depth, a.size), flush=True)
     w, h = (int(v) for v in a.size.split("x"))
     xvfb = machines.xvfb(a.display, "%dx%dx24" % (max(1024, w + 64), max(768, h + 64)))

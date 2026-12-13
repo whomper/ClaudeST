@@ -272,10 +272,70 @@ static char logbuf[16384];
 static int loglen, logfile_made;
 static char line[260];
 
-static void say(const char *s)
+/* the screen's width in characters: line-A's V_CEL_MX (TOS's console) */
+static int cols = 80;
+
+static void cols_find(void)
+{
+	short mx;
+	__asm__ volatile (".dc.w 0xa000\n\tmove.w -44(%%a0),%0" : "=d" (mx) : : "d0", "d1", "d2", "a0", "a1", "a2", "cc", "memory");
+	if (mx >= 30 && mx < 200)
+		cols = mx + 1;
+}
+
+/* s on the screen, each line cut at a space to fit (NETTEST 9): the lines
+   go on 3 places in from where they began */
+static void screen(const char *s)
+{
+	char piece[200];
+	int w = cols - 1;
+	while (*s) {
+		const char *e = s;
+		int n, ind = 0, first = 1;
+		while (*e && *e != '\n')
+			e++;
+		n = (int)(e - s);
+		if (n && s[n - 1] == '\r')
+			n--;
+		while (ind < n && s[ind] == ' ')
+			ind++;
+		if (ind > 12)
+			ind = 12;
+		while (n > 0) {
+			int lead = first ? 0 : ind + 3, room = w - lead, cut = n, k;
+			if (cut > room) {
+				for (cut = room; cut > 0 && s[cut] != ' '; cut--)
+					;
+				if (cut <= (first ? ind : 0))
+					cut = room;	/* one word longer than the line */
+			}
+			k = 0;
+			while (k < lead)
+				piece[k++] = ' ';
+			memcpy(piece + k, s, (size_t)cut);
+			k += cut;
+			piece[k++] = '\r';
+			piece[k++] = '\n';
+			piece[k] = 0;
+			Cconws(piece);
+			s += cut;
+			n -= cut;
+			while (n > 0 && *s == ' ') {
+				s++;
+				n--;
+			}
+			first = 0;
+		}
+		if (first && *e == '\n')
+			Cconws("\r\n");	/* an empty line */
+		s = *e ? e + 1 : e;
+	}
+}
+
+/* NETTEST.LOG (and the rigs' NatFeats) alone: the detail */
+static void note(const char *s)
 {
 	int n = (int)strlen(s);
-	Cconws(s);
 	if (nf_on) {
 		char b[262];
 		int k = 0;
@@ -290,6 +350,20 @@ static void say(const char *s)
 		memcpy(logbuf + loglen, s, (size_t)n);
 		loglen += n;
 	}
+}
+
+/* the screen and the log */
+static void say(const char *s)
+{
+	screen(s);
+	note(s);
+}
+
+/* short on the screen, whole in the log */
+static void two(const char *shown, const char *logged)
+{
+	screen(shown);
+	note(logged);
 }
 
 static void log_flush(void)
@@ -503,7 +577,7 @@ static void part_setup(void)
 		return;
 	}
 	snprintf(line, sizeof(line), "   Delay: %d ms (STinG's thread rate)\r\n", cfg->thread_rate * 5);
-	say(line);
+	note(line);
 	{
 		LAYER *l;
 		int n = 0;
@@ -553,28 +627,28 @@ static void port_counts(const char *when)
 	if (cntrl(PORT_NAME, (u32)st, ('G' << 8) | 'S') == 0) {
 		snprintf(line, sizeof(line), "   (port %s %s: %ld dropped, %ld KB sent, %ld KB received)\r\n", PORT_NAME, when,
 			 st[0], st[1] / 1024, st[2] / 1024);
-		say(line);
+		note(line);
 	}
 	{	/* the driver's statistics (ENEC's table: ENEC.STX's and AERANEC's) */
 		u16 *t = 0;
 		if (cntrl(PORT_NAME, (u32)&t, ('E' << 8) | 'S') == 0 && t && sane(t)) {
 			snprintf(line, sizeof(line), "   (driver %s: rx %u, tx %u, rx errors %u, tx errors %u, rx dropped %u, tx dropped %u, length %u, overruns %u, frame %u)\r\n",
 				 when, t[0], t[1], t[2], t[3], t[4], t[5], t[8], t[9], t[11]);
-			say(line);
+			note(line);
 		}
 	}
 	memset(&at, 0, sizeof(at));
 	if (cntrl(PORT_NAME, (u32)&at, ('A' << 8) | 'T') == 0) {
 		snprintf(line, sizeof(line), "   (AERANEC %s: frames in %lu out %lu, ring overruns %lu, late %lu)\r\n", when,
 			 (unsigned long)at.frames_in, (unsigned long)at.frames_out, (unsigned long)at.lost, (unsigned long)at.rdc_late);
-		say(line);
+		note(line);
 	}
 	{	/* AERANEC 01.03 on: the card's ring, as the driver found its memory ('AC') */
 		u32 ac[7] = { 0, 0, 0, 0, 0, 0, 0 };
 		if (cntrl(PORT_NAME, (u32)ac, ('A' << 8) | 'C') == 0 && ac[6] > 0x47) {
 			snprintf(line, sizeof(line), "   (AERANEC %s: the card's ring %lu pages, %lu full frames)\r\n", when,
 				 (unsigned long)(ac[6] - 0x47), (unsigned long)((ac[6] - 0x47 - 1) / 6));
-			say(line);
+			note(line);
 		}
 	}
 	{	/* AERANEC 01.02 on: frames its timer took off the card between polls ('AQ') */
@@ -582,7 +656,7 @@ static void port_counts(const char *when)
 		if (cntrl(PORT_NAME, (u32)aq, ('A' << 8) | 'Q') == 0) {
 			snprintf(line, sizeof(line), "   (AERANEC's timer %s: %lu frames taken between polls, the queue full %lu times)\r\n", when,
 				 (unsigned long)aq[0], (unsigned long)aq[1]);
-			say(line);
+			note(line);
 		}
 	}
 	{	/* AERANEC 01.06 on: the longest stretch it held interrupts off ('AH') */
@@ -591,7 +665,7 @@ static void port_counts(const char *when)
 		if (cntrl(PORT_NAME, (u32)ah, ('A' << 8) | 'H') == 0) {
 			snprintf(line, sizeof(line), "   (AERANEC %s: the longest time with interrupts held off: %lu us, %s; its timer's work %lu us)\r\n",
 				 when, (unsigned long)ah[0], where[ah[1] & 3], (unsigned long)ah[5]);
-			say(line);
+			note(line);
 		}
 	}
 }
@@ -651,11 +725,36 @@ static void snap(SNAP *n)
 	}
 }
 
-static void delta(const char *what, const SNAP *a)
+/* what went wrong in a part, for the screen: "" when nothing did */
+static char trouble[120];
+
+static void trouble_add(const char *what, unsigned long n)
+{
+	int k = (int)strlen(trouble);
+	if (n)
+		snprintf(trouble + k, sizeof(trouble) - (size_t)k, "%s%lu %s", k ? ", " : "", n, what);
+}
+
+/* the driver's counts in a part: all of them to the log, and in trouble
+   what went wrong (NETTEST 9) */
+static void delta_quiet(const char *what, const SNAP *a)
 {
 	SNAP b;
 	int k = 0;
+	trouble[0] = 0;
 	snap(&b);
+	if (b.es) {
+		trouble_add("overruns", (u16)(b.ovr - a->ovr));
+		trouble_add("dropped by the driver", (u16)(b.rxdrop - a->rxdrop));
+	} else if (b.at)
+		trouble_add("overruns", (unsigned long)(b.lost - a->lost));
+	if (b.gs)
+		trouble_add("dropped by STinG", (unsigned long)(b.dropped - a->dropped));
+	if (b.ac) {
+		trouble_add("bad CRC", (unsigned long)(b.acv[0] - a->acv[0]));
+		trouble_add("missed", (unsigned long)(b.acv[2] - a->acv[2]));
+		trouble_add("sends given up", (unsigned long)(b.acv[4] - a->acv[4]));
+	}
 	k = snprintf(line, sizeof(line), "   (%s:", what);
 	if (b.es)
 		k += snprintf(line + k, sizeof(line) - k, " frames in %u out %u, overruns %u, rx dropped %u",
@@ -669,18 +768,29 @@ static void delta(const char *what, const SNAP *a)
 		k += snprintf(line + k, sizeof(line) - k, ", the timer took %lu, its queue full %lu",
 			      (unsigned long)(b.aqf - a->aqf), (unsigned long)(b.aqfull - a->aqfull));
 	snprintf(line + k, sizeof(line) - k, ")\r\n");
-	say(line);
+	note(line);
 	if (b.ac) {
 		snprintf(line, sizeof(line), "   (the card in it: %lu bad CRC, %lu misaligned, %lu missed; sending, %lu collisions, %lu given up, %lu late)\r\n",
 			 (unsigned long)(b.acv[0] - a->acv[0]), (unsigned long)(b.acv[1] - a->acv[1]), (unsigned long)(b.acv[2] - a->acv[2]),
 			 (unsigned long)(b.acv[3] - a->acv[3]), (unsigned long)(b.acv[4] - a->acv[4]), (unsigned long)(b.acv[5] - a->acv[5]));
-		say(line);
+		note(line);
 	}
 	if (b.ap) {
 		int k2 = snprintf(line, sizeof(line), "   (the carrier: heard at %lu of %lu sends",
 				  (unsigned long)(b.apv[1] - a->apv[1]), (unsigned long)(b.apv[0] - a->apv[0]));
 		snprintf(line + k2, sizeof(line) - k2, ")\r\n");
-		say(line);
+		note(line);
+	}
+}
+
+/* the same, with a line on the screen when something went wrong */
+static void delta(const char *what, const SNAP *a)
+{
+	delta_quiet(what, a);
+	if (trouble[0]) {
+		char t[160];
+		snprintf(t, sizeof(t), "   the driver: %s\r\n", trouble);
+		screen(t);
 	}
 }
 
@@ -696,32 +806,32 @@ static void ap_report(void)
 		return;
 	snprintf(line, sizeof(line), "   AERANEC: page 3: CR $%02x (in page 0 $%02x), 9346CR $%02x, after $C0 $%02x, after $00 $%02x\r\n",
 		 b.cr3, b.cr0, b.e_before, b.e_c0, b.e_00);
-	say(line);
+	note(line);
 	snprintf(line, sizeof(line), "   AERANEC: page 3: CONFIG0 $%02x, CONFIG1 $%02x, CONFIG2 $%02x, CONFIG3 $%02x, CONFIG4 $%02x\r\n",
 		 b.cfg[0], b.cfg[1], b.cfg[2], b.cfg[3], b.cfg[4]);
-	say(line);
+	note(line);
 	snprintf(line, sizeof(line), "   AERANEC: page 0 at the same offsets: 1 $%02x, 3 $%02x, 5 $%02x, 6 $%02x; ID at $0A-$0B $%02x $%02x\r\n",
 		 b.p0[0], b.p0[1], b.p0[2], b.p0[3], b.id0, b.id1);
-	say(line);
+	note(line);
 	{	/* the page select over the cartridge port: what page 3 must read */
 		int ok_cr = (b.cr3 & 0xc0) == 0xc0,	/* its other bits as the chip has them ($e3 seen) */ ok_e = (b.e_c0 & 0xc0) == 0xc0 && (b.e_00 & 0xc0) == 0,
 		    ok_c0 = (b.cfg[0] & 0x03) == 0, ok_c2 = (u8)(b.cfg2_t ^ b.cfg[2]) == 0x20 && b.cfg2_r == b.cfg[2];
 		snprintf(line, sizeof(line), "   AERANEC: page 3 reached: CR %s, 9346CR %s, CONFIG0 %s, CONFIG2's write %s: %s\r\n",
 			 ok_cr ? "ok" : "NO", ok_e ? "ok" : "NO", ok_c0 ? "ok" : "NO", ok_c2 ? "ok" : "NO",
 			 ok_cr && ok_e && ok_c0 && ok_c2 ? "CONFIG3 is CONFIG3" : "page 3 NOT shown to be reached");
-		say(line);
+		note(line);
 	}
 	snprintf(line, sizeof(line), "   AERANEC: page 3: at EEM 11: CONFIG2 $%02x -> $%02x -> $%02x (BSELB written over and back), CONFIG3 $%02x\r\n",
 		 b.cfg[2], b.cfg2_t, b.cfg2_r, b.cfg3_w);
-	say(line);
+	note(line);
 	snprintf(line, sizeof(line), "   AERANEC: page 3: %s, %s mode, ID '%c%c' ($%02x $%02x)\r\n",
 		 (b.cfg[0] & 0xc0) == 0xc0 ? "an RTL8019" : "an RTL8019A or AS",
 		 (b.cfg[0] & 0x08) ? "jumper" : (b.cfg[3] & 0x80) ? "Plug and Play" : "jumperless",
 		 b.id0 >= 0x20 && b.id0 < 0x7f ? b.id0 : '?', b.id1 >= 0x20 && b.id1 < 0x7f ? b.id1 : '?', b.id0, b.id1);
-	say(line);
+	note(line);
 	snprintf(line, sizeof(line), "   AERANEC: page 3: EEPROM words 0-4 $%04x $%04x $%04x $%04x $%04x (9346CR at EEM 10 $%02x, the READ's 0 %s)\r\n",
 		 b.ee[0], b.ee[1], b.ee[2], b.ee[3], b.ee[4], b.e_80, b.ee_dummy ? "missing" : "there");
-	say(line);
+	note(line);
 	if (cntrl(PORT_NAME, (u32)mac, ('E' << 8) | 'N') == 0) {
 		for (i = 0; i < 3; i++)
 			if (b.ee[2 + i] != (u16)(mac[2 * i] << 8 | mac[2 * i + 1]))
@@ -740,7 +850,7 @@ static void ap_report(void)
 			 order == 1 ? "high" : "low", c3, (c3 & 0x40) ? "full" : "half");
 	} else
 		snprintf(line, sizeof(line), "   AERANEC: the EEPROM's words don't hold the card's address: no EEPROM, or not read\r\n");
-	say(line);
+	note(line);
 }
 
 /* ---- 1 ping, through STinG's ICMP */
@@ -765,7 +875,7 @@ static void part_ping(void)
 	short a[7];
 	u16 data[32];
 	u32 t0, t, n = 0, lost = 0, i;
-	say("\r\n1. Ping (50, through STinG)\r\n");
+	say("\r\n1. Ping (50)\r\n");
 	put_long(a, (u32)icmp_in);
 	a[2] = 0;			/* HNDLR_SET */
 	if (!tpl->fn[T_ICMP_SEND] || !(short)call(T_ICMP_HANDLER, a, 3)) {
@@ -816,7 +926,7 @@ static void part_send(void)
 {
 	static const int sizes[2] = { 1472, 512 };
 	int k;
-	say("\r\n2. The Falcon sends UDP through STinG, the Pi counts (4 s each)\r\n");
+	say("\r\n2. UDP to the Pi (4 s each)\r\n");
 	for (k = 0; k < 2; k++) {
 		u32 seq = 0, t0, t, sent = 0;
 		u8 *d = buf;
@@ -849,12 +959,17 @@ static void part_send(void)
 			unsigned long v[3] = { 0, 0, 1 };
 			nums(answer, v, 3);
 			kbs(b, sizeof(b), (u32)v[0], (u32)(v[2] / 5 ? v[2] / 5 : 1));
+			char t[100];
 			snprintf(line, sizeof(line), "   %4d bytes: handed to STinG %s KB/s (%lu datagrams); the Pi got %lu (%lu lost), %s KB/s\r\n",
 				 sizes[k], a, (unsigned long)seq, v[1],
 				 (unsigned long)(seq > v[1] ? seq - v[1] : 0), b);
-		} else
+			snprintf(t, sizeof(t), "   %4d bytes: %s KB/s sent, the Pi got %s KB/s, %lu lost\r\n", sizes[k], a, b,
+				 (unsigned long)(seq > v[1] ? seq - v[1] : 0));
+			two(t, line);
+		} else {
 			snprintf(line, sizeof(line), "   %4d bytes: handed to STinG %s KB/s; no count from the Pi\r\n", sizes[k], a);
-		say(line);
+			say(line);
+		}
 		log_flush();
 	}
 }
@@ -867,7 +982,7 @@ static void part_receive(void)
 	static const int rates[] = { 50, 100, 150, 200, 300, 400, 600, 800 };
 	unsigned k;
 	int bad = 0;
-	say("\r\n6. The Pi sends UDP, the Falcon counts through STinG (3 s at each rate, 1472 bytes)\r\n");
+	say("\r\n6. UDP from the Pi, 1472 bytes (3 s at each rate)\r\n");
 	for (k = 0; k < sizeof(rates) / sizeof(rates[0]) && bad < 2; k++) {
 		char cmd[60], a[16];
 		u32 got = 0, n = 0, t0, t1 = 0, first = 1;
@@ -936,7 +1051,7 @@ static void part_echo(void)
 	u32 t0, t, n = 0, lost = 0, seq = 0;
 	u8 *d = buf;
 	char a[16];
-	say("\r\n3. Echo: 1472 bytes there and back through STinG (3 s)\r\n");
+	say("\r\n3. Echo: 1472 bytes there and back (3 s)\r\n");
 	drain();
 	if (!ask("ECHO", "ECHOING")) {
 		say("   the Pi's netbench.py doesn't answer\r\n");
@@ -980,7 +1095,7 @@ static void part_echo(void)
 		u32 rt = (at1.rx_time - at0.rx_time) * 10 / 384, tt = (at1.tx_time - at0.tx_time) * 10 / 384;
 		snprintf(line, sizeof(line), "   (AERANEC in it: %lu receive calls, %lu ms; %lu send calls, %lu ms)\r\n",
 			 (unsigned long)rc, (unsigned long)rt, (unsigned long)tc, (unsigned long)tt);
-		say(line);
+		note(line);
 	}
 }
 
@@ -1014,7 +1129,7 @@ static void part_tcp_send(void)
 	static const u16 obufs[3] = { 4380, 8760, 17520 };
 	int k;
 	unsigned long seen = 0;
-	say("\r\n4. TCP, the Falcon sends through STinG, the Pi counts (3 s each)\r\n");
+	say("\r\n4. TCP to the Pi (3 s each)\r\n");
 	for (k = 0; k < (int)sizeof(buf); k++)
 		buf[k] = (u8)k;
 	drain();
@@ -1026,7 +1141,7 @@ static void part_tcp_send(void)
 	for (k = 0; k < 3; k++) {
 		u32 t0, t1 = 0, sent = 0, full = 0;
 		TCPIB ib;
-		char a[16], b[16];
+		char a[16], b[16], t[100];
 		short cn, r;
 		drain();
 		cn = tcp_connect(obufs[k], "SINK\n");
@@ -1074,8 +1189,10 @@ static void part_tcp_send(void)
 			snprintf(line, sizeof(line), "   output buffer %5u: %s KB/s (%lu KB), the Pi got %lu bytes (%s KB/s); round trip %lu ms%s\r\n",
 				 (unsigned)obufs[k], a, (unsigned long)(sent / 1024), v[0], b, (unsigned long)ib.srtt,
 				 ib.unacked ? ", not all acknowledged in 10 s" : "");
+			snprintf(t, sizeof(t), "   buffer %5u: %s KB/s, the Pi %s KB/s, round trip %lu ms%s\r\n",
+				 (unsigned)obufs[k], a, b, (unsigned long)ib.srtt, ib.unacked ? ", not all acknowledged" : "");
 		}
-		say(line);
+		two(t, line);
 		if (!ib.unacked) {
 			u32 v = kbs_whole(sent, t1 - t0);
 			if (v > best_tcp_tx)
@@ -1119,7 +1236,7 @@ static void part_tcp_receive(void)
 {
 	int k;
 	unsigned long srcn = 0;
-	say("\r\n5. TCP, the Pi sends, the Falcon reads through STinG and checks (3 s each)\r\n");
+	say("\r\n5. TCP from the Pi, read and checked (5 runs of 3 s)\r\n");
 	drain();
 	if (ask("SRCSTAT", "SRCSTAT")) {
 		unsigned long v[1] = { 0 };
@@ -1129,6 +1246,7 @@ static void part_tcp_receive(void)
 	for (k = 0; k < 5; k++) {
 		u32 t0, tfirst = 0, tlast = 0, got = 0, wrong = 0, stall = 0, wrote_at = 0;
 		int eof = 0;
+		unsigned long resent = 0;
 		char a[16];
 		short cn;
 		SNAP s0;
@@ -1186,9 +1304,10 @@ static void part_tcp_receive(void)
 		kbs(a, sizeof(a), got, tlast > tfirst ? tlast - tfirst : 1);
 		snprintf(line, sizeof(line), "   run %d: %s KB/s (%lu KB), %lu wrong, the longest wait %lu ms%s\r\n", k + 1, a,
 			 (unsigned long)(got / 1024), (unsigned long)wrong, (unsigned long)stall * 5, eof ? "" : " (no end from the Pi)");
-		say(line);
+		note(line);
 		{	/* the Pi's side (netbench 4): its Linux's count of segments sent again */
 			int tries;
+			resent = 0;
 			for (tries = 0; tries < 10; tries++) {
 				unsigned long v[6] = { 0, 0, 0, 0, 0, 0 };
 				u32 tw = hz();
@@ -1199,9 +1318,10 @@ static void part_tcp_receive(void)
 					break;
 				if (nums(answer, v, 6) == 6 && v[0] != srcn) {
 					srcn = v[0];
+					resent = v[2];
 					snprintf(line, sizeof(line), "      the Pi: %lu bytes, %lu segments sent again, its longest wait %lu ms, rto %lu ms\r\n",
 						 v[1], v[2], v[3], v[4]);
-					say(line);
+					note(line);
 					break;
 				}
 			}
@@ -1213,10 +1333,24 @@ static void part_tcp_receive(void)
 			else
 				snprintf(line, sizeof(line), "      writing %lu KB to the disk every %lu KB: the longest write %lu ms\r\n",
 					 (unsigned long)write_kb, (unsigned long)write_kb, (unsigned long)write_most * 5);
-			say(line);
+			note(line);
 			write_most = 0;
 		}
-		delta("the driver in it", &s0);
+		delta_quiet("the driver in it", &s0);
+		{	/* the screen: one line a run, what went wrong on it */
+			char t[200];
+			int n = snprintf(t, sizeof(t), "   run %d: %s KB/s, the longest wait %lu ms", k + 1, a, (unsigned long)stall * 5);
+			if (wrong)
+				n += snprintf(t + n, sizeof(t) - (size_t)n, ", %lu bytes WRONG", (unsigned long)wrong);
+			if (!eof)
+				n += snprintf(t + n, sizeof(t) - (size_t)n, ", no end from the Pi");
+			if (resent)
+				n += snprintf(t + n, sizeof(t) - (size_t)n, ", %lu sent again", resent);
+			if (trouble[0])
+				n += snprintf(t + n, sizeof(t) - (size_t)n, "; %s", trouble);
+			snprintf(t + n, sizeof(t) - (size_t)n, "\r\n");
+			screen(t);
+		}
 		if (got && tlast > tfirst) {
 			u32 v = kbs_whole(got, tlast - tfirst);
 			if (v > best_tcp_rx)
@@ -1401,17 +1535,27 @@ static int web_run(const WEBSRV *s, u32 ip, int k)
 		return got;
 	}
 	if (!k) {
+		char t[120];
 		snprintf(line, sizeof(line), "   downloading http://%s%s, %lu bytes, %d times, a new connection each\r\n",
 			 s->host, s->path, (unsigned long)s->want, WEB_RUNS);
-		say(line);
+		snprintf(t, sizeof(t), "   %s, %lu KB, %d runs\r\n", s->host, (unsigned long)(s->want / 1024), WEB_RUNS);
+		two(t, line);
 	}
 	kbs(a, sizeof(a), g, t);
 	snprintf(line, sizeof(line), "   run %d: %s KB/s (%lu KB), the longest wait between reads %lu ms%s%s\r\n", k + 1, a,
 		 (unsigned long)(g / 1024), (unsigned long)st * 5, why[0] ? "; " : "", why);
-	say(line);
-	if (w_have_ac) {	/* (another driver's table isn't ENEC's: its counts would mislead) */
+	note(line);
+	trouble[0] = 0;
+	if (w_have_ac)		/* (another driver's table isn't ENEC's: its counts would mislead) */
+		delta_quiet("the driver in it", &s0);
+	{
+		char sh[200];
+		snprintf(sh, sizeof(sh), "   run %d: %s KB/s, the longest wait %lu ms%s%s%s%s\r\n", k + 1, a, (unsigned long)st * 5,
+			 why[0] ? "; " : "", why, trouble[0] ? "; " : "", trouble);
+		screen(sh);
+	}
+	if (w_have_ac) {
 		SNAP s1;
-		delta("the driver in it", &s0);
 		snap(&s1);
 		w_crc += s1.acv[0] - s0.acv[0];
 		w_missed += s1.acv[2] - s0.acv[2];
@@ -1436,8 +1580,7 @@ static void web_main(void)
 	const WEBSRV *s = 0;
 	u32 ip = 0;
 	int k, fudup = -1;
-	say("\r\nThe web test: plain HTTP downloads from a speed test server on the\r\n"
-	    "internet, through STinG and the card (no Pi needed)\r\n");
+	say("\r\nThe web test: downloads from a speed test server on the internet (no Pi)\r\n");
 	{
 		u32 ad[3] = { 0, 0, 0 };
 		if (cntrl(PORT_NAME, (u32)ad, ('A' << 8) | 'D') == 0)
@@ -1448,8 +1591,7 @@ static void web_main(void)
 		w_have_ac = cntrl(PORT_NAME, (u32)ac, ('A' << 8) | 'C') == 0;
 	}
 	if (!w_have_ac)
-		say("   The driver isn't AERANEC: the card's own counts (bad CRC, collisions,\r\n"
-		    "   missed) aren't available, so only the speed is measured.\r\n");
+		say("   The driver isn't AERANEC: only the speed is measured.\r\n");
 	/* the first server that resolves and answers */
 	for (k = 0; k < (int)(sizeof(web_servers) / sizeof(web_servers[0])) && !s; k++) {
 		char b[16];
@@ -1461,7 +1603,7 @@ static void web_main(void)
 		}
 		ip_text(b, ip);
 		snprintf(line, sizeof(line), "   %s: %s\r\n", web_servers[k].host, b);
-		say(line);
+		note(line);
 		if (web_run(&web_servers[k], ip, 0) > 0)
 			s = &web_servers[k];
 		else {
@@ -1471,38 +1613,35 @@ static void web_main(void)
 	}
 	log_flush();
 	if (!s) {
-		say("\r\nNo speed test server answered. Check that STinG reaches the internet: its\r\n"
+		say("\r\nNo speed test server answered. Check that STinG reaches the internet: its "
 		    "port's address, the gateway in ROUTE.TAB and the NAMESERVER in DEFAULT.CFG.\r\n");
 		return;
 	}
 	for (k = 1; k < WEB_RUNS; k++)
 		web_run(s, ip, k);
-	snprintf(line, sizeof(line), "\r\nThe web test from %s: %d runs, %lu to %lu KB/s, the longest wait %lu ms.\r\n",
-		 s->host, w_runs, (unsigned long)(w_runs ? w_worst : 0), (unsigned long)w_best, (unsigned long)w_stall * 5);
+	snprintf(line, sizeof(line), "\r\nThe web test: %d runs, %lu to %lu KB/s, the longest wait %lu ms.\r\n",
+		 w_runs, (unsigned long)(w_runs ? w_worst : 0), (unsigned long)w_best, (unsigned long)w_stall * 5);
 	say(line);
 	if (fudup >= 0) {
-		snprintf(line, sizeof(line), "The card is in %s duplex (CONFIG3's FUDUP bit, from its EEPROM).\r\n", fudup ? "full" : "half");
+		snprintf(line, sizeof(line), "The card is in %s duplex.\r\n", fudup ? "full" : "half");
 		say(line);
 	}
 	if (!w_have_ac)
-		say("The card's counts aren't available with this driver: run the test with\r\n"
-		    "AERANEC.STX to see whether the card's duplex matches the switch.\r\n");
+		say("Run it with AERANEC.STX to see whether the card's duplex matches the switch.\r\n");
 	else {
-		snprintf(line, sizeof(line), "In the downloads the card counted %lu bad CRC, %lu collisions, %lu missed.\r\n",
+		snprintf(line, sizeof(line), "The card counted %lu bad CRC, %lu collisions, %lu missed.\r\n",
 			 (unsigned long)w_crc, (unsigned long)w_coll, (unsigned long)w_missed);
 		say(line);
 		if (w_crc && (w_coll == 0 || fudup == 1))
-			say("Verdict: the card is in full duplex and the switch port in half duplex\r\n"
-			    "(a duplex mismatch): run NECDUPLX HALF.\r\n");
+			say("Verdict: the card is in full duplex and the switch port in half duplex (a duplex mismatch): run NECDUPLX HALF.\r\n");
 		else if (w_crc)
-			say("Verdict: bad CRCs with collisions and the card in half duplex: look at\r\n"
-			    "the cable and the switch port.\r\n");
+			say("Verdict: bad CRCs with collisions and the card in half duplex: look at the cable and the switch port.\r\n");
 		else
 			say("Verdict: the link is clean: no bad CRC.\r\n");
 		if (w_missed)
-			say("Frames were missed: the card's ring was full while the machine was busy.\r\n");
+			say("Frames were missed: the card's ring filled while the machine was busy.\r\n");
 	}
-	say("The speed also depends on the internet line and the distance to the server.\r\n");
+	say("The speed also depends on the internet line and the server's distance.\r\n");
 }
 
 /* ---- NETTEST.INF */
@@ -1619,7 +1758,8 @@ int main(void)
 		else if (!strcasecmp(t, "WEB"))
 			web = 1;
 	}
-	say("NETTEST 8: the network through STinG and its driver\r\n");
+	cols_find();
+	say("NETTEST 9: the network through STinG and its driver\r\n");
 	if (!d || memcmp(d->magic, "STiKmagic", 10)) {
 		say("STinG isn't loaded. Boot with STinG and the port to the Pi on, then run NETTEST4 again.\r\n");
 		key_wait();
@@ -1673,7 +1813,7 @@ int main(void)
 		if (cntrl(PORT_NAME, (u32)ac, ('A' << 8) | 'C') == 0 && ac[6] > 0x47) {
 			snprintf(line, sizeof(line), "   AERANEC: the card's receive ring %lu pages (%lu full frames)\r\n",
 				 (unsigned long)(ac[6] - 0x47), (unsigned long)((ac[6] - 0x47 - 1) / 6));
-			say(line);
+			note(line);
 		}
 	}
 	{	/* AERANEC 01.04 on: the card's duplex, CONFIG3 as found and as left ('AD') */
@@ -1682,7 +1822,11 @@ int main(void)
 			snprintf(line, sizeof(line), "   AERANEC: the card in %s duplex%s (CONFIG3 $%02lx, was $%02lx)\r\n",
 				 (ad[1] & 0x40) ? "full" : "half", ad[2] ? ", DEFAULT.CFG asks for full" : "",
 				 (unsigned long)(ad[1] & 0xff), (unsigned long)(ad[0] & 0xff));
-			say(line);
+			{
+				char t[80];
+				snprintf(t, sizeof(t), "   AERANEC: the card in %s duplex\r\n", (ad[1] & 0x40) ? "full" : "half");
+				two(t, line);
+			}
 		}
 	}
 	ap_report();
@@ -1740,7 +1884,7 @@ int main(void)
 done:
 	snprintf(line, sizeof(line), "STinG's memory at the end: %ld KB free (%ld at the start)\r\n", kr_free_total() / 1024, mem0 / 1024);
 	say(line);
-	say("Done: the results are in NETTEST.LOG.\r\n");
+	say("Done: the results, with the detail, are in NETTEST.LOG.\r\n");
 	log_flush();
 	key_wait();
 	return 0;

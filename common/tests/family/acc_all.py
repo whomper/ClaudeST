@@ -143,12 +143,13 @@ def get(app, names):
 # guidelines, 7.4) the one ACC runs on every Atari
 want = {"ECal": ("ECALST.ACC", "ECAL.ACC"), "EContact": ("ECONTST.ACC", "ECONTACT.ACC"),
         "EHypView": ("EHYPVIEW.ACC", "EHYPVIEW.ACC"), "EMailCheck": ("EMAILCHK.ACC", "EMAILCHK.ACC"),
-        "EWeb": ("EWEB.ACC", "EWEB.ACC")}
+        "EWeb": ("EWEB.ACC", "EWEB.ACC"), "EBackup": ("EBACKUP.ACC", "EBACKUP.ACC")}
 # the release an accessory comes in, where it isn't its own app's name
 repo = {"EMailCheck": "EMail"}
 # accessories whose Desk entry shows an alert rather than a window: Esc
-# closes it again, each round (EMail check's [Check now|About|OK])
-alerts = {"EMailCheck"}
+# closes it again, each round (EMail check's [Check now|About|OK]; EBackup's
+# accessory, a dialog [Back up now|Stop|Open EBackup|OK], 9 Dec 2026)
+alerts = {"EMailCheck", "EBackup"}
 # the program's own accessory is left out: with the program running it
 # hands over to it (its twin, the guidelines 2.1) and draws no window of
 # its own, and a ^Q too many would quit the program
@@ -165,6 +166,13 @@ for app, (f, one) in list(want.items()):
     want[app] = f
     if not again:
         shutil.copy(use.get(f, os.path.join(rel, f)), os.path.join(hd, f))
+# EBackup's accessory with a set already (by hand, to C:\BACKUP): with no set
+# its Desk entry gives an alert, not its window ("make one in EBackup")
+if "EBackup" in want and not again:
+    os.makedirs(os.path.join(hd, "DOCS"), exist_ok=True)
+    os.makedirs(os.path.join(hd, "BACKUP"), exist_ok=True)
+    with open(os.path.join(hd, "EBACKUP.INF"), "w", newline="") as f:
+        f.write("[OPTIONS]\r\n[SET]\r\nNAME=Docs\r\nFOLDER=C:\\DOCS\r\nWHEN=hand\r\nTO=C:\\BACKUP\r\n")
 # ECal and EContact as set up already (their folders, named in C:\NAME.INF),
 # so that no first-time question holds the Desk menu
 for name in ("ECAL", "ECONTACT"):
@@ -388,8 +396,11 @@ try:
         # "  E-Hyper View", decided 29 Nov 2026), the one whose first word
         # ends first ("E-Mail")
         longest = [i for i in range(len(want)) if ext[i] >= max(ext) - 4]
-        alert_rows = {min(longest, key=first_gap)}
-        print("note  EMail check's row in the Desk menu: %d (text to x %s)" % (min(alert_rows) + 1, ext), flush=True)
+        alert_rows = {min(longest, key=first_gap)} if "EMailCheck" in want else set()
+        if "EBackup" in want:
+            # "  E-Backup", the shortest name of the family's
+            alert_rows.add(min(range(len(want)), key=lambda i: ext[i]))
+        print("note  the rows that open a dialog or an alert in the Desk menu: %s (text to x %s)" % (sorted(i + 1 for i in alert_rows), ext), flush=True)
     click(300, 300)                                  # closed again
     time.sleep(1)
     for rnd in (1, 2):

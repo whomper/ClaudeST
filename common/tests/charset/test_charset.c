@@ -66,6 +66,25 @@ int main(void)
 	}
 	check(bad == 0, "all 1,920 two-byte characters: cs_to_atari gives uni_to_atari's answer");
 
+	/* what takes no room or is a space of another width (a mail's preview
+	   line padded with them, as newsletters do): nothing,
+	   or a space, never a '?' */
+	{
+		static const unsigned long none[] = { 0x00AD, 0x034F, 0x200B, 0x200C, 0x200D, 0xFEFF };
+		static const unsigned long sp[] = { 0x2000, 0x2002, 0x2007, 0x2009, 0x200A, 0x202F, 0x205F, 0x3000 };
+		char o[4];
+		unsigned k;
+		for (k = 0, bad = 0; k < sizeof none / sizeof none[0]; k++)
+			bad += uni_to_atari(none[k], o) != 0;
+		check(bad == 0, "the soft hyphen, the grapheme joiner and the zero-width characters: nothing");
+		for (k = 0, bad = 0; k < sizeof sp / sizeof sp[0]; k++)
+			bad += uni_to_atari(sp[k], o) != 1 || o[0] != ' ';
+		check(bad == 0, "Unicode's spaces (en, figure, thin, hair, narrow no-break, ideographic): a space");
+		got = cs_to_atari("a\xC2\xAD" "b\xE2\x80\x87" "c\xCD\x8F" "d", 11, CS_UTF8, &n);
+		check(got && !strcmp(got, "ab cd"), "a soft hyphen, a figure space, a joiner in UTF-8 text");
+		free(got);
+	}
+
 	/* a string of every kind side by side, repeated in different orders */
 	{
 		static unsigned char text[8192];

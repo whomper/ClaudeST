@@ -17,6 +17,7 @@
 #include "conn.h"
 #include "tls.h"
 #include "tlsovl.h"
+#include "tlscrypto.h"
 #include "ovl.h"
 
 /* the program can make a Direct connection: with TLS.OVL next to it */
@@ -50,7 +51,8 @@ static const TLS_HOST host = {
 	pf_open, pf_read, pf_write, pf_seek, pf_close, pf_size, pf_load, pf_save, pf_remove,
 	pf_entropy, pf_ms, now,
 	conn_log,
-	tos_supexec, get_cookie
+	tos_supexec, get_cookie,
+	&conn_flowing
 };
 
 static long cpu;
@@ -286,4 +288,134 @@ long tls_waiting(TLS *t)
 	if (!ov || !t || !TLSOVL_HAS(ov, waiting))
 		return -1;
 	return ov->waiting(t);
+}
+
+/* ---- TLS.OVL 1.26's cryptography on its own (tlscrypto.h) ----
+   An older TLS.OVL hasn't them: tlsc_have() is 0, the hashes give zeros and
+   tlsc_modexp -1, and the program says what is missing (EChat: "TLS.OVL 1.26
+   or later is needed"). */
+
+int tlsc_have(void)
+{
+	char err[80];
+	if (!ov && !tls_ovl_load(err, sizeof err))
+		return 0;
+	return TLSOVL_HAS(ov, pbkdf2_end);
+}
+
+void tlsc_sha1(const void *a, size_t alen, const void *b, size_t blen, unsigned char out[20])
+{
+	if (tlsc_have())
+		ov->sha1(a, alen, b, blen, out);
+	else
+		memset(out, 0, 20);
+}
+
+void tlsc_sha256(const void *a, size_t alen, const void *b, size_t blen, const void *c, size_t clen,
+		 unsigned char out[32])
+{
+	if (tlsc_have())
+		ov->sha256(a, alen, b, blen, c, clen, out);
+	else
+		memset(out, 0, 32);
+}
+
+void tlsc_sha512(const void *d, size_t n, unsigned char out[64])
+{
+	if (tlsc_have())
+		ov->sha512(d, n, out);
+	else
+		memset(out, 0, 64);
+}
+
+void tlsc_aes_ige(const unsigned char key[32], const unsigned char iv[32], unsigned char *data, size_t n,
+		  int encrypt)
+{
+	if (tlsc_have())
+		ov->aes_ige(key, iv, data, n, encrypt);
+}
+
+int tlsc_modexp(unsigned char *out, const unsigned char *x, const unsigned char *e, size_t elen,
+		const unsigned char *m, size_t mlen)
+{
+	if (!tlsc_have())
+		return -1;
+	sync(0);
+	return ov->modexp(out, x, e, elen, m, mlen);
+}
+
+const char *tlsc_modexp_by(void)
+{
+	return tlsc_have() ? ov->modexp_by() : "";
+}
+
+void tlsc_pbkdf2_begin(TLSC_PBKDF2 *j, const void *pass, size_t plen, const void *salt, size_t slen,
+		       unsigned long iterations)
+{
+	if (tlsc_have())
+		ov->pbkdf2_begin(j, pass, plen, salt, slen, iterations);
+	else
+		memset(j, 0, sizeof *j);
+}
+
+unsigned long tlsc_pbkdf2_step(TLSC_PBKDF2 *j, unsigned long iterations)
+{
+	return tlsc_have() ? ov->pbkdf2_step(j, iterations) : 0;
+}
+
+void tlsc_pbkdf2_end(TLSC_PBKDF2 *j, unsigned char out[64])
+{
+	if (tlsc_have())
+		ov->pbkdf2_end(j, out);
+	else
+		memset(out, 0, 64);
+}
+
+/* TLS.OVL 1.27's: -1 from an older one (nothing sealed or opened) */
+int tlsc_aead(const unsigned char key[32], const unsigned char nonce[12], const void *aad, size_t alen,
+	      unsigned char *data, size_t n, unsigned char tag[16], int seal)
+{
+	if (!tlsc_have() || !TLSOVL_HAS(ov, aead))
+		return -1;
+	return ov->aead(key, nonce, aad, alen, data, n, tag, seal);
+}
+
+/* TLS.OVL 1.28's: -1 from an older one (nothing written) */
+int tlsc_random(void *out, size_t n)
+{
+	if (!tlsc_have() || !TLSOVL_HAS(ov, random_bytes))
+		return -1;
+	return ov->random_bytes(out, n);
+}
+
+/* TLS.OVL 1.31's: nothing from an older one but zeros (the state, the
+   hash), as the hashes give with one older than 1.26 */
+void tlsc_sha256_begin(TLSC_SHA256 *s)
+{
+	if (tlsc_have() && TLSOVL_HAS(ov, sha256_end))
+		ov->sha256_begin(s);
+	else
+		memset(s, 0, sizeof *s);
+}
+
+void tlsc_sha256_update(TLSC_SHA256 *s, const void *d, size_t n)
+{
+	if (tlsc_have() && TLSOVL_HAS(ov, sha256_end))
+		ov->sha256_update(s, d, n);
+}
+
+void tlsc_sha256_end(TLSC_SHA256 *s, unsigned char out[32])
+{
+	if (tlsc_have() && TLSOVL_HAS(ov, sha256_end))
+		ov->sha256_end(s, out);
+	else
+		memset(out, 0, 32);
+}
+
+/* TLS.OVL 1.32's: -1 from an older one (nothing written), as tlsc_random */
+int tlsc_random_fast(void *out, size_t n)
+{
+	if (!tlsc_have() || !TLSOVL_HAS(ov, random_fast))
+		return -1;
+	return ov->random_fast(out, n);
 }

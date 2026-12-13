@@ -66,18 +66,18 @@ $(B)/hatari.a: | $(B)
 	mkdir -p $(B)/hat && cd $(B)/hat && cc -O2 -w -I../../$(HAT) -I../../$(HAT)/stub \
 		-c ../../$(HAT)/dsp_core.c ../../$(HAT)/dsp_cpu.c
 	rm -f $@ && ar rcs $@ $(B)/hat/*.o
-$(B)/test_pic_dsp: $(SRC_LJ) dsp_sim.c ../../dsp/jpeg_prog.h ../../dsp/dither_prog.h $(HDR) $(B)/libjpeg.a $(B)/libwebp.a \
+$(B)/test_pic_dsp: $(SRC_LJ) dsp_sim.c ../../dsp/jpeg_prog.h ../../dsp/dither_prog.h ../../dsp/png_prog.h $(HDR) $(B)/libjpeg.a $(B)/libwebp.a \
 		$(B)/hatari.a | $(B)
 	cc $(CFLAGS) $(SAN) $(INC) $(LJ_INC) -DWITH_DSP_SIM -DPIC_CHECK_HEADERS -I$(HAT) -I$(HAT)/stub -o $@ $(SRC_LJ) dsp_sim.c \
 		$(B)/libjpeg.a $(B)/libwebp.a $(B)/hatari.a
 # a 68000 program's way on a Falcon (TJpgDec with PIC_TJPGD_DSP): the baseline
 # JPEGs jpeg.a56 takes from pic.c's own header reader, the rest TJpgDec's
-$(B)/test_pic_tjdsp: $(SRC) dsp_sim.c ../../dsp/jpeg_prog.h ../../dsp/dither_prog.h $(HDR) $(B)/tjpgd.o $(B)/hatari.a | $(B)
+$(B)/test_pic_tjdsp: $(SRC) dsp_sim.c ../../dsp/jpeg_prog.h ../../dsp/dither_prog.h ../../dsp/png_prog.h $(HDR) $(B)/tjpgd.o $(B)/hatari.a | $(B)
 	cc $(CFLAGS) $(SAN) $(INC) -DPIC_TJPGD_DSP -DWITH_DSP_SIM -I$(HAT) -I$(HAT)/stub -o $@ $(SRC) dsp_sim.c \
 		$(B)/tjpgd.o $(B)/hatari.a
 # PIC.OVL's build (common/picovl): the same with -DPIC_OVL_BUILD, its
 # entries (pic_dither_dsp_prepare, pic_dither_dsp) against the 68030's
-$(B)/test_pic_ovldsp: $(SRC) dsp_sim.c ../../dsp/jpeg_prog.h ../../dsp/dither_prog.h $(HDR) $(B)/tjpgd.o $(B)/hatari.a | $(B)
+$(B)/test_pic_ovldsp: $(SRC) dsp_sim.c ../../dsp/jpeg_prog.h ../../dsp/dither_prog.h ../../dsp/png_prog.h $(HDR) $(B)/tjpgd.o $(B)/hatari.a | $(B)
 	cc $(CFLAGS) $(SAN) $(INC) -DPIC_TJPGD_DSP -DPIC_OVL_BUILD -DWITH_DSP_SIM -I$(HAT) -I$(HAT)/stub -o $@ $(SRC) dsp_sim.c \
 		$(B)/tjpgd.o $(B)/hatari.a
 $(B):

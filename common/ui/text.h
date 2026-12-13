@@ -174,4 +174,10 @@ void text_fx(short h, short x, short y, const char *s, long n, short fx, short c
    writing mode MD_REPLACE */
 void text_bold_strike(short h, short x, short y, const char *s, long n);
 
+/* 1 where vro_cpyfm S_OR_D of a box onto itself a pixel to the right
+   (text_fx's bold) draws a text's last letter dotted when it ends inside
+   a 16-pixel word: TOS 3.06's own VDI on a TT, not EmuTOS, not NVDI.
+   text_fx strikes the text again there instead (text_bold_strike) */
+int text_self_or_bad(void);
+
 #endif

@@ -115,3 +115,18 @@ const char *falcon_dsp_state(void)
 {
 	return have_dsp && !tls_dsp_bad && (!checked || trusted) ? "DSP" : "68030";
 }
+
+/* the DSP may be used for other numbers than signatures (tlscrypto.c's
+   modexp): in use, checked once against its self-test, never wrong since */
+int falcon_dsp_trusted(void)
+{
+	if (!have_dsp || tls_dsp_bad)
+		return 0;
+	if (!checked) {
+		checked = 1;
+		trusted = self_test();
+		conn_log("TLS", " -- ", trusted ? "the DSP passed its self-test" :
+			 "the DSP failed its self-test: RSA on the 68030", trusted ? 28 : 46);
+	}
+	return trusted;
+}

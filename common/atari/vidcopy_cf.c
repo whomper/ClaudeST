@@ -79,4 +79,82 @@ const unsigned char *vid_frame6(const unsigned char *src, unsigned char *row, lo
 	}
 	return src;
 }
+/* a codebook frame (vidcopy.h): each group a u16, the book's or its bytes */
+const unsigned char *vid_frame_q(const unsigned char *src, unsigned char *row, long stride, long upr, long shift,
+                                 unsigned char *book)
+{
+	u32 runs = *(const u16 *)src, x = 0, nl = 1UL << (shift - 2);
+	src += 2;
+	while (runs--) {
+		u32 n, k;
+		u32 *d;
+		x += *(const u16 *)src;
+		while (x >= (u32)upr) {
+			x -= (u32)upr;
+			row += stride;
+		}
+		n = ((const u16 *)src)[1];
+		src += 4;
+		d = (u32 *)(row + (x << shift));
+		x += n;
+		while (n--) {
+			u32 e = *(const u16 *)src;
+			src += 2;
+			if (e & 0x8000) {
+				u32 *b = (u32 *)(book + ((e & 0x7fff) << shift));
+				const u32 *s = (const u32 *)src;
+				for (k = 0; k < nl; k++)
+					d[k] = b[k] = s[k];
+				src += nl << 2;
+			} else {
+				const u32 *b = (const u32 *)(book + (e << shift));
+				for (k = 0; k < nl; k++)
+					d[k] = b[k];
+			}
+			d += nl;
+		}
+	}
+	return src;
+}
+
+const unsigned char *vid_frame_q6(const unsigned char *src, unsigned char *row, long stride, long upr,
+                                  unsigned char *book)
+{
+	u32 runs = *(const u16 *)src, x = 0;
+	src += 2;
+	while (runs--) {
+		u32 n;
+		u32 *d;
+		x += *(const u16 *)src;
+		while (x >= (u32)upr) {
+			x -= (u32)upr;
+			row += stride;
+		}
+		n = ((const u16 *)src)[1];
+		src += 4;
+		d = (u32 *)(row + (x << 4));
+		x += n;
+		while (n--) {
+			u32 e = *(const u16 *)src;
+			src += 2;
+			if (e & 0x8000) {
+				u32 *b = (u32 *)(book + ((e & 0x7fff) << 4));
+				const u32 *s = (const u32 *)src;
+				d[0] = b[0] = s[0];
+				d[1] = b[1] = s[1];
+				d[2] = b[2] = s[2];
+				d[3] = b[3] = 0xffffffffUL;
+				src += 12;
+			} else {
+				const u32 *b = (const u32 *)(book + (e << 4));
+				d[0] = b[0];
+				d[1] = b[1];
+				d[2] = b[2];
+				d[3] = b[3];
+			}
+			d += 4;
+		}
+	}
+	return src;
+}
 #endif

@@ -20,6 +20,8 @@
 #define HTTP_GZIP  1	/* ask for the answer packed (an API's JSON) */
 #define HTTP_OCTET 2	/* Accept: application/octet-stream (a release's file) */
 #define HTTP_ANY   4	/* Accept: any (a podcast's feed, a picture); neither: application/json */
+#define HTTP_UPLOAD 8	/* uploads follow on this connection: a new one is opened with http_upload_buf's output buffer, as a
+			   big POST's, so the first upload after this request doesn't open it again (EBackup's manifest and begin) */
 
 typedef struct {
 	int status;		/* 200, 404 ... */
@@ -58,6 +60,9 @@ typedef struct {
 	   that many bytes, sent as they are, NULs and all (EBackup's pieces of
 	   a file, application/octet-stream) */
 	long post_len;
+	/* http_send only (read nowhere else): of post_len's bytes, how many post holds now (0: all of them); the rest
+	   follows with http_send_more on the same connection, as the caller has them (EBackup's file sent whole) */
+	long post_now;
 } HTTPREQ;
 
 /* the request, its answer's body appended to body, unpacked, at most max
@@ -68,6 +73,21 @@ int  http_request(const HTTPREQ *q, SBUF *body, long max, HTTPRESP *rs, char *er
 int  http_get(const char *url, int flags, const char *auth, const char *auth_host,
 	      SBUF *body, long max, HTTPRESP *rs, char *err, int errlen);
 void http_close_all(void);	/* close the kept connections */
+/* pipelining on the kept connection to a server: http_send hands a request to the network and returns (1 sent);
+   http_recv reads the oldest answer not yet read, in the order sent (1 when it came). For a server that answers
+   what it is asked, as the Gateway's services: no redirect is followed, no retry made, no auth sent. A failure
+   drops the connection and every answer pending on it; the caller sends them again. An ordinary request never
+   takes a connection with answers pending (EBackup's pieces, one sent while the last one's answer comes) */
+int  http_send(const HTTPREQ *q, char *err, int errlen);
+/* an upload's output buffer (STinG's; a POST of bytes over one write): 16 KB, up to 32000. With two pieces in
+   flight a piece's whole fits: the next is read while the stack sends this one */
+extern long http_upload_buf;
+int  http_recv(const HTTPREQ *q, SBUF *body, long max, HTTPRESP *rs, char *err, int errlen);
+/* the next n bytes of the body http_send began with post_now short of post_len (q: its server); 1 when they went.
+   Its answer is read with http_recv once the body's last byte went (http_recv refuses it before; an earlier request's
+   answer is read meanwhile); http_send to that
+   server meanwhile is refused. More than is left, or a failure, drops the connection */
+int  http_send_more(const HTTPREQ *q, const char *p, long n, char *err, int errlen);
 /* the bodies of 2xx answers to fn as they come, in pieces of up to 16 KB
    (HTTP_SINK_PIECE), not kept in body (a download to the disk, a feed
    read as it comes), until http_sink(0, 0). fn gives 0 to go on,

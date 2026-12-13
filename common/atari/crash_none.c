@@ -41,3 +41,8 @@ int crash_test(short scan)
 	(void)scan;
 	return 0;
 }
+
+void crash_program(const char *file)
+{
+	(void)file;
+}

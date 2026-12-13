@@ -16,6 +16,7 @@
 #include "plat.h"
 #include "../dsp/rsa_prog.h"
 #include "../src/trail.h"
+#include "../src/dspmodexp.h"
 
 #pragma GCC diagnostic ignored "-Warray-bounds"	/* fixed hardware addresses */
 
@@ -293,4 +294,99 @@ int dsp_rsa_public(unsigned char *x, size_t xlen, const unsigned char *n, size_t
 		return 0;
 	from_digits(x, xlen, io_res, N);
 	return 1;
+}
+
+/* ---------------- any exponent (src/dspmodexp.c) ---------------- */
+
+/* dspmodexp.c's port: the host port, a word at a time in supervisor mode
+   (put/get above, with their own time limits), and the looks between them
+   from user mode, so GEM has its turns while the DSP works */
+static const unsigned long *mx_w;
+static unsigned long *mx_r;
+static int mx_n, mx_ok;
+
+static void mx_sup_send(void)
+{
+	int i;
+	mx_ok = 0;
+	for (i = 0; i < mx_n; i++)
+		if (!put(mx_w[i]))
+			return;
+	mx_ok = 1;
+}
+
+static void mx_sup_take(void)
+{
+	int i;
+	mx_ok = 0;
+	for (i = 0; i < mx_n; i++)
+		if (!get(&mx_r[i]))
+			return;
+	mx_ok = 1;
+}
+
+static int mx_flag;
+static void mx_sup_can_send(void)
+{
+	mx_flag = (HISR & 2) != 0;
+}
+
+static int mx_send(const unsigned long *w, int n)
+{
+	mx_w = w;
+	mx_n = n;
+	Supexec(mx_sup_send);
+	return mx_ok;
+}
+
+static int mx_take(unsigned long *w, int n)
+{
+	mx_r = w;
+	mx_n = n;
+	Supexec(mx_sup_take);
+	return mx_ok;
+}
+
+static int mx_can_send(void)
+{
+	Supexec(mx_sup_can_send);
+	return mx_flag;
+}
+
+static int mx_ready(void)
+{
+	Supexec(sup_ready);
+	return io_ready;
+}
+
+static void mx_idle(void)
+{
+	static unsigned long turn;
+	if (pf_idle && pf_ms() - turn >= 40) {
+		pf_idle();
+		turn = pf_ms();
+		dsprsa_turns++;
+	}
+}
+
+static unsigned long mx_ms(void)
+{
+	return pf_ms();
+}
+
+static const DSPMX_PORT mx_port = { mx_send, mx_take, mx_can_send, mx_ready, mx_idle, mx_ms };
+
+int dsp_modexp(unsigned char *x, size_t xlen, const unsigned char *n, size_t nlen, const unsigned char *e,
+	       size_t elen)
+{
+	int lock, ok;
+	lock = (short)trap14_w(104);		/* Dsp_Lock */
+	if (lock == -1)
+		return 0;
+	dsp_reset();
+	dsprsa_turns = 0;
+	ok = dspmx_run(&mx_port, x, xlen, n, nlen, e, elen);
+	if (lock == 0)
+		trap14_w(105);			/* Dsp_Unlock */
+	return ok;
 }

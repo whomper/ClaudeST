@@ -136,6 +136,64 @@ int main(void)
 			ok = 0;
 	}
 	check(ok, "tc8_planes: 8 interleaved planes that read back as the pens");
+	/* the cube of 6 (tc8_init6): registers 16-231, within a level (51) of
+	   BT.601, a flat colour's dither within half a level, black 16 and
+	   white 231, the table's 216 colours each another */
+	{
+		int distinct = 1;
+		for (i = 0; i < 216 && distinct; i++)
+			for (j = 0; j < i; j++)
+				if (!memcmp(tc8_rgb6[i], tc8_rgb6[j], sizeof tc8_rgb6[i]))
+					distinct = 0;
+		check(distinct && !tc8_rgb6[0][0] && tc8_rgb6[215][2] == 1000 && tc8_rgb6[7][1] == 200,
+		      "the cube of 6: 216 colours each another, [0] black, [215] white, levels of 200");
+	}
+	tc8_init6(&t);
+	ok = 1;
+	srand(9);
+	for (line = 0; line < 64; line++) {
+		for (i = 0; i < 256; i++)
+			y[i] = (uint8_t) (16 + rand() % 220);
+		for (i = 0; i < 128; i++)
+			u[i] = (uint8_t) (16 + rand() % 225), v[i] = (uint8_t) (16 + rand() % 225);
+		tc8_row(&t, line, y, u, v, pens, 256);
+		for (i = 0; i < 256; i++) {
+			if (pens[i] < 16 || pens[i] > 231)
+				ok = 0;
+			for (c = 0; c < 3 && pens[i] >= 16 && pens[i] <= 231; c++) {
+				double got = tc8_rgb6[pens[i] - 16][c] * 255.0 / 1000, want = ref(c, y[i], u[i >> 1], v[i >> 1]);
+				if (got < want - 51.5 || got > want + 51.5)
+					ok = 0;
+			}
+		}
+	}
+	check(ok, "the cube of 6: every pen 16 to 231, each colour within a level of BT.601");
+	ok = 1;
+	for (j = 0; j < 60; j++) {
+		int yy = 16 + (j * 53) % 220, uu = 60 + (j * 31) % 130, vv = 60 + (j * 17) % 130;
+		double sum[3] = { 0, 0, 0 };
+		memset(y, yy, sizeof y);
+		memset(u, uu, sizeof u);
+		memset(v, vv, sizeof v);
+		for (line = 0; line < 4; line++) {
+			tc8_row(&t, line, y, u, v, pens, 4);
+			for (i = 0; i < 4; i++)
+				for (c = 0; c < 3; c++)
+					sum[c] += tc8_rgb6[pens[i] - 16][c] * 255.0 / 1000;
+		}
+		for (c = 0; c < 3; c++)
+			if (sum[c] / 16 < ref(c, yy, uu, vv) - 26 || sum[c] / 16 > ref(c, yy, uu, vv) + 26)
+				ok = 0;
+	}
+	check(ok, "the cube of 6: 60 flat colours, the 4x4 dither's mean within half a level");
+	memset(u, 128, sizeof u);
+	memset(v, 128, sizeof v);
+	memset(y, 16, sizeof y);
+	tc8_row(&t, 1, y, u, v, pens, 16);
+	ok = pens[0] == 16 && pens[15] == 16;
+	memset(y, 235, sizeof y);
+	tc8_row(&t, 2, y, u, v, pens, 16);
+	check(ok && pens[3] == 231 && pens[9] == 231, "the cube of 6: black register 16, white 231");
 	printf("tcyuv8: %d checks, %d failed\n", checks, fails);
 	return fails != 0;
 }

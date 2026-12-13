@@ -736,7 +736,9 @@ static int deep_screen(void)
 
 /* bold as TOS draws it, but plain text and its box ORed onto itself a
    pixel to the right (common/ui/text.c's text_fx: the same pixels, on an
-   ST a third of vst_effects' time); NVDI's own bold elsewhere */
+   ST a third of vst_effects' time), or, where that copy dots the last
+   letter (TOS 3.06's VDI on a TT: text_self_or_bad), the text struck
+   again a pixel to the right; NVDI's own bold elsewhere */
 static void text_b(short x, short y, const char *s, short n, short flags)
 {
 	if (cpu_base && !(x & 7) && text_plain_state() >= 0 && !get_cookie(0x4E564449L)) {
@@ -757,6 +759,13 @@ static void text_b(short x, short y, const char *s, short n, short flags)
 		MFDB scr;
 		short p[8];
 		text_at(x, y, s, n, n, (flags & ~TX_BOLD) | TX_LTR);
+		if (text_self_or_bad()) {
+			vswr_mode(vdi_h, MD_TRANS);
+			vst_color(vdi_h, 1);
+			vst_effects(vdi_h, 0);
+			text_n(vdi_h, (short)(x + 1), y, s, n);
+			return;
+		}
 		memset(&scr, 0, sizeof(scr));
 		p[0] = x;
 		p[1] = y;

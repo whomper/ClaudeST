@@ -5,8 +5,9 @@
 machines: PIC.OVL's check (pic_ovl_step) and chunky8's copies a call at
 a time, the one before (C:\\B, --before FILE: by default the committed
 pic.ovl) against picovl/build/pic.ovl (C:\\A), with each call's time and
-the photo's screen compared byte for byte. Exit 1 when a draw differs or
-the program didn't end.
+the photo's screen compared byte for byte; then pic_ovl_dither's whole
+picture against the 68000's pic_dither. Exit 1 when a draw or the pens
+differ, or the program didn't end.
 
     run.py WORK MACHINE [--nvdi] [--before FILE]
 """

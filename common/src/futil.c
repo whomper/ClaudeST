@@ -58,6 +58,12 @@ static int tmp_name(const char *path, char *out, long size)
    guidelines, 6.5) */
 long (*pf_size_open)(int h);
 
+/* called with NAME after a rename over it has worked, where an app sets it
+   (atari/tosflush.c's tos_flush: EmuTOS keeps the directory sector it last
+   changed in its buffers until Dfree or another write to that drive, so a
+   machine switched off right after a save lost the rename) */
+void (*pf_flush)(const char *path);
+
 char *pf_load(const char *path, long *len)
 {
 	long size = -1, got = 0, r;
@@ -130,8 +136,11 @@ int pf_save(const char *path, const void *data, long len)
 	char tmp[260];
 	if (tmp_name(path, tmp, sizeof(tmp)) && write_file(tmp, data, len) == 0) {
 		pf_remove(path);		/* TOS doesn't rename over a file */
-		if (pf_rename(tmp, path) == 0)
+		if (pf_rename(tmp, path) == 0) {
+			if (pf_flush)
+				pf_flush(path);
 			return 0;
+		}
 	}
 	/* no room for both, or a drive that doesn't rename: as before */
 	pf_remove(tmp);
@@ -182,5 +191,9 @@ int pf_wclose(int h, const char *path, int keep)
 	}
 	pf_remove(path);		/* TOS doesn't rename over a file */
 	/* a drive that doesn't rename leaves NAME.IN$, which pf_load takes */
-	return pf_rename(tmp, path) == 0 ? 0 : -1;
+	if (pf_rename(tmp, path) != 0)
+		return -1;
+	if (pf_flush)
+		pf_flush(path);
+	return 0;
 }

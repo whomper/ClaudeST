@@ -53,6 +53,7 @@ const char *conn_security(CONN *c);
 void  conn_close(CONN *c);
 /* close after what was written has gone out (the end of an upload) */
 void  conn_close_flush(CONN *c);
+#define CONN_PIECE 4096L		/* conn_write's most in one network write */
 int   conn_write(CONN *c, const char *data, long n);
 /* send one command line (CRLF added); secret: hide arguments in the log */
 int   conn_cmd(CONN *c, int secret, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
@@ -72,6 +73,15 @@ void conn_log_flush(void);	/* write out what is still buffered, and close the fi
 /* the event wait's: the log's file closed once a line has waited a second
    (gem.c calls it before each event call, where conn.c is linked) */
 void conn_log_idle(void);
+/* a turn for the rest of the machine now (pf_idle), whatever the slice: http.c's between an answer's head and
+   its body */
+void conn_rest(void);
+/* 1: the turn pf_idle is about to take is between pieces of data that
+   keep coming (conn.c's turns after a read that brought bytes or with
+   lines still buffered, TLS.OVL's while it decrypts a record), not a wait
+   for them: the program's pf_idle (busy_idle) waits 0 ms for its events
+   then, and sets it back to 0 */
+extern int conn_flowing;
 /* 1: a job begins, its milestones are written with the buffer (when it
    is full, at an error, or at conn_log_hold(0), which writes it out) */
 void conn_log_hold(int on);
@@ -84,6 +94,9 @@ extern long conn_log_small;
    up to 32000 (back to 4096 when STinG's pool hasn't the room).
    MiNTnet's buffers are the kernel's */
 extern long net_sendbuf;
+/* the output buffer the last net_open got: STinG's, which falls back to 4 KB when its pool (ALLOCMEM) hasn't
+   the room; 0 where the stack keeps its own (MiNTnet, a host) */
+extern long net_sendbuf_got;
 /* add text (a crash report) at the end of the log, after what is still
    buffered: crash_report = conn_log_append (crash.h) */
 void conn_log_append(const char *text, long n);

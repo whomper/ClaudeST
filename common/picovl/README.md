@@ -11,11 +11,12 @@ a program without it does the same work its own way, as it did before.
 same pens to the bit, at 4, 16 and 256 colours and the shares 16, 12, 8 and 4, and (`-P`) the check in
 steps against the check in one. `tests/picsteps` times both stretches a
 call at a time in Hatari, the one before against this one, and compares
-chunky8's screen byte for byte.
+chunky8's screen byte for byte, and `pic_ovl_dither`'s pens with the
+68000's.
 
 | Entry | What | Who may use it |
 |---|---|---|
-| `prepare`, `dither`, `dither_state` | a picture's pens on the DSP (`dsp/dither.a56`), checked once against the 68030's | any program with PIC.OVL that dithers with `pic.c` |
+| `prepare`, `dither`, `dither_state` | a picture's pens on the DSP (`dsp/dither.a56`), checked once against the 68030's; `dither` through `atari/pic_ovl.c`'s `pic_ovl_dither` (12 Dec 2026), its poll the program's `pic_poll` | any program with PIC.OVL that dithers with `pic.c` (EChat's photos, its `pic_poll` yielding: `atari/coro.h`) |
 | `near_load`, `near_save` | `pic.c`'s table of nearest pens (32 KB) kept in a file between starts, for its palette | any program dithering in 16 or 256 colours (EContact: `cache\near.dat`) |
 | `dither_cells` | small picture cells shown at another size, dithered on the DSP, with a mask of one span a row | a small picture shown smaller or larger than kept (EContact's round contact photos) |
 | `chunky8` | an 8-bit chunky picture to an 8-plane screen in two copies (a mask, the picture) | a small picture in 256 colours, transparent where it isn't (EContact's photos) |

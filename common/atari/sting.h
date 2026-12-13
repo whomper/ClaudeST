@@ -21,6 +21,8 @@ short sting_resolve(const char *name, u32 *ip);	/* > 0 on success */
 const char *sting_getvstr(const char *var);	/* a configuration value, or NULL */
 short sting_udp_open(u32 ip, u16 port);	/* handle >= 0 or error */
 short sting_udp_send(short cn, const char *buf, short len);
+u16 sting_udp_port(short cn);		/* the local port, for the far end to send to */
+short sting_udp_recv(short cn, char *buf, short max);	/* one datagram: its length, 0 none */
 void sting_udp_close(short cn);
 short sting_open(u32 ip, u16 port);	/* handle >= 0 or error; a 4 KB output buffer */
 short sting_open_buf(u32 ip, u16 port, short obsize);	/* the output buffer given */

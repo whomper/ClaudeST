@@ -30,12 +30,12 @@ enum {
 	T_CARRIER_DETECT, T_TCP_OPEN, T_TCP_CLOSE, T_TCP_SEND, T_TCP_WAIT_STATE,
 	T_TCP_ACK_WAIT, T_UDP_OPEN, T_UDP_CLOSE, T_UDP_SEND, T_CNKICK,
 	T_CNBYTE_COUNT, T_CNGET_CHAR, T_CNGET_NDB, T_CNGET_BLOCK, T_HOUSEKEEP,
-	T_RESOLVE
+	T_RESOLVE, T_SER_DISABLE, T_SER_ENABLE, T_SET_FLAG, T_CLEAR_FLAG, T_CNGETINFO
 };
 
 typedef struct {
 	const char *module, *author, *version;
-	void *fn[32];
+	void *fn[48];
 } TPL;
 
 #define TESTABLISH 4
@@ -101,6 +101,47 @@ short sting_udp_send(short cn, const char *buf, short len)
 	put_long(a + 1, (u32)buf);
 	a[3] = len;
 	return (short)sting_call(tpl->fn[T_UDP_SEND], a, 4);
+}
+
+/* the local port STinG gave a UDP connection (CNgetinfo's CIB: protocol,
+   then the CAB's lport first), for the far end to send to; 0 if unknown */
+u16 sting_udp_port(short cn)
+{
+	short a[1];
+	const u16 *cib;
+	a[0] = cn;
+	cib = (const u16 *)sting_call(tpl->fn[T_CNGETINFO], a, 1);
+	return cib ? cib[1] : 0;
+}
+
+/* one datagram of a UDP connection (CNget_NDB: STinG keeps each whole),
+   at most max bytes of it copied to buf: its length, 0 if none came */
+typedef struct ndb {
+	char *ptr, *ndata;
+	u16 len;
+	struct ndb *next;
+} NDB;
+
+static void kr_free(void *p)
+{
+	short a[2];
+	put_long(a, (u32)p);
+	sting_call(tpl->fn[T_KRFREE], a, 2);
+}
+
+short sting_udp_recv(short cn, char *buf, short max)
+{
+	short a[1], n;
+	NDB *d;
+	a[0] = cn;
+	d = (NDB *)sting_call(tpl->fn[T_CNGET_NDB], a, 1);
+	if (!d)
+		return 0;
+	n = (short)(d->len < (u16)max ? d->len : (u16)max);
+	memcpy(buf, d->ndata, (size_t)n);
+	kr_free(d->ptr);
+	kr_free(d);
+	return n;
 }
 
 void sting_udp_close(short cn)

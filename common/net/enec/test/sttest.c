@@ -443,6 +443,53 @@ static void tcp_in(u32 total)
 	at_say("TCP in", t1 - t0);
 }
 
+/* TCP to here as EFTP takes it while a download runs (its ui/main.c idle()):
+   between reads the program spins on the 200 Hz clock, each read of it a
+   Supexec, so the machine is mostly in supervisor mode inside the XBIOS;
+   at each step of the clock one count and one read of up to 8 KB. Only
+   STinG's own poll from its timer, and the driver's timer, move frames
+   meanwhile. */
+#ifdef EFTPLIKE
+static char big[8192];
+static void tcp_in_eftp(u32 total)
+{
+	short cn = tcp_open(PI, 5002, 2000);
+	u32 got = 0, t0, t1, bad = 0, i, last;
+	if (cn < 0 || tcp_wait(cn, 4, 10) < 0) {
+		say("TCP in, EFTP's way: no connection");
+		return;
+	}
+	while (tcp_send(cn, &total, 4) == -1)
+		;
+	at_take(&at0);
+	t0 = last = tos_hz200();
+	while (got < total && tos_hz200() - t0 < 200 * 120) {
+		short c;
+		while (tos_hz200() == last)
+			;
+		last = tos_hz200();
+		c = count(cn);
+		if (c > 0) {
+			short n = get_block(cn, big, c > (short)sizeof(big) ? (short)sizeof(big) : c);
+			if (n > 0) {
+				for (i = 0; i < (u32)n; i++)
+					if ((unsigned char)big[i] != (unsigned char)((got + i) * 7))
+						bad++;
+				got += n;
+			}
+		} else if (c < -2)
+			break;
+	}
+	t1 = tos_hz200();
+	at_take(&at1);
+	tcp_close(cn);
+	sayn("TCP in, EFTP's way: bytes ", got, "");
+	sayn("TCP in, EFTP's way: wrong bytes ", bad, "");
+	sayn("TCP in, EFTP's way: KB/s ", kbs(got, t1 - t0), "");
+	at_say("TCP in, EFTP's way", t1 - t0);
+}
+#endif
+
 /* UDP to wire.py's echo: each answered? */
 static void udp_echo(int n)
 {
@@ -524,6 +571,23 @@ int main(void)
 	}
 	what = 512UL * 1024;
 	say("STTEST: go");
+#ifdef EFTPLIKE
+	{
+		int r;
+		cntrl("EtherNet", 0, ('A' << 8) | 'H');
+		tcp_in(what);
+		for (r = 0; r < 3; r++) {
+			if (r == 2)
+				tick_on();
+			tcp_in_eftp(what);
+			if (r == 2)
+				tick_off("ticking, TCP in, EFTP's way");
+		}
+		say("STTEST done");
+		for (;;)
+			;
+	}
+#endif
 	tcp_out(what);
 	tcp_in(what);
 	udp_echo(50);

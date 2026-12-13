@@ -30,3 +30,7 @@
 #define pic_dither_row tj_pic_dither_row
 #define pic_dither_sharp tj_pic_dither_sharp
 #define pic_jpeg_rows tj_pic_jpeg_rows
+#define pic_dsp_png tj_pic_dsp_png
+#define pic_dsp_png_min tj_pic_dsp_png_min
+#define pic_gif_own tj_pic_gif_own
+#define pic_png_state tj_pic_png_state

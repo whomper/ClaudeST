@@ -65,6 +65,10 @@ const char *crash_vectors(void);
    could be taken out of that chain; "" when every vector was still its */
 const char *crash_over(void);
 const char *crash_log(void);
+/* the program's file, for the report's check of its code after a crash
+   (what in it changed since it was loaded); without it, crash_install's
+   folder and app name with .prg */
+void crash_program(const char *file);
 /* test builds (-DCRASH_TEST) only: F1 to F5 (the scancode) crash on
    purpose: a bus error in the program, one in its code in supervisor
    mode (a Supexec of its), an illegal instruction, an address error

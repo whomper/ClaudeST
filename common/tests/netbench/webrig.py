@@ -143,13 +143,13 @@ def main():
                 res[(sw, m, d)] = out
     print("== summary")
     for (sw, m, d), out in res.items():
-        verdict = [x.strip() for x in out if x.startswith("Verdict") or x.startswith("The web test from")
-                   or x.startswith("In the downloads") or "aren't available" in x]
+        verdict = [x.strip() for x in out if x.startswith("Verdict") or (x.startswith("The web test: ") and " runs, " in x)
+                   or x.startswith("The card counted") or "isn't AERANEC" in x]
         done = any("NETTEST4 done" in x for x in out)
         runs = [x for x in out if x.strip().startswith("run ") and "KB/s" in x]
         want = "duplex mismatch" if sw == "mismatch" else "the link is clean"
         if d == "enec":
-            ok = done and len(runs) == 5 and any("aren't available" in x for x in out)
+            ok = done and len(runs) == 5 and any("isn't AERANEC" in x for x in out)
         else:
             ok = done and len(runs) == 5 and any(want in x for x in out)
         fail += not ok

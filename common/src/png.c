@@ -399,6 +399,7 @@ static int idat_get(void *u, unsigned char *buf, long n)
 
 /* n bytes unpacked, as many as there are: fewer at the data's end (or
    where it is damaged) */
+#if !defined(PNG_PIECE) || defined(PNG_STEPS)
 static long read_all(INFLATE *z, unsigned char *buf, long n)
 {
 	long k = 0, r;
@@ -406,6 +407,80 @@ static long read_all(INFLATE *z, unsigned char *buf, long n)
 		k += r;
 	return k;
 }
+#endif
+
+#if defined(PNG_PIECE) && !defined(PNG_STEPS)
+/* -DPNG_PIECE: the data unpacked by inflate_piece (inflate.h), each
+   byte stored once where it lies and a match a plain copy (INFLATE_ASM's
+   loop where the program builds it), a row's bytes copied out of its
+   pieces; 72 KB of buffer rather than the ring's 32 (the Falcon's
+   picture viewer: a 1200 x 900 PNG's 3.2 MB unpacked in 4.8 s by
+   inflate_read) */
+typedef struct {
+	INFLATE *z;
+	const unsigned char *p;
+	long have;
+	int end;
+} ZREAD;
+
+static long zr_read(ZREAD *r, unsigned char *buf, long n)
+{
+	long k = 0, t;
+	while (k < n) {
+		if (r->have == 0) {
+			if (r->end)
+				break;
+			t = inflate_piece(r->z, &r->p, 32768L, 0);
+			if (t <= 0) {
+				r->end = 1;
+				break;
+			}
+			r->have = t;
+		}
+		t = n - k < r->have ? n - k : r->have;
+		memcpy(buf + k, r->p, (size_t) t);
+		r->p += t;
+		r->have -= t;
+		k += t;
+	}
+	return k;
+}
+/* a row for reading only: where it lies when one piece holds it all
+   (most: a piece is up to 32 KB), else copied into buf; NULL if fewer
+   than n bytes are left (*got of them in buf) */
+static const unsigned char *zr_row(ZREAD *r, unsigned char *buf, long n, long *got)
+{
+	if (r->have == 0 && !r->end) {
+		long t = inflate_piece(r->z, &r->p, 32768L, 0);
+		if (t <= 0)
+			r->end = 1;
+		else
+			r->have = t;
+	}
+	if (r->have >= n) {
+		const unsigned char *q = r->p;
+		r->p += n;
+		r->have -= n;
+		*got = n;
+		return q;
+	}
+	*got = zr_read(r, buf, n);
+	return *got == n ? buf : NULL;
+}
+#define ZS_ROW(b, n, got) zr_row(&zr, b, n, got)
+#define ZS_DECL ZREAD zr
+#define ZS_OPEN() (memset(&zr, 0, sizeof zr), zr.z = inflate_open_piece(idat_get, &src))
+#define ZS_OK() (zr.z != NULL)
+#define ZS_READ(b, n) zr_read(&zr, b, n)
+#define ZS_CLOSE() do { if (zr.z != NULL) inflate_close(zr.z); } while (0)
+#else
+#define ZS_DECL INFLATE *zs
+#define ZS_ROW(b, n, got) ((*(got) = read_all(zs, b, n)) == (n) ? (const unsigned char *) (b) : NULL)
+#define ZS_OPEN() (zs = inflate_open(idat_get, &src))
+#define ZS_OK() (zs != NULL)
+#define ZS_READ(b, n) read_all(zs, b, n)
+#define ZS_CLOSE() do { if (zs != NULL) inflate_close(zs); } while (0)
+#endif
 
 #ifdef PNG_STEPS
 /* -DPNG_STEPS: the decode as a job (png.h: png_begin, png_step, png_end),
@@ -661,6 +736,16 @@ int png_decode_rgb(const unsigned char *d, long n, long max_px,
 	png_end(j);
 	return r;
 }
+
+/* (after the others: a new function goes last in common, 17 Nov 2026) */
+int png_decode_raw(const unsigned char *d, long n, long max_px,
+		   int (*row)(void *ud, long y, const unsigned char *rgba),
+		   int (*row_rgb)(void *ud, long y, const unsigned char *rgb),
+		   int (*raw)(void *ud, long y, const unsigned char *frow), void *ud)
+{
+	(void) raw;
+	return png_decode_rgb(d, n, max_px, row, row_rgb, ud);
+}
 #else
 int png_decode(const unsigned char *d, long n, long max_px,
 	       int (*row)(void *ud, long y, const unsigned char *rgba), void *ud)
@@ -668,16 +753,17 @@ int png_decode(const unsigned char *d, long n, long max_px,
 	return png_decode_rgb(d, n, max_px, row, NULL, ud);
 }
 
-int png_decode_rgb(const unsigned char *d, long n, long max_px,
+int png_decode_raw(const unsigned char *d, long n, long max_px,
 		   int (*row)(void *ud, long y, const unsigned char *rgba),
-		   int (*row_rgb)(void *ud, long y, const unsigned char *rgb), void *ud)
+		   int (*row_rgb)(void *ud, long y, const unsigned char *rgb),
+		   int (*raw)(void *ud, long y, const unsigned char *frow), void *ud)
 {
 	HDR h;
 	long p = 8, y, first = 0, rbmax;
 	const unsigned char *z = NULL;
 	unsigned char *line = NULL, *full = NULL, *cur = NULL, *prev = NULL;
 	IDATS src;
-	INFLATE *zs;
+	ZS_DECL;
 	int r, i, seen_ihdr = 0, ended = 0;
 
 	if (n < 8 || memcmp(d, sig, 8) != 0)
@@ -746,20 +832,38 @@ int png_decode_rgb(const unsigned char *d, long n, long max_px,
 			return PNG_DAMAGED;
 	}
 	rbmax = row_bytes(&h, h.w);
-	zs = inflate_open(idat_get, &src);
+	ZS_OPEN();
 	line = malloc((size_t) h.w * 4);
 	cur = malloc((size_t) rbmax + 1);
 	prev = calloc((size_t) rbmax + 1, 1);	/* zeros above the first row */
-	if (zs == NULL || line == NULL || cur == NULL || prev == NULL) {
+	if (!ZS_OK() || line == NULL || cur == NULL || prev == NULL) {
 		r = PNG_MEMORY;
 		goto out;
 	}
 	r = PNG_OK;
-	if (!h.interlace) {
+	if (raw != NULL && !h.interlace && h.ctype == 2 && h.depth == 8 && !h.has_key && raw(ud, -1, NULL)) {
+		/* the rows as they are, unfiltered elsewhere */
+		for (y = 0; y < h.h; y++) {
+			long got;
+			const unsigned char *fr = ZS_ROW(cur, 1 + rbmax, &got);
+			if (fr == NULL) {
+				r = y == 0 && got == 0 ? PNG_DAMAGED : PNG_MORE;
+				break;
+			}
+			if (fr[0] > 4) {
+				r = PNG_DAMAGED;
+				break;
+			}
+			if (!raw(ud, y, fr)) {
+				r = PNG_STOPPED;
+				break;
+			}
+		}
+	} else if (!h.interlace) {
 		/* each row unpacked as it is needed: no room for the whole */
 		int rgb = row_rgb != NULL && opaque(&h);
 		for (y = 0; y < h.h; y++) {
-			long got = ended ? 0 : read_all(zs, cur, 1 + rbmax);
+			long got = ended ? 0 : ZS_READ(cur, 1 + rbmax);
 			if (got < 1 + rbmax)
 				ended = 1;	/* the rest of the picture is clear */
 			if (y == 0 && got == 0) {
@@ -802,7 +906,7 @@ int png_decode_rgb(const unsigned char *d, long n, long max_px,
 			memset(prev, 0, (size_t) rb + 1);	/* zeros above a pass's first row */
 			for (py = 0; py < ph; py++) {
 				unsigned char *o, *q, *t;
-				long got = read_all(zs, cur, 1 + rb);
+				long got = ZS_READ(cur, 1 + rb);
 				if (got == 0) {
 					ended = 1;
 					if (i == 0 && py == 0)
@@ -838,8 +942,16 @@ out:
 	free(line);
 	free(cur);
 	free(prev);
-	if (zs != NULL)
-		inflate_close(zs);
+	ZS_CLOSE();
 	return r;
+}
+
+/* (png_decode_raw where png_decode_rgb's body was, this after it: the
+   other programs' code at its places) */
+int png_decode_rgb(const unsigned char *d, long n, long max_px,
+		   int (*row)(void *ud, long y, const unsigned char *rgba),
+		   int (*row_rgb)(void *ud, long y, const unsigned char *rgb), void *ud)
+{
+	return png_decode_raw(d, n, max_px, row, row_rgb, NULL, ud);
 }
 #endif

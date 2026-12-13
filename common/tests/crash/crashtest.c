@@ -29,6 +29,8 @@
  *      routine of its, IPL 4): never landed, as the main program may be
  *      inside GEMDOS (a tester's CT60, 16 Nov 2026: the partition damaged
  *      after each crash); on to TOS, its bombs and its record, as 's'
+ *   c  16 bytes of the program's own code overwritten, then a bus error:
+ *      the report names the range and both contents (crash_program)
  *   p  no crash: STinG's way into supervisor mode. Code outside the
  *      program, with a handler of its own on vector 8 put there before
  *      the catcher, runs "or.w #0,sr" in user mode and catches the
@@ -46,6 +48,13 @@
 long nf_on = 1;		/* a test program: NatFeats always (nf.S's is 0) */
 
 static char kind;
+extern unsigned long crash_text_lo;	/* crash.c: the TEXT's start */
+
+/* never called: the code 'c' overwrites */
+__attribute__((noinline, used)) int crash_victim(int a)
+{
+	return a * 3 + (a >> 2) - 7;
+}
 
 static void put(const char *path, const char *s, long n)
 {
@@ -332,6 +341,7 @@ int main(void)
 		Supexec(ov_before);
 	}
 	crash_install("C:\\", "CrashTest", "1.0");
+	crash_program("C:\\CRASHT.PRG");
 	if (kind == 'o') {
 		char t[240];
 		Supexec(ov_hook);
@@ -358,6 +368,19 @@ int main(void)
 	crash_note("about to crash");
 	nf_debug("CRASHT crashing\n");
 	switch (kind) {
+	case 'c': {
+		static const unsigned char junk[16] = { 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF,
+							0x12, 0x34, 0x56, 0x78 };
+		static volatile long *volatile low;
+		char t[60];
+		unsigned char *v = (unsigned char *)crash_victim;
+		snprintf(t, sizeof(t), "CRASHT victim +$%06lX\n", (unsigned long)(v - (unsigned char *)crash_text_lo));
+		nf_debug(t);
+		memcpy(v, junk, sizeof(junk));
+		low = (volatile long *)0x10L;
+		*low = 0;
+		break;
+	}
 	case 'b': {
 		static volatile long *volatile low;
 		low = (volatile long *)0x10L;			/* user mode: bus error */

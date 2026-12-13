@@ -18,7 +18,11 @@
 ;   s      squarings that take 2^(23N+d0) to 2^(23N+d0*2^s); times 2^(23N+r)
 ;          that gives R^2 mod n
 ;   eal    e without its top bit, shifted up so its next bit is bit 23
-;   ecnt   number of bits of e - 1
+;   ecnt   number of bits of e - 1 (1 to 23). With bit 23 set (streamed
+;          exponents, dspmodexp.c: a DH's 320 or 2048 bits), more of the
+;          exponent follows once these bits are done, two words at a time:
+;          the next bits, the first at bit 23, then their count (1 to 23),
+;          bit 23 set again if still more follow. Without it, as before.
 ;   ti     digit holding the top bit of n
 ;   tw     that digit's value 2^((bits-1) mod 23)
 ;   n[N], x[N]
@@ -40,6 +44,7 @@ TWV	equ	$08
 N2V	equ	$09		; N + 2
 CDV	equ	$0a		; carry of a doubling
 TMPV	equ	$0b
+ECC	equ	$0c		; this chunk's count of exponent bits
 
 ; arrays, external memory (X and Y external RAM are separate on the Falcon)
 XA	equ	$0200		; x: Montgomery operand a / the running value
@@ -175,8 +180,14 @@ sq
 	move	#XA,r0
 	jsr	copyyx
 
-	; the exponent, from its second bit down
-	do	x:ECV,el
+	; the exponent, from its second bit down, a chunk of up to 23 bits at a time
+echunk
+	move	x:ECV,a
+	move	#>$7fffff,x0
+	and	x0,a
+	move	a1,x:ECC
+	nop
+	do	x:ECC,el
 	move	#XA,r0
 	move	#YB,r4
 	jsr	copyxy
@@ -199,6 +210,14 @@ enext
 	move	a1,x:EV
 	nop
 el
+	; streamed: the next chunk, from the host
+	jclr	#23,x:ECV,edone
+	jsr	rd
+	move	x0,x:EV
+	jsr	rd
+	move	x0,x:ECV
+	jmp	echunk
+edone
 	; out of Montgomery form: times 1
 	move	#XA,r1
 	move	#YO,r2

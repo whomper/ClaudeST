@@ -1926,6 +1926,13 @@ static void badge(OBJECT *tree)
 		dlg_badge(tree, dw[ndw - 1].tband);
 }
 
+/* a button's countdown (dlg_countdown, at the end of the file), reached through this one pointer, which only
+   dlg_countdown sets: an app that never calls it links none of the countdown's code or data (--gc-sections).
+   op CD_TICK: the tree's countdowns brought to now, a button drawn when its text changed (live at zero);
+   CD_WAIT: *wait the ms until one of the tree's changes its text, 0 when none counts; CD_ON: 1 when obj counts */
+enum { CD_TICK, CD_WAIT, CD_ON };
+static int (*cd_hook)(int op, OBJECT *tree, short obj, unsigned long *wait);
+
 short dlg_do(OBJECT *tree, short start, short cancel)
 {
 	short next, edit = 0, idx = 0, cont = 1, m[8];
@@ -1953,6 +1960,8 @@ short dlg_do(OBJECT *tree, short start, short cancel)
 				objc_edit(tree, edit, 0, &idx, ED_INIT);
 		}
 		lf = lf_of && edit > 0 ? lf_of(tree, edit) : 0;
+		if (cd_hook)
+			cd_hook(CD_TICK, tree, 0, 0);	/* a countdown's text, drawn when it changed; live at zero */
 #ifndef DLG_NO_LATER
 		if (sl_run && sl_tree == tree && sl_n > sl_next) {
 			/* objects queued by dlg_later: a slice of them, then a look at the mouse and keys */
@@ -1967,7 +1976,23 @@ short dlg_do(OBJECT *tree, short start, short cancel)
 		} else
 #endif
 		{
-			dlg_evnt(MU_KEYBD | MU_BUTTON, DLG_CLICKS, 1, 1, 0, m, &e);
+			unsigned long cw = 0;
+			if (cd_hook)
+				cd_hook(CD_WAIT, tree, 0, &cw);
+			if (!cw) {
+				dlg_evnt(MU_KEYBD | MU_BUTTON, DLG_CLICKS, 1, 1, 0, m, &e);
+			} else {
+				/* a button counts down: woken when its text changes (no timer asked without one). A timer
+				   of ours keeps dlg_evnt from the app's dlg_idle, so it is called here as dlg_evnt would */
+				if (dlg_idle && cw > DLG_IDLE_MS)
+					cw = DLG_IDLE_MS;
+				dlg_evnt(MU_KEYBD | MU_BUTTON | MU_TIMER, DLG_CLICKS, 1, 1, cw, m, &e);
+				if (!(e.which & (MU_KEYBD | MU_BUTTON))) {
+					if (dlg_idle)
+						dlg_idle();
+					continue;
+				}
+			}
 		}
 		if (e.which & MU_KEYBD) {
 			if (dlg_esc(e.kreturn) && !dlg_undo(e.kreturn))
@@ -1986,7 +2011,9 @@ short dlg_do(OBJECT *tree, short start, short cancel)
 #ifndef DLG_NO_LATER
 			} else if (dlg_keys && (hk = dlg_keys(tree, e.kreturn, e.kstate, edit, &want)) != 0) {
 				/* the app's own key (settings.c's focus, Space, the arrows); it says where the text cursor goes */
-				if (hk == 2 && want > 0) {
+				if (hk == 2 && want > 0 && cd_hook && cd_hook(CD_ON, tree, want, 0)) {
+					/* a button counting down: refused, as a click on it is */
+				} else if (hk == 2 && want > 0) {
 					/* the key acts on an object (Space on a button, a tick): dlg_do ends with it, as a
 					   click on it would, an EXIT button drawn selected for the caller to deselect */
 					if ((tree[want].ob_flags & EXIT) && !(tree[want].ob_state & SELECTED)) {
@@ -2026,6 +2053,12 @@ short dlg_do(OBJECT *tree, short start, short cancel)
 			} else {
 				short kr;
 				cont = form_keybd(tree, edit, next, e.kreturn, &next, &kr);
+				if (!cont && next > 0 && cd_hook && cd_hook(CD_ON, tree, next, 0)) {
+					/* Return on a default button that counts down: refused, the dialog goes on */
+					tree[next].ob_state &= ~SELECTED;
+					cont = 1;
+					next = 0;
+				}
 				if (kr && edit > 0 && !lf) {	/* a long field's text isn't objc_edit's */
 					/* a letter key types its Hebrew letter while that keyboard is on */
 					if (key_char && (kr & 0xff) == (e.kreturn & 0xff))
@@ -2039,6 +2072,8 @@ short dlg_do(OBJECT *tree, short start, short cancel)
 			if (next < 0) {
 				Bconout(2, 7);		/* outside the box: the bell, as form_do */
 				next = 0;
+			} else if (cd_hook && cd_hook(CD_ON, tree, next, 0)) {
+				next = 0;		/* a button counting down: refused, whatever the AES's form_button does */
 			} else {
 				cont = form_button(tree, next, e.breturn, &next);
 				if (!cont && lf_eye_click && lf_eye_click(tree, next, &idx, edit)) {
@@ -2292,3 +2327,137 @@ short pen_nearest(short h, short npens, short r, short g, short b, int text)
 	return best < 0 ? 1 : best;
 }
 
+/* ---------------- a countdown on a button (dlg_countdown) ----------------
+ * A button that can't be pressed until a time has passed (EChat's "Send it again" at sign-in): greyed, its text
+ * counting the seconds down, then its own text and live. The text is drawn in a buffer of ours while it counts, so
+ * the caller's strings are only read. dlg_do asks evnt_multi for a timer only while a button of its tree counts,
+ * and wakes when the text changes, not oftener. The time is tos_ms(), which dialog.c already reads. Nothing here is
+ * reached but through dlg_countdown (it sets cd_hook), and the slots are taken from the heap at its first call, so
+ * an app that never calls it pays one pointer (cd_hook) and one test of it in dlg_do. */
+#define CD_MAX 4			/* buttons counting at once, in all the dialogs */
+#define CD_TEXT 48
+
+typedef struct {
+	OBJECT *tree;			/* 0: free */
+	short obj;
+	unsigned long end;		/* tos_ms() at zero */
+	const char *fmt, *plain;
+	char text[CD_TEXT];
+} CDSLOT;
+
+static CDSLOT *cd;			/* CD_MAX of them, from the first dlg_countdown */
+
+/* slot k brought to time now: 1 when the button's text or state changed */
+static int cd_set(short k, unsigned long now)
+{
+	OBJECT *o = &cd[k].tree[cd[k].obj];
+	long left = (long)(cd[k].end - now);
+	unsigned secs;
+	char t[CD_TEXT];
+	if (left <= 0) {
+		o->ob_spec = (long)cd[k].plain;
+		o->ob_state &= ~(DISABLED | SELECTED);
+		cd[k].tree = 0;
+		return 1;
+	}
+	secs = (unsigned)((left + 999) / 1000);
+	snprintf(t, sizeof(t), cd[k].fmt, secs / 60, secs % 60);
+	o->ob_state |= DISABLED;
+	if (o->ob_spec == (long)cd[k].text && !strcmp(t, cd[k].text))
+		return 0;
+	strcpy(cd[k].text, t);
+	o->ob_spec = (long)cd[k].text;
+	return 1;
+}
+
+/* a slot whose button no longer shows its text is let go, never written: the tree was freed (and its memory
+   perhaps another tree's now) or the app set the button itself. While a slot counts, ob_spec is its text. */
+static int cd_live(short k)
+{
+	if (cd[k].tree && cd[k].tree[cd[k].obj].ob_spec != (long)cd[k].text)
+		cd[k].tree = 0;
+	return cd[k].tree != 0;
+}
+
+static short cd_find(OBJECT *tree, short obj)
+{
+	short k;
+	for (k = 0; k < CD_MAX; k++)
+		if (cd[k].tree == tree && cd[k].obj == obj && cd_live(k))
+			return k;
+	return -1;
+}
+
+/* dlg_do's cd_hook */
+static int cd_op(int op, OBJECT *tree, short obj, unsigned long *wait)
+{
+	unsigned long now, w;
+	short k, o;
+	if (op == CD_ON)
+		return obj > 0 && cd_find(tree, obj) >= 0;
+	now = tos_ms();
+	if (op == CD_WAIT)
+		*wait = 0;
+	for (k = 0; k < CD_MAX; k++) {
+		if (cd[k].tree != tree || !cd_live(k))
+			continue;
+		if (op == CD_TICK) {
+			o = cd[k].obj;
+			if (cd_set(k, now))
+				dlg_draw(tree, o);
+		} else {
+			/* the ms until its text changes (1 at least) */
+			long left = (long)(cd[k].end - now);
+			w = left <= 0 ? 1 : left % 1000 ? (unsigned long)(left % 1000) : 1000;
+			if (!*wait || w < *wait)
+				*wait = w;
+		}
+	}
+	return 0;
+}
+
+int dlg_countdown(OBJECT *tree, short obj, unsigned seconds, const char *fmt, const char *plain)
+{
+	unsigned long now = tos_ms();
+	short k;
+	if (!cd && (cd = calloc(CD_MAX, sizeof(*cd))) == 0) {
+		if (seconds)
+			return 0;		/* no memory: the button as it was */
+		tree[obj].ob_spec = (long)plain;
+		tree[obj].ob_state &= ~DISABLED;
+		return 1;
+	}
+	cd_hook = cd_op;
+	k = cd_find(tree, obj);
+	if (k < 0 && seconds) {
+		for (k = 0; k < CD_MAX && cd_live(k); k++)
+			;
+		if (k == CD_MAX)
+			return 0;
+	}
+	if (k < 0) {			/* none counting: the plain text, live */
+		tree[obj].ob_spec = (long)plain;
+		tree[obj].ob_state &= ~DISABLED;
+		return 1;
+	}
+	cd[k].tree = tree;
+	cd[k].obj = obj;
+	cd[k].fmt = fmt;
+	cd[k].plain = plain;
+	cd[k].text[0] = 0;
+	cd[k].end = now + seconds * 1000UL;
+	cd_set(k, now);
+	return 1;
+}
+
+unsigned dlg_countdown_left(OBJECT *tree, short obj)
+{
+	short k;
+	unsigned long now = tos_ms();
+	if (!cd || (k = cd_find(tree, obj)) < 0)
+		return 0;
+	cd_set(k, now);
+	if (!cd[k].tree)
+		return 0;
+	return (unsigned)(((long)(cd[k].end - now) + 999) / 1000);
+}

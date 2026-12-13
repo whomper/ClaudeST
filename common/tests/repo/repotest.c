@@ -28,11 +28,21 @@ static void ent(const REPO_ENT *e, void *u)
 {
 	(void)u;
 	printf("E %s|%d|%ld|%ld|%d|%d|%ld\n", e->name, e->dir, e->id, e->ver, e->pages, e->locked, e->size);
+	if (e->added != CT_NONE || e->state || e->word)
+		printf("X %s|%ld|%d|%d\n", e->name, e->added == CT_NONE ? -1L : (long)e->added, e->state, e->word);
+}
+static void trash(const REPO_TRASH *t, void *u)
+{
+	(void)u;
+	printf("T %s|%ld|%ld|%ld|%d|%ld|%s\n", t->name, t->id, t->ver, t->when == CT_NONE ? -1L : (long)t->when,
+	       t->pages, t->size, t->path);
 }
 static void hit(const REPO_HIT *h, void *u)
 {
 	(void)u;
 	printf("H %ld %ld %d %d %s\n", h->id, h->ver, h->pages, h->hit, h->path);
+	if (h->snip[0])
+		printf("S %s\n", h->snip);
 }
 static void work(long done, long of)
 {
@@ -108,6 +118,37 @@ int main(int argc, char **argv)
 				snprintf(words + strlen(words), sizeof(words) - strlen(words), "%s%s", j > 4 ? " " : "", w[j]);
 			rc = repo_search(r, w[1], words, atoi(w[2]), atoi(w[3]), hit, 0, &total);
 			printf("search %d total %ld %s\n", rc, total, r->err);
+		} else if (!strcmp(w[0], "find") && n >= 6) {	/* find DIR BY DESC FROM COUNT [words...] */
+			char words[600] = "";
+			long ready = 0;
+			int j;
+			for (j = 6; j < n; j++)
+				snprintf(words + strlen(words), sizeof(words) - strlen(words), "%s%s", j > 6 ? " " : "", w[j]);
+			rc = repo_find_title(r, w[1], words, atoi(w[2]), atoi(w[3]), atoi(w[4]), atoi(w[5]), ent, 0, &total,
+					     &ready);
+			printf("find %d total %ld ready %ld %s\n", rc, total, ready, r->err);
+		} else if (!strcmp(w[0], "recent") && n >= 3) {
+			rc = repo_recent(r, atoi(w[1]), atoi(w[2]), ent, 0, &total);
+			printf("recent %d total %ld %s\n", rc, total, r->err);
+		} else if (!strcmp(w[0], "trash") && n >= 3) {
+			rc = repo_trash_list(r, atoi(w[1]), atoi(w[2]), trash, 0, &total);
+			printf("trash %d total %ld %s\n", rc, total, r->err);
+		} else if (!strcmp(w[0], "restore") && n >= 2) {
+			char where[300] = "";
+			rc = repo_trash_restore(r, w[1], where, sizeof(where), &id, &ver);
+			printf("restore %d %ld %ld %s %s\n", rc, id, ver, where[0] ? where : "-", r->err);
+		} else if (!strcmp(w[0], "empty")) {
+			rc = repo_trash_empty(r, &total);
+			printf("empty %d %ld %s\n", rc, total, r->err);
+		} else if (!strcmp(w[0], "later") && n >= 2) {
+			rc = repo_prepare_later(r, w[1]);
+			printf("later %d %s\n", rc, r->err);
+		} else if (!strcmp(w[0], "delete") && n >= 3) {
+			rc = repo_delete(r, w[1], atoi(w[2]));
+			printf("delete %d %s\n", rc, r->err);
+		} else if (!strcmp(w[0], "rename") && n >= 3) {
+			rc = repo_rename(r, w[1], w[2]);
+			printf("rename %d %s\n", rc, r->err);
 		} else if (!strcmp(w[0], "variant") && n >= 2) {
 			const char *opt[8];
 			int k = 0;

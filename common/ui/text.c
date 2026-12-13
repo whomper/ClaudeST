@@ -1731,6 +1731,14 @@ int text_fx_fast(short fx, short mode)
 void text_fx(short h, short x, short y, const char *s, long n, short fx, short colour)
 {
 	short tw = (short)(n * cw);
+	if ((fx & 1) && text_self_or_bad()) {
+		/* where the copy below goes wrong (TOS 3.06's VDI on a TT): the
+		   text struck again a pixel to the right, transparent, the same
+		   pixels, clipped by the VDI (the column just left of the clip
+		   comes into its first by itself) */
+		text_bold_strike(h, x, y, s, n);
+		fx &= ~1;
+	}
 	if (fx & 1) {
 		/* bold: the text's box ORed onto itself a pixel to the right,
 		   cut to the clip by hand (the VDI clips raster copies too, TOS's
@@ -1783,4 +1791,25 @@ void text_fx(short h, short x, short y, const char *s, long n, short fx, short c
 		vsl_type(h, 1);
 		v_pline(h, 2, p);
 	}
+}
+
+/* vro_cpyfm S_OR_D of a box onto itself a pixel to the right, text_fx's
+   bold, goes wrong under TOS 3.06's own VDI on a TT: where the box ends
+   in the middle of a 16-pixel word its last letter comes out as a grey
+   dotted pattern (tests/about on TT:mono, the "y" of "Created by";
+   tests/text's text_fx "Index"). TOS 1.04 on an ST, TOS 4.04 on a
+   Falcon and EmuTOS on a TT draw it right; NVDI never takes the copy.
+   Known by the machine (_MCH 2, a TT, whose own TOS is 3.0x), not
+   EmuTOS ('ETOS' in the OS header) and no NVDI cookie. Asked once */
+int text_self_or_bad(void)
+{
+	static signed char bad = -1;
+
+	if (bad < 0) {
+		Supexec(sup_os);
+		bad = (signed char)((get_cookie(0x5F4D4348L) >> 16) == 2 &&	/* '_MCH': a TT */
+				    os_magic != 0x45544F53L &&			/* 'ETOS' */
+				    !get_cookie(0x4E564449L));			/* 'NVDI' */
+	}
+	return bad;
 }

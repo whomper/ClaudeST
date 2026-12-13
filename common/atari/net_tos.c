@@ -17,6 +17,7 @@
 #include "../src/plat.h"
 #include "dns.h"
 #include "conn.h"		/* conn_stop: Esc while connecting */
+#include "netudp.h"
 
 #define MAXCONN 4		/* e.g. FTP: the control connection, one for data */
 
@@ -443,13 +444,21 @@ int net_open(const char *host, unsigned short port, char *err, int errlen)
 		}
 		conns[slot].mintnet = 1;
 		conns[slot].h = (short)fd;
+		net_sendbuf_got = 0;		/* (MiNTnet's sockets size their own) */
 	} else {
 		/* the output buffer the app asked for; when STinG's pool (its
 		   ALLOCMEM) hasn't that much, the 4 KB it always had */
 		short ob = net_sendbuf > 4096 && net_sendbuf <= 32000 ? (short)net_sendbuf : 4096;
 		short cn = sting_open_buf(ip, port, ob), r, s;
-		if (cn == E_NOMEM && ob > 4096)
+		if (cn == E_NOMEM && ob > 16384) {	/* (less, as STinG's pool has: 16 KB, then 4) */
+			ob = 16384;
+			cn = sting_open_buf(ip, port, ob);
+		}
+		if (cn == E_NOMEM && ob > 4096) {
 			cn = sting_open_buf(ip, port, 4096);
+			ob = 4096;
+		}
+		net_sendbuf_got = ob;
 		if (cn < 0) {
 			snprintf(err, errlen, "%s", sting_error(cn));
 			return -1;
@@ -588,4 +597,111 @@ long net_avail(int slot)
 			return 0;
 		return n < 0 ? -1 : n;
 	}
+}
+
+/* ---- a UDP endpoint (netudp.h): MiNTnet's connected socket, else STinG's
+   UDP connection; a datagram each read */
+#define MAXUDP 2
+#define Fgetsockname(h, a, l) trap1_wwll(0x16d, (h), (long)(a), (long)(l))
+
+static struct {
+	short used, mintnet, h;
+	unsigned short port;
+} udps[MAXUDP];
+
+int net_udp_open(const char *host, unsigned short port, char *err, int errlen)
+{
+	u32 ip;
+	short u;
+	for (u = 0; u < MAXUDP && udps[u].used; u++)
+		;
+	if (u == MAXUDP) {
+		snprintf(err, errlen, "too many UDP endpoints");
+		return -1;
+	}
+	if (!have_sting && !have_mintnet) {
+		snprintf(err, errlen, "no TCP/IP stack (load STinG or run MiNT)");
+		return -1;
+	}
+	if (!resolve(host, &ip)) {
+		snprintf(err, errlen, "can't find %s", host);
+		return -1;
+	}
+	if (have_mintnet) {
+		struct sockaddr_in_ sa;
+		long fd = Fsocket(2, 2, 0), len = sizeof(sa);	/* AF_INET, SOCK_DGRAM */
+		if (fd < 0) {
+			snprintf(err, errlen, "no UDP socket (%ld)", fd);
+			return -1;
+		}
+		memset(&sa, 0, sizeof(sa));
+		sa.family = 2;
+		sa.port = port;
+		sa.addr = ip;
+		/* (connected: only the far end's datagrams come, and the kernel
+		   gives this end its port) */
+		if (Fconnect((short)fd, &sa, sizeof(sa)) < 0) {
+			Fclose((short)fd);
+			snprintf(err, errlen, "UDP to %s:%u refused", host, port);
+			return -1;
+		}
+		memset(&sa, 0, sizeof(sa));
+		udps[u].port = Fgetsockname((short)fd, &sa, &len) >= 0 ? sa.port : 0;
+		udps[u].mintnet = 1;
+		udps[u].h = (short)fd;
+	} else {
+		short cn = sting_udp_open(ip, port);
+		if (cn < 0) {
+			snprintf(err, errlen, "%s", sting_error(cn));
+			return -1;
+		}
+		udps[u].port = sting_udp_port(cn);
+		udps[u].mintnet = 0;
+		udps[u].h = cn;
+	}
+	udps[u].used = 1;
+	return u;
+}
+
+unsigned short net_udp_port(int u)
+{
+	return u >= 0 && u < MAXUDP && udps[u].used ? udps[u].port : 0;
+}
+
+long net_udp_recv(int u, void *buf, long max)
+{
+	if (u < 0 || u >= MAXUDP || !udps[u].used)
+		return -1;
+	if (udps[u].mintnet) {
+		long avail = 0, r;
+		if (Fcntl(udps[u].h, &avail, FIONREAD) < 0)
+			return -1;
+		if (avail <= 0)
+			return 0;
+		r = Fread(udps[u].h, max, buf);	/* (a datagram a read) */
+		return r < 0 ? 0 : r;
+	} else {
+		short n = sting_udp_recv(udps[u].h, (char *)buf, (short)(max > 30000 ? 30000 : max));
+		return n < 0 ? 0 : n;
+	}
+}
+
+long net_udp_send(int u, const void *buf, long n)
+{
+	if (u < 0 || u >= MAXUDP || !udps[u].used || n < 0 || n > 1472)
+		return -1;
+	if (udps[u].mintnet)
+		return Fwrite(udps[u].h, n, buf) == n ? n : -1;
+	return sting_udp_send(udps[u].h, (const char *)buf, (short)n) < 0 ? -1 : n;
+}
+
+void net_udp_close(int u)
+{
+	if (u < 0 || u >= MAXUDP || !udps[u].used)
+		return;
+	if (udps[u].mintnet)
+		Fclose(udps[u].h);
+	else
+		sting_udp_close(udps[u].h);
+	udps[u].used = 0;
 }

@@ -50,6 +50,7 @@ void pf_entropy(unsigned char *buf, int n) { memset(buf, 0, (size_t)n); }
 long net_write(int h, const void *buf, long n) { (void)h; (void)buf; (void)n; return -1; }
 long net_read(int h, void *buf, long max) { (void)h; (void)buf; (void)max; return -1; }
 void (*pf_idle)(void);
+int conn_flowing;	/* conn.c's, which TLS.OVL 1.25 is handed */
 void conn_log(const char *who, const char *dir, const char *text, long n)
 {
 	char b[200];
