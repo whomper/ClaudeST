@@ -5515,8 +5515,9 @@ static void set_divider_watch(void)
 }
 
 /* the window's visible rectangles while the divider is dragged, as
-   x1 y1 x2 y2, read once the drag has the screen update lock (nothing
-   can move over the window while it holds it) */
+   x1 y1 x2 y2, read again at each step of the drag (under the screen
+   update lock: an AES may still let another program top its window over
+   ClaudeST's meanwhile) */
 #define DRAG_RECTS 32
 static short drag_r[DRAG_RECTS][4], drag_nr;
 
@@ -5579,7 +5580,6 @@ static void drag_divider(void)
 	wind_update(BEG_UPDATE);
 	wind_update(3);
 	graf_mouse(FLAT_HAND, 0);
-	drag_rects();
 	clipr[0] = wx;
 	clipr[1] = wy;
 	clipr[2] = wx + ww - 1;
@@ -5592,6 +5592,7 @@ static void drag_divider(void)
 		x = mx < minx ? minx : mx > maxx ? maxx : mx;
 		if (x != last) {
 			graf_mouse(M_OFF, 0);
+			drag_rects();
 			if (last >= 0)
 				xor_divider(last);
 			xor_divider(x);
@@ -5601,6 +5602,7 @@ static void drag_divider(void)
 		evnt_multi_(MU_TIMER, 0, 0, 0, 10, m, &e);
 	} while (mb & 1);
 	graf_mouse(M_OFF, 0);
+	drag_rects();
 	xor_divider(last);
 	graf_mouse(M_ON, 0);
 	vswr_mode(vh, 2);
