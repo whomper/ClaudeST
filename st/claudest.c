@@ -2020,17 +2020,36 @@ static void draw_text(short from_row)
 		fill(px, y, px + pw - 1, wy + wh - input_h - 1, 0);
 }
 
+/* the screen update lock taken, and 1 when the window is wholly in view
+   (its first rectangle all of it, on the screen): the caller may then copy
+   its pixels and calls wind_update(END_UPDATE) after. 0, the lock given
+   back, when anything lies over it. Checked inside the lock: under a
+   multitasking AES another program's window can come over it between a
+   check made before and the copy (the AERA Orchestrator's audit, 13 Dec
+   2026) */
+static short whole_in_view(void)
+{
+	short r[4];
+
+	wind_update(BEG_UPDATE);
+	wind_get(win, WF_FIRSTXYWH, &r[0], &r[1], &r[2], &r[3]);
+	if (r[0] != wx || r[1] != wy || r[2] != ww || r[3] != wh ||
+	    wx < 0 || wy < 0 || wx + ww > scr_w || wy + wh > scr_h) {
+		wind_update(END_UPDATE);
+		return 0;
+	}
+	return 1;
+}
+
 /* move the text area up by n lines on screen (down for n < 0), if the
    window is fully visible */
 static short blit_scroll(short n)
 {
-	short r[4], pxy[8], k = n < 0 ? -n : n;
+	short pxy[8], k = n < 0 ? -n : n;
 
 	if (n == 0 || k >= rows)
 		return 0;
-	wind_get(win, WF_FIRSTXYWH, &r[0], &r[1], &r[2], &r[3]);
-	if (r[0] != wx || r[1] != wy || r[2] != ww || r[3] != wh ||
-	    wx < 0 || wy < 0 || wx + ww > scr_w || wy + wh > scr_h)
+	if (!whole_in_view())
 		return 0;
 	pxy[0] = px;
 	pxy[1] = ty + (n > 0 ? k * ch : 0);
@@ -2040,7 +2059,6 @@ static short blit_scroll(short n)
 	pxy[5] = ty + (n > 0 ? 0 : k * ch);
 	pxy[6] = px + pw - 1;
 	pxy[7] = pxy[5] + (rows - k) * ch - 1;
-	wind_update(BEG_UPDATE);
 	graf_mouse(M_OFF, 0);
 	text_noclip(vh);
 	scr_rows(vh, pxy);	/* by the CPU on TOS's own screen, else vro_cpyfm */
@@ -4830,13 +4848,11 @@ static void redraw_item_row(short i)
    text's; 0 when they can't be (covered, or more than the rows shown) */
 static short list_blit(short n)
 {
-	short r[4], pxy[8], k = n < 0 ? -n : n, y0 = list_y + row_h - 2;
+	short pxy[8], k = n < 0 ? -n : n, y0 = list_y + row_h - 2;
 
 	if (n == 0 || k >= list_rows)
 		return 0;
-	wind_get(win, WF_FIRSTXYWH, &r[0], &r[1], &r[2], &r[3]);
-	if (r[0] != wx || r[1] != wy || r[2] != ww || r[3] != wh ||
-	    wx < 0 || wy < 0 || wx + ww > scr_w || wy + wh > scr_h)
+	if (!whole_in_view())
 		return 0;
 	pxy[0] = pxy[4] = wx;
 	pxy[2] = pxy[6] = lbar.r.x - 1;
@@ -4844,7 +4860,6 @@ static short list_blit(short n)
 	pxy[3] = pxy[1] + (list_rows - k) * row_h - 1;
 	pxy[5] = y0 + (n > 0 ? 0 : k * row_h);
 	pxy[7] = pxy[5] + (list_rows - k) * row_h - 1;
-	wind_update(BEG_UPDATE);
 	graf_mouse(M_OFF, 0);
 	text_noclip(vh);
 	scr_rows(vh, pxy);	/* by the CPU on TOS's own screen, else vro_cpyfm */
@@ -5499,17 +5514,58 @@ static void set_divider_watch(void)
 		evnt_set_m1(over_divider, divider_x() - 2, wy, 5, wh);
 }
 
+/* the window's visible rectangles while the divider is dragged, as
+   x1 y1 x2 y2, read once the drag has the screen update lock (nothing
+   can move over the window while it holds it) */
+#define DRAG_RECTS 32
+static short drag_r[DRAG_RECTS][4], drag_nr;
+
+static void drag_rects(void)
+{
+	short r[4];
+
+	drag_nr = 0;
+	wind_get(win, WF_FIRSTXYWH, &r[0], &r[1], &r[2], &r[3]);
+	while (r[2] > 0 && r[3] > 0 && drag_nr < DRAG_RECTS) {
+		short x1 = r[0] > wx ? r[0] : wx, y1 = r[1] > wy ? r[1] : wy;
+		short x2 = r[0] + r[2] < wx + ww ? r[0] + r[2] : wx + ww;
+		short y2 = r[1] + r[3] < wy + wh ? r[1] + r[3] : wy + wh;
+		if (x1 < 0)
+			x1 = 0;
+		if (y1 < 0)
+			y1 = 0;
+		if (x2 > scr_w)
+			x2 = scr_w;
+		if (y2 > scr_h)
+			y2 = scr_h;
+		if (x2 > x1 && y2 > y1) {
+			drag_r[drag_nr][0] = x1;
+			drag_r[drag_nr][1] = y1;
+			drag_r[drag_nr][2] = x2 - 1;
+			drag_r[drag_nr][3] = y2 - 1;
+			drag_nr++;
+		}
+		wind_get(win, WF_NEXTXYWH, &r[0], &r[1], &r[2], &r[3]);
+	}
+}
+
 /* the divider's two columns turned over (common scr_xor: by the CPU on
    TOS's own screen, else the VDI's XOR fill, the same pixels as the two
-   XOR lines before), cut to the window by text_clip */
+   XOR lines before), in each of the window's visible rectangles only:
+   under a multitasking AES another program's window can lie over part
+   of ClaudeST's (the AERA Orchestrator's audit, 13 Dec 2026) */
 static void xor_divider(short x)
 {
-	short p[4];
-	p[0] = x;
-	p[1] = wy;
-	p[2] = x + 1;
-	p[3] = wy + wh - 1;
-	scr_xor(vh, p);
+	short i, p[4];
+
+	for (i = 0; i < drag_nr; i++) {
+		p[0] = x > drag_r[i][0] ? x : drag_r[i][0];
+		p[1] = drag_r[i][1];
+		p[2] = x + 1 < drag_r[i][2] ? x + 1 : drag_r[i][2];
+		p[3] = drag_r[i][3];
+		if (p[0] <= p[2])
+			scr_xor(vh, p);
+	}
 }
 
 static void on_resize(void);
@@ -5523,6 +5579,7 @@ static void drag_divider(void)
 	wind_update(BEG_UPDATE);
 	wind_update(3);
 	graf_mouse(FLAT_HAND, 0);
+	drag_rects();
 	clipr[0] = wx;
 	clipr[1] = wy;
 	clipr[2] = wx + ww - 1;
