@@ -1048,7 +1048,8 @@ static short text_bidi(short x, short y, const char *s, short n, short fx, short
 static short tos_pen[10] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
 
 /* grey text (a date heading, a tool step, the reply box's hint,
-   "(empty)", a notice): TOS's dark grey where the screen has it; with too
+   "(empty)", a notice): the family's P_DIM where the screen has 16 colours
+   or more (the nearest of its pens, its own on 256: EChat's too); with too
    few colours, the text thinned to a dark grey (GREY_FX), never the
    VDI's dotted "light" text, which is hard to read (29 Oct 2026; the chat
    and the reply box since 14 Dec 2026, and mono's dark grey for the
@@ -1290,7 +1291,7 @@ static short grey_fx(void)
 
 static short grey_pen(void)
 {
-	return ncolors >= 16 ? tos_pen[9] : 1;
+	return ncolors >= 16 ? pen[P_DIM] : 1;	/* the family's grey for notes and dates (common's theme.c) */
 }
 
 #define RICH (ncolors >= 256)
