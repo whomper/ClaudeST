@@ -4129,8 +4129,13 @@ static void own_open(const char *name, short head, void (*place)(void), void (*p
 	place();
 	wind_update(BEG_UPDATE);
 	wind_update(3);		/* BEG_MCTRL */
-	form_dial(FMD_START, dlg_x, dlg_y, dlg_w + 3, dlg_h + 3);
+	/* FMD_START only where own_close's FMD_FINISH follows: with the
+	   screen under it saved and put back, neither (MyAES keeps the area
+	   from START to FINISH as ours, and our later drawing showed over
+	   other windows: common's dialog.c, 14 Dec 2026) */
 	own_under = dlg_under(dlg_x, dlg_y, dlg_w, dlg_h);
+	if (!own_under)
+		form_dial(FMD_START, dlg_x, dlg_y, dlg_w + 3, dlg_h + 3);
 	graf_mouse(M_OFF, 0);
 	own_gem();
 	own_clipr[0] = 0;
@@ -5372,7 +5377,6 @@ static void show_tip(short mx, const char *t, short ty)
 		tip_y = ty - tip_h - 3;
 	top = tip_y;
 	wind_update(BEG_UPDATE);
-	form_dial(FMD_START, tip_x, top, tip_w + 3, tip_h + 3);
 	graf_mouse(M_OFF, 0);
 	clipr[0] = 0;
 	clipr[1] = 0;
@@ -5394,6 +5398,9 @@ static void show_tip(short mx, const char *t, short ty)
 		tip_under.fd_addr = tip_mem;
 		if (tip_mem)
 			tip_copy(0);
+		else	/* hide_tip's FMD_FINISH follows only this way (see
+			   own_open) */
+			form_dial(FMD_START, tip_x, top, tip_w + 3, tip_h + 3);
 	}
 	vswr_mode(vh, 1);
 	fill(tip_x + 2, top + 2, tip_x + tip_w + 1, top + tip_h + 1, 1);	/* shadow */
