@@ -194,7 +194,8 @@ static short run(short x, short y, short alt_y, const char *const *lab, short n)
 	wind_update(BEG_UPDATE);
 	wind_update(3);			/* BEG_MCTRL: we own the mouse */
 	under = dlg_under(x, y, pw + 3, bh + 3);	/* put back, not redrawn */
-	form_dial(FMD_START, x, y, pw + 3, bh + 3);
+	if (!under)		/* START only with its FINISH: MyAES keeps the area its caller's until then */
+		form_dial(FMD_START, x, y, pw + 3, bh + 3);
 	graf_mouse(M_OFF, 0);
 	clipr[0] = 0;
 	clipr[1] = 0;

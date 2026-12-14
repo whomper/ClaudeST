@@ -1317,7 +1317,8 @@ static void box_run(void (*draw)(int framed), const char *name)
 	}
 	graf_mouse(M_ON, 0);
 	under = dlg_under(dx, dy, dw + 3, dh + 3);	/* put back, not redrawn */
-	form_dial(FMD_START, dx, dy, dw + 3, dh + 3);
+	if (!under)	/* START only with its FINISH: MyAES keeps the area its caller's until then */
+		form_dial(FMD_START, dx, dy, dw + 3, dh + 3);
 	graf_mouse(M_OFF, 0);
 	clip_screen();
 	draw(1);

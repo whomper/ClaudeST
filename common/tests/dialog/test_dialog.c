@@ -1481,7 +1481,7 @@ int main(void)
 		static const STEP s[] = { KEY(KEY_UNDO), END };
 		script = s;
 		r = dlg_modal(tree, 0, -1);
-		check(r == -1 && dial_start == 1 && dial_finish == 0 && blits == 2, "dlg_modal, cancel -1: Undo gives -1, the dialog put away (the screen put back)");
+		check(r == -1 && dial_start == 0 && dial_finish == 0 && blits == 2, "dlg_modal, cancel -1: Undo gives -1, the dialog put away (the screen put back)");
 		check(!(tree[OK].ob_state & SELECTED) && !(tree[CANCEL].ob_state & SELECTED), "... no object changed");
 		tidy("dlg_modal cancel -1");
 	}
@@ -1613,7 +1613,7 @@ int main(void)
 		script = s;
 		r = dlg_modal(tree, 0, CANCEL);
 		check(r == ROW, "dlg_modal: the object without the double-click bit");
-		check(dial_start == 1 && dial_finish == 0 && blits == 2, "dlg_modal: form_dial START, the screen saved and put back: no FINISH, no redraw (the guidelines' Speed)");
+		check(dial_start == 0 && dial_finish == 0 && blits == 2, "dlg_modal: the screen saved and put back: no form_dial START or FINISH (paired or neither: MyAES keeps a START's area until its FINISH), no redraw (the guidelines' Speed)");
 		tidy("dlg_modal");
 	}
 
@@ -1762,7 +1762,7 @@ int main(void)
 		static const STEP s[] = { KEY(KEY_RETURN), END };
 		script = s;
 		r = dlg_modal(tree, 0, CANCEL);
-		check(r == OK && dial_start == 1 && dial_finish == 0 && blits == 2, "no window to be had: over the screen, as on TOS");
+		check(r == OK && dial_start == 0 && dial_finish == 0 && blits == 2, "no window to be had: over the screen, as on TOS");
 		tidy("no window");
 	}
 
@@ -1822,7 +1822,7 @@ int main(void)
 		script = s;
 		dlg_band(TITLE);
 		dlg_open(tree, &x, &y, &w, &h);
-		check(!(tree[TITLE].ob_flags & HIDETREE) && tree[ROOT].ob_height == 160 && dial_start == 1,
+		check(!(tree[TITLE].ob_flags & HIDETREE) && tree[ROOT].ob_height == 160 && dial_start == 0,
 		      "dlg_band on TOS: nothing changes");
 		r = dlg_do(tree, 0, CANCEL);
 		dlg_close();
