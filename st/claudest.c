@@ -1026,6 +1026,14 @@ static short text_bidi(short x, short y, const char *s, short n, short fx, short
  * others' pictures set them, whatever the VDI's table says */
 static short tos_pen[10] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
 
+/* grey text (a tool step, the reply box's hint, "(empty)", a notice), as
+   the list's date headings: TOS's dark grey where the screen has it; with
+   too few colours, underlined. Never the dotted "light" text, which is
+   hard to read (29 Oct 2026; the chat and the reply box too since 14 Dec
+   2026, decided that day) */
+static short grey_fx(void);
+static short grey_pen(void);
+
 static void pens_init(void)
 {
 	static const short tos[10][3] = {
@@ -1253,6 +1261,16 @@ static const THEME_ROLE cst_roles[NPEN - P_BASE] = {
 	{ { 930, 420, 110 }, { 1000, 0, 0 }, 0, 0 },	/* orange */
 	{ { 860, 160, 130 }, { 1000, 0, 0 }, 0, 0 },	/* red */
 };
+static short grey_fx(void)
+{
+	return ncolors >= 16 ? 0 : HEAD_FX;
+}
+
+static short grey_pen(void)
+{
+	return ncolors >= 16 ? tos_pen[9] : 1;
+}
+
 #define RICH (ncolors >= 256)
 
 static short copper(void)	/* the copper where the screen has colour, else the accent */
@@ -1663,10 +1681,7 @@ static void draw_sidebar(void)
 			   grey where the screen has it; with too few colours, not
 			   the dotted "light" text, which is hard to read
 			   (29 Oct 2026) */
-			if (ncolors >= 16)
-				text(x, y + (row_h - ch) / 2 - 1, it->label, n, 0, tos_pen[9]);
-			else
-				text(x, y + (row_h - ch) / 2 - 1, it->label, n, HEAD_FX, 1);
+			text(x, y + (row_h - ch) / 2 - 1, it->label, n, grey_fx(), grey_pen());
 			continue;
 		}
 		{
@@ -1738,7 +1753,7 @@ static void draw_sidebar(void)
 		if (n > lmaxc)
 			n = lmaxc;
 		y = list_y + row_h;
-		text(x, y + (row_h - ch) / 2 - 1, e, n, 2, 1);
+		text(x, y + (row_h - ch) / 2 - 1, e, n, grey_fx(), grey_pen());
 	}
 
 	/* what of the bar and the status the clip holds: a row drawn alone
@@ -1837,7 +1852,7 @@ static void draw_title(void)
 		const char *t = notice[0] && !list_loading ? notice : busy && !drop_old ? "thinking..." : 0;
 		short tl = t ? strlen(t) : 0;
 		if (t && tl <= maxc - n - 1)	/* whole, or not at all */
-			text(xr - (tl + 1) * cw, ty0, t, tl, 2, 1);
+			text(xr - (tl + 1) * cw, ty0, t, tl, grey_fx(), grey_pen());
 	}
 	line(px, wy + title_h, px + pw - 1, wy + title_h, 1);
 }
@@ -1893,9 +1908,10 @@ static void draw_row(short r, short li, short y, short col)
 		x = tx + (cols - 3) * cw - vis * cw;
 	}
 	{
-		short fx = (l->kind & L_TYPE) == L_BOLD ? 1 : (l->kind & L_TYPE) == L_GREY ? 2 : 0;
+		short grey = (l->kind & L_TYPE) == L_GREY;
+		short fx = (l->kind & L_TYPE) == L_BOLD ? 1 : grey ? grey_fx() : 0;
 		short rtl = (l->kind & L_RTL) != 0;
-		short colour = (l->kind & L_TYPE) == L_CODE ? code_colour() : 1;
+		short colour = (l->kind & L_TYPE) == L_CODE ? code_colour() : grey ? grey_pen() : 1;
 		const char *t = tb + l->off;
 		short n = l->len, i, k, inl = (l->kind & L_INL) != 0;
 		static char plain[BIDI_MAX];
@@ -2265,7 +2281,7 @@ static void draw_input(void)
 		short n = strlen(ph);
 		if (n > avail)
 			n = avail;
-		text(tx0 + pl * cw, tyy, ph, n, 2, 1);
+		text(tx0 + pl * cw, tyy, ph, n, grey_fx(), grey_pen());
 		fill(tx0 + pl * cw, tyy, tx0 + pl * cw + 1, tyy + ch - 1, 1);
 	} else {
 		edit_draw(input, inlen, in_cur, &in_start, tx0 + pl * cw, tyy,
