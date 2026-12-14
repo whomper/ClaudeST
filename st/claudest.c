@@ -156,7 +156,7 @@ static short status_y;
 #define MK_HEADER 0x10
 #define MK_BOLD   0x11
 #define MK_GREY   0x12		/* a tool step, in grey as on claude.ai */
-#define HEAD_FX   8		/* a date heading with too few colours for grey: underlined */
+#define GREY_FX   0x40	/* not the VDI's: text() thins it to a dark grey (grey_fx) */
 #define MK_CODE   0x13		/* a line of a code block, in blue */
 #define MK_INL    0x14		/* starts or ends inline code, in red */
 
@@ -960,7 +960,28 @@ static void heb_runs(short x, short y, const char *s, short n)
    (text_bold_strike); the guidelines' Speed, text */
 static void text(short x, short y, const char *s, short n, short fx, short color)
 {
-	short fast = color == 1 && text_fx_fast(fx, 1), bold = fx & 1;
+	short thin = fx & GREY_FX, fast, bold;
+	fx &= ~GREY_FX;
+	fast = color == 1 && text_fx_fast(fx, 1);
+	bold = fx & 1;
+	if (thin && n > 0) {
+		/* a dark grey with only black and white: the text drawn, then
+		   one pixel in four of its cells turned white (the VDI's fill
+		   pattern 3, white, transparent: the ground is white already) */
+		short p[4];
+		text(x, y, s, n, fx, color);
+		p[0] = x;
+		p[1] = y;
+		p[2] = x + n * cw - 1;
+		p[3] = y + ch - 1;
+		vswr_mode(vh, 2);
+		vsf_interior(vh, 2);	/* FIS_PATTERN */
+		vsf_style(vh, 2);
+		vsf_color(vh, 0);
+		vr_recfl(vh, p);
+		vsf_interior(vh, 1);
+		return;
+	}
 	vst_effects(vh, fx & ~1);
 	vst_color(vh, color);
 	if (n > 0 && heb_mode != HM_MAP && has_heb(s, n)) {
@@ -1026,11 +1047,12 @@ static short text_bidi(short x, short y, const char *s, short n, short fx, short
  * others' pictures set them, whatever the VDI's table says */
 static short tos_pen[10] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
 
-/* grey text (a tool step, the reply box's hint, "(empty)", a notice), as
-   the list's date headings: TOS's dark grey where the screen has it; with
-   too few colours, underlined. Never the dotted "light" text, which is
-   hard to read (29 Oct 2026; the chat and the reply box too since 14 Dec
-   2026, decided that day) */
+/* grey text (a date heading, a tool step, the reply box's hint,
+   "(empty)", a notice): TOS's dark grey where the screen has it; with too
+   few colours, the text thinned to a dark grey (GREY_FX), never the
+   VDI's dotted "light" text, which is hard to read (29 Oct 2026; the chat
+   and the reply box since 14 Dec 2026, and mono's dark grey for the
+   underline, decided that day) */
 static short grey_fx(void);
 static short grey_pen(void);
 
@@ -1263,7 +1285,7 @@ static const THEME_ROLE cst_roles[NPEN - P_BASE] = {
 };
 static short grey_fx(void)
 {
-	return ncolors >= 16 ? 0 : HEAD_FX;
+	return ncolors >= 16 ? 0 : GREY_FX;
 }
 
 static short grey_pen(void)
