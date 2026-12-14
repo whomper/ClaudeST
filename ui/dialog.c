@@ -1291,7 +1291,8 @@ static short open_any(OBJECT *tree, void (*draw)(short, short, short, short),
 	dw[i].under = dlg_under(*x, *y, *w, *h);
 	if (dw[i].under)
 		evnt_timer_(0);		/* a turn between the screen's save (48 ms of a Falcon's under NVDI) and the drawing */
-	form_dial(FMD_START, *x, *y, *w, *h);
+	if (!dw[i].under)	/* START only with its FINISH (dlg_close): MyAES keeps the area its caller's until then */
+		form_dial(FMD_START, *x, *y, *w, *h);
 	graf_mouse(M_OFF, 0);
 	if (tree)
 		fast_draw(tree, *x, *y, *w, *h, 1);	/* the mouse hidden here */
@@ -2262,7 +2263,8 @@ static short modal(OBJECT *tree, short start, short cancel, int save)
 		form_center(tree, &x, &y, &w, &h);
 		align16(tree, &x);
 		save = screen_save(&s, x, y, w, h);
-		form_dial(FMD_START, x, y, w, h);
+		if (!save)	/* START only with its FINISH, as dlg_open */
+			form_dial(FMD_START, x, y, w, h);
 		/* the CPU's way where it can, as dlg_open draws (EBackup's Backup set
 		   dialog: 335 ms on an 8 MHz ST through objc_draw, 8 Dec 2026) */
 		graf_mouse(M_OFF, 0);

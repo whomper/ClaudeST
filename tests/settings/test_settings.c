@@ -1156,8 +1156,8 @@ static void test_window(void)
 		settings_drawn = hook;
 		r = run(&d, s);
 		settings_drawn = 0;
-		checkf(r == 0 && dial_start == 1 && win_made == 0 && updates == 0 && update_low >= 0,
-		       "TOS: over the screen (form_dial start; the screen under it put back), no window, wind_update balanced (%d)", updates);
+		checkf(r == 0 && dial_start == 0 && win_made == 0 && updates == 0 && update_low >= 0,
+		       "TOS: over the screen (the screen under it saved and put back, no form_dial), no window, wind_update balanced (%d)", updates);
 		checkf(hook_calls == 1, "settings_drawn called once, as the dialog opened, with the band (%d)", hook_calls);
 	}
 	reset();
