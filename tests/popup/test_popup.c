@@ -77,6 +77,23 @@ int main(void)
 		check(popup_area.w == (5 + 4) * 8 + 3, "popup_m: a ticked longest label is as wide as its words + 4");
 	}
 
+	/* greyed and ticked at once ("~\x08"): the tick in the margin and the words where all text is, both grey; the
+	   width the words' */
+	{
+		static const char *const gt[] = { "Open", "~\x08" "Mute", "~Pin to top" };
+		stub_reset();
+		popup_m(100, 50, gt, 3);
+		px = popup_area.x;
+		check(text_x("Mute") == px + 16 && (flags_of("Mute") & TX_DIM), "popup_m: a greyed tick's words are 2 cells in, dim");
+		check(text_x("\x08") == px + 4 && (flags_of("\x08") & TX_DIM) && ticks() == 1,
+		      "popup_m: ... its tick half a cell in, dim, once");
+		check(text_x("Pin to top") == px + 16 && !(flags_of("Open") & TX_DIM), "popup_m: the others as before");
+		check(popup_area.w == (10 + 4) * 8 + 3, "popup_m: the width is still the longest words + 4 cells");
+		stub_reset();
+		popup_m(100, 50, nu, 5);
+		check(!(flags_of("\x08") & TX_DIM), "popup_m: a tick that isn't greyed isn't dim");
+	}
+
 	stub_reset();
 	popup(100, 50, old, 5);
 	px = popup_area.x;

@@ -373,6 +373,19 @@ int main(void)
 	}
 	expect("screen_check's alert, wrapped",
 	       "[3][ECal needs a screen 640 pixels|wide: ST medium or high, or a|TT or Falcon mode.][ OK ]");
+
+	/* a file the app doesn't take: a stop alert, the name without its folder */
+	pick = 0;
+	expect_n("alert_refused: one OK, Esc gives 1",
+		 alert_refused("EChat", "send", "C:\\PICS\\PARTY.GIF", "it sends photos, JPEG|and PNG files, only."), 1);
+	expect("... what happened, then what it takes, as the app breaks it",
+	       "[3][EChat can't send PARTY.GIF:|it sends photos, JPEG|and PNG files, only.][ OK ]");
+	expect_n("... the OK the default", got_default, 1);
+	alert_refused("EHypView", "open", "u:/home/a_name_far_too_long_for_a_line.txt", "it opens .HYP files only.");
+	expect("... a long name cut to 24, MiNT's slashes, wrapped at 30",
+	       "[3][EHypView can't open|a_name_far_too_long_for_:|it opens .HYP files only.][ OK ]");
+	alert_refused("ECal", "import", "NOTES", "it imports .ics files only.");
+	expect("... a name with no folder", "[3][ECal can't import NOTES:|it imports .ics files only.][ OK ]");
 	printf("%d checks, %d failed\n", checks, failed);
 	return failed != 0;
 }

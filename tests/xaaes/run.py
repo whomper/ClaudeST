@@ -80,6 +80,9 @@ and its output (NatFeats, MiNT's boot messages) in WORK/hatari.log.
             not the program, whose call returns. The 68020 build (11,900 bytes) draws a [3] alert with no stop icon:
             not a fault. The FireBee's ColdFire alert.prg (159,168 bytes) is another program, not run here. It is a test
             stand-in, never committed and never in a release. --cnf is XaAES's and is refused with it
+--maesauto PRG  with --aes myaes: a GEM program MyAES starts beside the shell, as XaAES's --cnf "run c:\\PRG"
+            does (another program's window: build/WINBOX.PRG and its WINBOX.TXT in --copy). It goes into
+            MyAES's maesauto folder as NAME.APP, which myaes.cnf runs
 
 build/AESPROBE.PRG (aesprobe.c, make) as PRG says what the AES shows of itself before any alert
             (cookies, version, appl_getinfo, appl_find, appl_search): "AESPROBE ..." lines in
@@ -173,6 +176,7 @@ def main():
     ap.add_argument("--steps")
     ap.add_argument("--size", type=int, default=32)
     ap.add_argument("--later", type=int)
+    ap.add_argument("--maesauto", action="append", default=[], metavar="PRG")
     ap.add_argument("--setenv", action="append", default=[], metavar="NAME=VALUE")
     ap.add_argument("--cnf", action="append", default=[], metavar="LINE")
     ap.add_argument("--ext2", metavar="DIR")
@@ -197,6 +201,8 @@ def main():
     ap.add_argument("--inet", action="store_true",
                     help="MiNTnet's sockets (FreeMiNT's inet4.xdd): a program that needs a network stack runs on")
     a = ap.parse_args()
+    if a.maesauto and a.aes != "myaes":
+        ap.error("--maesauto is MyAES's (XaAES: --cnf \"run c:\\PRG\")")
     if not a.prg and not a.start:
         ap.error("a PRG, or --start")
     if not os.path.isdir(BASE):
@@ -255,6 +261,10 @@ def myaes(a, hd, mintdir, ver, first):
     os.remove(os.path.join(hd, "auto", "opnwk.prg"))     # MyAES opens the screen itself, in its own mode
     with open(os.path.join(dst, "autorun.cnf"), "w", newline="\r\n") as f:
         f.write("# the rig's program is the shell\n")
+    for prg in a.maesauto:      # started by myaes.cnf's "run ...\\maesauto\\*.app"
+        auto = os.path.join(dst, "maesauto")
+        os.makedirs(auto, exist_ok=True)
+        shutil.copy(prg, os.path.join(auto, os.path.splitext(os.path.basename(prg))[0].upper() + ".APP"))
     p = os.path.join(dst, "myaes.cnf")
     with open(p, errors="replace") as f:
         t = f.read().replace("accpath = C:\\acc\\", "accpath = C:\\")

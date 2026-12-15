@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 AERA | Erez Yaary
-# pf_save and pf_load (src/futil.c) on the build machine: make test
-CFLAGS := -O2 -Wall -Wextra -fsanitize=address,undefined -Istub
+# pf_save, pf_load and pf_inf_text (src/futil.c) on the build machine: make test
+CFLAGS := -O2 -Wall -Wextra -fsanitize=address,undefined -Istub -I../../src
 B      := build
 
-$(B)/test_futil: test_futil.c ../../src/futil.c stub/plat.h | $(B)
+$(B)/test_futil: test_futil.c ../../src/futil.c ../../src/futil.h stub/plat.h | $(B)
 	cc $(CFLAGS) -o $@ test_futil.c ../../src/futil.c
 $(B):
 	mkdir -p $@

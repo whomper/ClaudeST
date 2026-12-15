@@ -7,7 +7,7 @@
  * Claude ST's popup. Drawn with the app's own primitives (gemui.h).
  *
  * Labels starting with '-' are separators, with '~' disabled items, and
- * with '\x08' (the Atari check mark) checked ones.
+ * with '\x08' (the Atari check mark) checked ones; "~\x08" both.
  *
  * Two contracts for the labels (D15, 9 Nov 2026; popup.h):
  *   popup(), popup_alt()      the old one: the label carries its own padding,
@@ -100,16 +100,17 @@ static void item(const char *const *lab, short i, short on)
 		return;
 	}
 	fill(&r, on ? 1 : 0);
+	if (l[0] == '~')		/* greyed; "~\x08Text" greyed and ticked */
+		l++;
 	if (l[0] == '\x08') {
 		/* a check mark in the margin, where the first of the two
 		   spaces would be: the old contract's text stays where its
 		   padded unchecked text is, the new one's where all text is */
-		text_at(px + cw / 2, y + (ih - ch) / 2, "\x08", 1, 1, on ? TX_INVERSE : 0);
+		text_at(px + cw / 2, y + (ih - ch) / 2, "\x08", 1, 1,
+			(on ? TX_INVERSE : 0) | (lab[i][0] == '~' ? TX_DIM : 0));
 		l++;
 		if (!margin)
 			x0 = px + 3 * cw;
-	} else if (l[0] == '~') {
-		l++;
 	}
 	text_at(x0, y + (ih - ch) / 2, l, strlen(l), (pw - 2 * cw) / cw,
 		TX_LTR | (on ? TX_INVERSE : 0) | (lab[i][0] == '~' ? TX_DIM : 0));
@@ -165,7 +166,8 @@ static short run(short x, short y, short alt_y, const char *const *lab, short n)
 	if (n > MAXROWS)
 		n = MAXROWS;
 	for (i = 0; i < n; i++) {
-		short l = (short)strlen(lab[i]) - (lab[i][0] == '~') - (margin && lab[i][0] == '\x08');
+		short g = lab[i][0] == '~';
+		short l = (short)strlen(lab[i]) - g - (margin && lab[i][g] == '\x08');
 		if (l > w)
 			w = l;
 	}

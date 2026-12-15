@@ -30,9 +30,12 @@ static short pal[256][3];
 static short cur_color, row[2048], drawn[2048];
 static int fails, checks;
 
+static int nq;	/* vq_color calls */
+
 void vq_color(short h, short index, short *rgb)
 {
 	(void) h;
+	nq++;
 	memcpy(rgb, pal[index & 255], sizeof pal[0]);
 }
 static short cur_interior, cur_style, cur_mode, cur_perim;
@@ -185,6 +188,32 @@ int main(void)
 		check(lum(progbar_pen(0)) < 150000L, "256: its left end dark");
 		check(lum(progbar_pen(progbar_npens() - 1)) > 600000L, "256: its right end light");
 		fills(608, what);
+		/* a few pens at a time (an app's idle turns): the same pens, each
+		   pen asked once, none in the search's last steps */
+		{
+			short was[PB_SHADES], nw = progbar_npens(), k = 0, j;
+			for (j = 0; j < nw; j++)
+				was[j] = progbar_pen(j);
+			nq = 0;
+			while (!progbar_pens_step(0, ground, 16) && k < 1000)
+				k++;
+			ok = k >= 15 && nq == 257 && progbar_npens() == nw;
+			for (j = 0; j < nw && ok; j++)
+				ok = progbar_pen(j) == was[j];
+			check(ok, "256: progbar_pens_step, 16 pens a call: the same pens, the palette asked once");
+			nq = 0;
+			k = 0;
+			while (!progbar_pens_step(0, ground, 256) && k < 1000)
+				k++;
+			ok = k <= 1 && nq == 257 && progbar_npens() == nw;
+			check(ok, "256: progbar_pens_step, all at once: asked again from the start");
+			nq = 0;
+			progbar_pens_from(ground, (const short (*)[3]) pal);
+			ok = nq == 0 && progbar_npens() == nw;
+			for (j = 0; j < nw && ok; j++)
+				ok = progbar_pen(j) == was[j];
+			check(ok, "256: progbar_pens_from the app's palette: the same pens, no vq_color");
+		}
 	}
 	/* 256 colours, EWeb's own (src/gfx/pagecol.c): 6 reds and greens, 5
 	   blues, then greys. Its equal reds and greens (#333380, #6666bf,
@@ -311,6 +340,29 @@ int main(void)
 	progbar_fill(1, 0, 0, 100, 4, 0, PB_FULL);
 	check(cur_interior == 2 && cur_color == 7 && cur_style == 3 && cur_mode == 2 && cur_perim == 1,
 	      "the fill's interior, colour, style, mode and perimeter as the app left them");
+
+	/* the time left in D35's words, rounded as EPDF's eta_words */
+	{
+		static const struct { unsigned long s; const char *w; } t[] = {
+			{ 0, "" }, { 1, "5 s left" }, { 4, "5 s left" }, { 5, "5 s left" }, { 6, "10 s left" },
+			{ 59, "60 s left" }, { 60, "1 min left" }, { 89, "1 min left" }, { 90, "2 min left" },
+			{ 1380, "23 min left" }, { 3599, "60 min left" }, { 3600, "1 h left" }, { 5399, "1 h left" },
+			{ 5400, "2 h left" }, { 4000000000UL, "1111111 h left" },
+		};
+		char out[24], msg[80];
+		unsigned k;
+		short n;
+		for (k = 0; k < sizeof t / sizeof t[0]; k++) {
+			memset(out, 'x', sizeof out);
+			n = progbar_left(out, sizeof out, t[k].s);
+			snprintf(msg, sizeof msg, "progbar_left(%lu): \"%s\", got \"%s\"", t[k].s, t[k].w, out);
+			check(!strcmp(out, t[k].w) && n == (short)strlen(t[k].w), msg);
+		}
+		n = progbar_left(out, 6, 1380);
+		check(n == 5 && !strcmp(out, "23 mi"), "progbar_left: cut to the room it has");
+		out[0] = 'x';
+		check(progbar_left(out, 0, 60) == 0 && out[0] == 'x', "progbar_left: no room, nothing written");
+	}
 	printf("progbar: %d checks, %s\n", checks, fails ? "FAILED" : "all passed");
 	return fails != 0;
 }

@@ -6,6 +6,7 @@
  * also where renaming over a file is refused (TOS); a save cut short
  * after the old file went is finished by the next pf_load; with
  * pf_save_turn set, a big file goes in 32 KB pieces with a turn between.
+ * pf_inf_text: an INF made again with its notes and unknown lines kept.
  *   make test
  */
 #include <stdio.h>
@@ -15,6 +16,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "plat.h"
+#include "futil.h"
 
 static int tos_rename = 1, no_rename, fail_writes_to_tmp, failed, checks, looks, opens;
 static char dir[] = "/tmp/futilXXXXXX";
@@ -90,6 +92,101 @@ static void put(const char *name, const char *text)
 	FILE *f = fopen(at(name), "w");
 	fputs(text, f);
 	fclose(f);
+}
+
+/* pf_inf_text's app: [OPTIONS] with FONT, LOG and DIR (DIR only when set), [MAIL] with CHECK; [NET] is
+   [MAIL]'s old name; KEY= in [MAIL] is never written back */
+static const char *const opt_names[] = { "FONT", "LOG", "DIR" };
+static int log_on = 1, check_min = 15;
+static const char *dir_now = "";
+static short i_section(void *u, const char *l, char *name, short size)
+{
+	(void)u;
+	if (!strncmp(l, "[OPTIONS]", 9))
+		return 0;
+	if (!strncmp(l, "[MAIL]", 6))
+		return 1;
+	if (!strncmp(l, "[NET]", 5)) {
+		snprintf(name, size, "MAIL");
+		return 1;
+	}
+	return -1;
+}
+static void i_heading(void *u, short s, char *name, short size)
+{
+	(void)u;
+	snprintf(name, size, "%s", s ? "MAIL" : "OPTIONS");
+}
+static short i_name(void *u, short s, short k, char *name, short size)
+{
+	(void)u;
+	if ((s == 0 && k >= 3) || (s == 1 && k >= 1))
+		return 0;
+	snprintf(name, size, "%s", s ? "CHECK" : opt_names[k]);
+	return 1;
+}
+static short i_value(void *u, short s, short k, char *v, short vn, char *note, short nn)
+{
+	(void)u;
+	if (s == 1) {
+		snprintf(v, vn, "%d", check_min);
+		snprintf(note, nn, "minutes between checks");
+		return 1;
+	}
+	if (k == 0)
+		snprintf(v, vn, "System font,0");
+	else if (k == 1)
+		snprintf(v, vn, "%d", log_on);
+	else
+		snprintf(v, vn, "%s", dir_now);
+	snprintf(note, nn, k == 0 ? "the font" : k == 1 ? "write a log" : "the last folder");
+	return k != 2 || dir_now[0];
+}
+static short i_drop(void *u, short s, const char *l)
+{
+	(void)u;
+	return s == 1 && !strncmp(l, "KEY", 3);
+}
+static const PF_INF inf = { 0, 2, "; Test settings\r\n\r\n", i_section, i_heading, i_name, i_value, i_drop };
+
+static void inf_case(const char *what, const char *old, const char *want)
+{
+	long n = -1;
+	char *t = pf_inf_text(&inf, old, old ? (long)strlen(old) : 0, &n);
+	int ok = t && n == (long)strlen(want) && !strcmp(t, want);
+	check(ok, what);
+	if (!ok)
+		printf("  got  [%s]\n  want [%s]\n", t ? t : "(none)", want);
+	free(t);
+}
+
+static void inf_tests(void)
+{
+	static const char whole[] =
+		"; Test settings\r\n\r\n[OPTIONS]\r\n\r\n; the font\r\nFONT=System font,0\r\n\r\n"
+		"; write a log\r\nLOG=1\r\n\r\n[MAIL]\r\n\r\n; minutes between checks\r\nCHECK=15\r\n\r\n";
+	inf_case("pf_inf_text: no file: the head, then every section with its notes", 0, whole);
+	inf_case("  its own text again: the same, nothing to write", whole, whole);
+	log_on = 0;
+	inf_case("  a value changed: that line alone",
+		 "; mine\r\n[OPTIONS]\r\n; my note\r\nlog = 1\r\nFONT=System font,0\r\nOTHER=7\r\n"
+		 "[MAIL]\r\nCHECK=15\r\n",
+		 "; mine\r\n[OPTIONS]\r\n; my note\r\nLOG=0\r\nFONT=System font,0\r\nOTHER=7\r\n"
+		 "[MAIL]\r\nCHECK=15\r\n");
+	log_on = 1;
+	inf_case("  a setting missing: added with its note at its section's end; a section missing: at the end",
+		 "[OPTIONS]\r\nFONT=System font,0\r\n\r\n[OTHER]\r\nLOG=5\r\n",
+		 "[OPTIONS]\r\nFONT=System font,0\r\n\r\n; write a log\r\nLOG=1\r\n\r\n[OTHER]\r\nLOG=5\r\n"
+		 "\r\n[MAIL]\r\n\r\n; minutes between checks\r\nCHECK=15\r\n\r\n");
+	dir_now = "C:\\PICS";
+	inf_case("  an old section name made new (its heading alone), a line never written back gone, a second line of a name gone, LF ends kept",
+		 "[OPTIONS]\nFONT=x\nLOG=1\nLOG=0\nDIR=A:\\\n[NET]  \nKEY=secret\nCHECK=60\n",
+		 "[OPTIONS]\nFONT=System font,0\nLOG=1\nDIR=C:\\PICS\n[MAIL]\nCHECK=15\n");
+	dir_now = "";
+	inf_case("  the lines before any section are [OPTIONS]'s; no last line end",
+		 "LOG=0\r\n; a note\r\nFONTS=2",
+		 "LOG=1\r\n; a note\r\nFONTS=2\r\n\r\n[OPTIONS]\r\n\r\n; the font\r\nFONT=System font,0\r\n\r\n"
+		 "[MAIL]\r\n\r\n; minutes between checks\r\nCHECK=15\r\n\r\n");
 }
 
 int main(void)
@@ -194,6 +291,7 @@ int main(void)
 	unlink(at("A.C"));
 	unlink(at("X.IN$"));
 	rmdir(dir);
+	inf_tests();
 	printf("%d checks, %d failed\n", checks, failed);
 	return failed != 0;
 }

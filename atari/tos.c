@@ -363,3 +363,67 @@ long __modsi3(long a, long b)
 		b < 0 ? -(unsigned long)b : (unsigned long)b, &r);
 	return a < 0 ? -(long)r : (long)r;
 }
+
+/* An Apollo 68080 (a Vampire's), told by what it does, not by _CPU: its
+   own TOS says 80, EmuTOS 40, FreeMiNT 60 (its 68040/060 kernel) or 80
+   (its 68080 kernel). It has a PCR (movec pcr, which a 68040 refuses) and
+   takes addiw.l (#0 to a0, a 68080's alone: FreeMiNT's and EmuTOS's own
+   test). Either refused (illegal instruction or line F, taken at the VBR
+   while this runs, interrupts off) puts the stack back and answers 0.
+   EPlay's atari/cpu080.S, here for the overlays' choice: the 68080 does
+   the 64-bit mulu.l/divu.l in hardware that the 060 builds leave out */
+#ifndef __mcoldfire__
+long cpu080_probe(void);
+__asm__(
+	"	.section .text.cpu080_probe,\"ax\"\n"
+	"	.globl	cpu080_probe\n"
+	"cpu080_probe:\n"
+	"	move.w	%sr,%d0\n"
+	"	move.l	%a2,-(%sp)\n"
+	"	move.w	%d0,cpu080_sr\n"
+	"	move.w	#0x2700,%sr\n"
+	"	.dc.l	0x4e7a9801\n"		/* movec vbr,a1 */
+	"	move.l	0x10(%a1),cpu080_ill\n"
+	"	move.l	0x2c(%a1),cpu080_linef\n"
+	"	lea	1f(%pc),%a0\n"
+	"	move.l	%a0,0x10(%a1)\n"
+	"	move.l	%a0,0x2c(%a1)\n"
+	"	move.l	%sp,cpu080_sp\n"
+	"	moveq	#0,%d0\n"
+	"	.dc.l	0x4e7a1808\n"		/* movec pcr,d1 */
+	"	movea.l	%a1,%a2\n"
+	"	.dc.l	0x06d00000\n"		/* addiw.l #0,a0 */
+	"	moveq	#1,%d0\n"
+	"	bra.s	2f\n"
+	"1:	movea.l	cpu080_sp,%sp\n"
+	"	moveq	#0,%d0\n"
+	"	.dc.l	0x4e7a9801\n"		/* movec vbr,a1 */
+	"	movea.l	%a1,%a2\n"
+	"2:	move.l	cpu080_ill,0x10(%a2)\n"
+	"	move.l	cpu080_linef,0x2c(%a2)\n"
+	"	move.w	cpu080_sr,%sr\n"
+	"	movea.l	(%sp)+,%a2\n"
+	"	rts\n"
+	"	.section .bss.cpu080_probe,\"aw\",@nobits\n"
+	"	.even\n"
+	"cpu080_ill:	.skip 4\n"
+	"cpu080_linef:	.skip 4\n"
+	"cpu080_sp:	.skip 4\n"
+	"cpu080_sr:	.skip 2\n"
+	"	.text\n");
+#endif
+
+int cpu_is_080(void)
+{
+	static signed char known = -1;
+	if (known < 0) {
+		known = 0;
+#ifndef __mcoldfire__
+		/* only a 68040 or better has a VBR and a PCR to ask; a FireBee
+		   (_CF_, FireTOS says _CPU 60) never */
+		if (get_cookie(0x5F435055L) >= 40 && !get_cookie(0x5F43465FL))	/* _CPU, _CF_ */
+			known = Supexec(cpu080_probe) == 1;
+#endif
+	}
+	return known;
+}

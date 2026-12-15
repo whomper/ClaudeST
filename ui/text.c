@@ -1813,3 +1813,13 @@ int text_self_or_bad(void)
 	}
 	return bad;
 }
+
+/* the system font's form for a cell this high (8 or 16), row r of
+   character c at [r * 256 + c], while text_plain goes into TOS's screen
+   (text_plain_state() 1: its glyphs checked against the VDI's); 0
+   otherwise. For an app's own raster copy of letters on a coloured
+   ground, one vrt_cpyfm in place of the VDI's text (statbar.c) */
+const unsigned char *text_sys_form(short height)
+{
+	return sf > 0 && height == ch ? glyph : 0;
+}
