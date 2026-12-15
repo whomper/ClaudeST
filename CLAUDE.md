@@ -94,7 +94,9 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
   security fault or a crash still goes out on its own (Fewer releases, above).
 - **Releases go out without asking the owner** (decided 23 Oct 2026; guidelines 1.2) once a body of work
   on `main` is ready, the gate above has passed and the AERA Orchestrator said go. Then give the owner the link in one line, with anything the owner has to
-  do, and send the AERA Orchestrator the link.
+  do, and send the AERA Orchestrator the link. Said again by the owner on 15 Dec 2026, for the Release
+  workflow itself: run it on the AERA Orchestrator's go without waiting for the owner's word in the
+  session, from now on.
 - **Who decides what** (31 Oct 2026; the guidelines' "Who decides what"). The owner's part, put
   to the owner before the work as a decision with a short context:
   - new programs and ideas, their core capabilities, and how they work with the other programs;
