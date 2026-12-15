@@ -373,13 +373,29 @@ long __modsi3(long a, long b)
    EPlay's atari/cpu080.S, here for the overlays' choice: the 68080 does
    the 64-bit mulu.l/divu.l in hardware that the 060 builds leave out */
 #ifndef __mcoldfire__
+/* cpu080_probe is written inside cpu_is_080's own asm, in a section of its
+   own: top-level asm, or a function of its own handed to Supexec, GCC puts
+   ahead of the file's other functions, which moved every one of tos.o's
+   (EWeb's placement, 15 Dec 2026); this way it comes last */
 long cpu080_probe(void);
-__asm__(
-	"	.section .text.cpu080_probe,\"ax\"\n"
+#endif
+
+int cpu_is_080(void)
+{
+#ifndef __mcoldfire__
+	__asm__ volatile(
+	"	.pushsection .text.cpu080_probe,\"ax\"\n"
 	"	.globl	cpu080_probe\n"
 	"cpu080_probe:\n"
-	"	move.w	%sr,%d0\n"
 	"	move.l	%a2,-(%sp)\n"
+	"	.pushsection .bss.cpu080_probe,\"aw\",@nobits\n"
+	"	.even\n"
+	"cpu080_ill:	.skip 4\n"
+	"cpu080_linef:	.skip 4\n"
+	"cpu080_sp:	.skip 4\n"
+	"cpu080_sr:	.skip 2\n"
+	"	.popsection\n"
+	"	move.w	%sr,%d0\n"
 	"	move.w	%d0,cpu080_sr\n"
 	"	move.w	#0x2700,%sr\n"
 	"	.dc.l	0x4e7a9801\n"		/* movec vbr,a1 */
@@ -404,17 +420,8 @@ __asm__(
 	"	move.w	cpu080_sr,%sr\n"
 	"	movea.l	(%sp)+,%a2\n"
 	"	rts\n"
-	"	.section .bss.cpu080_probe,\"aw\",@nobits\n"
-	"	.even\n"
-	"cpu080_ill:	.skip 4\n"
-	"cpu080_linef:	.skip 4\n"
-	"cpu080_sp:	.skip 4\n"
-	"cpu080_sr:	.skip 2\n"
-	"	.text\n");
+	"	.popsection\n");
 #endif
-
-int cpu_is_080(void)
-{
 	static signed char known = -1;
 	if (known < 0) {
 		known = 0;
