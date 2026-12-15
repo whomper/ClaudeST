@@ -93,8 +93,11 @@ static void ovl_path(char *path, int n)
 	/* a 68060 (CT60, CT63): tls060.ovl where it is beside the program, the
 	   68030 build's 64-bit mulu.l left out (each a trap into the 060's
 	   support package, an exception where there is none: EVideo's 68060
-	   stand-in, 8 Dec 2026); else tls.ovl as before */
-	if (get_cookie(0x5F435055L) >= 60) {	/* '_CPU' */
+	   stand-in, 8 Dec 2026); else tls.ovl as before. Not on a 68080 (a
+	   Vampire), which _CPU may call 60 or 80: it does the 64-bit mulu.l in
+	   hardware, so tls.ovl's 68030 code is the faster there (decided 15 Dec
+	   2026) */
+	if (get_cookie(0x5F435055L) >= 60 && !cpu_is_080()) {	/* '_CPU' */
 		char keep[16];
 		str_copy(keep, s, sizeof(keep));
 		strcpy(s, "tls060.ovl");

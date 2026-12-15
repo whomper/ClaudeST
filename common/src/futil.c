@@ -19,10 +19,15 @@
  * file made as it comes (EUpdate: a member unpacked as it is read): the
  * pieces go to NAME.IN$, and pf_wclose renames it over NAME, or removes
  * it when the file is given up. pf_wwrite takes pf_save_turn every 32 KB.
+ *
+ * pf_inf_text makes NAME.INF's text again for the settings as they are
+ * now, from the text as read: notes and lines the app doesn't know kept
+ * where they are (the guidelines, 6.1; futil.h).
  */
 #include <stdlib.h>
 #include <string.h>
 #include "plat.h"
+#include "futil.h"
 
 /* where pf_save writes first: the last letter of the extension '$'
    (ECAL.IN$; '~' when it is '$' already), NAME.$$$ without one. An 8.3
@@ -196,4 +201,187 @@ int pf_wclose(int h, const char *path, int keep)
 	if (pf_flush)
 		pf_flush(path);
 	return 0;
+}
+
+/* ---- pf_inf_text (last in the file, with its helpers: an app that starts calling it moves nothing else of
+   futil.o) ---- */
+
+typedef struct {
+	char *s;
+	long len, cap;
+	int bad;			/* no memory */
+} IBUF;
+
+static void ib_add(IBUF *b, const char *s, long n)
+{
+	if (b->bad || n <= 0)
+		return;
+	if (b->len + n + 1 > b->cap) {
+		long cap = b->cap ? b->cap : 512;
+		char *t;
+		while (b->len + n + 1 > cap)
+			cap *= 2;
+		t = realloc(b->s, cap);
+		if (!t) {
+			b->bad = 1;
+			return;
+		}
+		b->s = t;
+		b->cap = cap;
+	}
+	memcpy(b->s + b->len, s, n);
+	b->len += n;
+	b->s[b->len] = 0;
+}
+
+static void ib_adds(IBUF *b, const char *s)
+{
+	ib_add(b, s, (long)strlen(s));
+}
+
+/* "NAME =value" in l, NAME in any case */
+static int inf_is(const char *l, const char *name)
+{
+	for (; *name; l++, name++) {
+		char a = *l, c = *name;
+		if (a >= 'a' && a <= 'z')
+			a -= 32;
+		if (c >= 'a' && c <= 'z')
+			c -= 32;
+		if (a != c)
+			return 0;
+	}
+	while (*l == ' ' || *l == '\t')
+		l++;
+	return *l == '=';
+}
+
+/* the text so far ends with an empty line (or is empty) */
+static int inf_para_end(const IBUF *b)
+{
+	const char *e = b->s + b->len;
+	return !b->len || (b->len >= 2 && e[-1] == '\n' && e[-2] == '\n') ||
+	       (b->len >= 3 && e[-1] == '\n' && e[-2] == '\r' && e[-3] == '\n');
+}
+
+static void inf_eol(IBUF *b)
+{
+	if (b->len && b->s[b->len - 1] != '\n')
+		ib_adds(b, "\r\n");
+}
+
+/* the settings section s has that the file didn't (seen: those it had) */
+static void inf_add(const PF_INF *f, IBUF *b, short s, unsigned long seen)
+{
+	char name[32], v[160], note[160];
+	short k;
+	for (k = 0; k < 32 && f->name(f->u, s, k, name, sizeof(name)); k++) {
+		if (seen & (1UL << k) || !f->value(f->u, s, k, v, sizeof(v), note, sizeof(note)))
+			continue;
+		inf_eol(b);
+		ib_adds(b, "; ");
+		ib_adds(b, note);
+		ib_adds(b, "\r\n");
+		ib_adds(b, name);
+		ib_adds(b, "=");
+		ib_adds(b, v);
+		ib_adds(b, "\r\n\r\n");
+	}
+}
+
+char *pf_inf_text(const PF_INF *f, const char *old, long len, long *outlen)
+{
+	char name[32], v[160], note[160], line[256];
+	unsigned long seen[PF_INF_SECTS], had = 0;
+	short sect = 0, k, pre = 1, found;	/* pre: the lines before a section, section 0's */
+	const char *p = old, *end = old + len;
+	IBUF b;
+	memset(&b, 0, sizeof(b));
+	memset(seen, 0, sizeof(seen));
+	if (outlen)
+		*outlen = 0;
+	if (!old && f->head)
+		ib_adds(&b, f->head);
+	while (p && p < end) {
+		const char *e = p, *t;
+		long n, m;
+		while (e < end && *e != '\n')
+			e++;
+		n = e - p;
+		if (n && p[n - 1] == '\r')
+			n--;
+		for (t = p; t < p + n && (*t == ' ' || *t == '\t'); t++)
+			;
+		m = n - (t - p);
+		if (m > (long)sizeof(line) - 1)
+			m = sizeof(line) - 1;
+		memcpy(line, t, m);
+		line[m] = 0;
+		if (e < end)
+			e++;		/* the line's end, as the file has it */
+		if (line[0] == '[') {
+			if (sect >= 0 && !pre)
+				inf_add(f, &b, sect, seen[sect]);
+			pre = 0;
+			name[0] = 0;
+			sect = f->section(f->u, line, name, sizeof(name));
+			if (sect >= f->nsect || sect >= PF_INF_SECTS)
+				sect = -1;
+			if (sect >= 0) {
+				had |= 1UL << sect;
+				if (name[0]) {		/* its heading as it is now */
+					ib_adds(&b, "[");
+					ib_adds(&b, name);
+					ib_adds(&b, "]");
+					ib_add(&b, p + n, e - (p + n));
+					p = e;
+					continue;
+				}
+			}
+		} else if (sect >= 0 && line[0] != ';') {
+			if (f->drop && f->drop(f->u, sect, line)) {
+				p = e;		/* never written back */
+				continue;
+			}
+			found = 0;
+			for (k = 0; k < 32 && !found && f->name(f->u, sect, k, name, sizeof(name)); k++)
+				found = inf_is(line, name);
+			if (found) {
+				k--;
+				if (!(seen[sect] & (1UL << k))) {
+					seen[sect] |= 1UL << k;
+					f->value(f->u, sect, k, v, sizeof(v), note, sizeof(note));
+					ib_adds(&b, name);
+					ib_adds(&b, "=");
+					ib_adds(&b, v);
+					ib_add(&b, p + n, e - (p + n));
+				}
+				p = e;		/* (a second one goes) */
+				continue;
+			}
+		}
+		ib_add(&b, p, e - p);	/* a note, an empty line, another's: as it was */
+		p = e;
+	}
+	if (sect >= 0 && !pre)
+		inf_add(f, &b, sect, seen[sect]);
+	for (k = 0; k < f->nsect && k < PF_INF_SECTS; k++) {
+		if (had & (1UL << k))
+			continue;
+		inf_eol(&b);
+		if (!inf_para_end(&b))
+			ib_adds(&b, "\r\n");	/* an empty line before a section */
+		f->heading(f->u, k, name, sizeof(name));
+		ib_adds(&b, "[");
+		ib_adds(&b, name);
+		ib_adds(&b, "]\r\n\r\n");
+		inf_add(f, &b, k, seen[k]);
+	}
+	if (b.bad || !b.s) {
+		free(b.s);
+		return 0;
+	}
+	if (outlen)
+		*outlen = b.len;
+	return b.s;
 }

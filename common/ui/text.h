@@ -180,4 +180,10 @@ void text_bold_strike(short h, short x, short y, const char *s, long n);
    text_fx strikes the text again there instead (text_bold_strike) */
 int text_self_or_bad(void);
 
+/* the system font's form for a cell this high (8 or 16): row r of
+   character c at [r * 256 + c], while text_plain_state() is 1; else 0.
+   An app's own raster copy of letters in two pens (vrt_cpyfm, MD_REPLACE:
+   the letters and their ground each pixel once; statbar.c) */
+const unsigned char *text_sys_form(short height);
+
 #endif

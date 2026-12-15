@@ -107,7 +107,7 @@ def one(said, start):
 
 
 for name, spec, fill in (("firebee", "FireBee", False), ("firebee-full", "FireBee", True),
-                         ("falcon", "Falcon", False)):
+                         ("falcon", "Falcon", False), ("ct63", "CT63", False)):
     what, lines, shots = boot(name, spec, fill, shot=name == "firebee")
     cookies, said, count = parse(lines)
     for l in said:
@@ -139,7 +139,14 @@ for name, spec, fill in (("firebee", "FireBee", False), ("firebee-full", "FireBe
                   "%s: FBSTAND added to TOS's own jar" % name)
             check(len(shots) == 1, "%s: a screenshot of the desktop, %s" %
                   (name, os.path.join(work, name, "shots", shots[0]) if shots else "none"))
+    elif spec == "CT63":
+        # a 68060 without _CF_: cpu_is_080()'s probe runs (a PCR, then
+        # addiw.l refused) and says no, so tls060.ovl is still chosen
+        check("_CF_" not in cookies and cookies.get("_CPU") == 60, "%s: no _CF_, _CPU 60" % name)
+        check("FBCHECK cpu080 0" in said, "%s: cpu_is_080() says 0 on a 68060, and the machine goes on" % name)
+        check("FBCHECK open C:\\FBT\\tls060.ovl" in said, "%s: tls_ovl_load() asks for tls060.ovl" % name)
     else:
+        check("FBCHECK cpu080 0" in said, "%s: cpu_is_080() says 0" % name)
         check("_CF_" not in cookies and cookies.get("_CPU") == 30, "%s: no _CF_, _CPU 30" % name)
         check(count["cpushl"] == 0 and one(said, "FBCHECK flushed") != "",
               "%s: ovl_flush() without cpushl" % name)

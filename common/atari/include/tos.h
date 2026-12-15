@@ -283,6 +283,7 @@ extern void *_BasePage;
 
 /* tos.c */
 long get_cookie(long id);	/* 0 when missing */
+int cpu_is_080(void);		/* 1 on an Apollo 68080 (a Vampire), whatever _CPU says */
 u32 tos_hz200(void);		/* 200 Hz system timer */
 /* milliseconds by the 200 Hz timer (5 ms steps), right even when
    something has set MFP timer C faster: measured at the first call */

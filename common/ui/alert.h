@@ -35,4 +35,14 @@ extern void (*alert_hebrew)(char *line, long n);
    accessory doesn't open its window */
 int screen_check(const char *app, short width);
 
+/* a file handed over that the app doesn't take (VA_START, a drop, the
+   command line; the guidelines 4.2: "what an app doesn't take, it
+   refuses"): a stop alert in 6.2's words, what happened and then what it
+   does take, so the user knows what to give it instead; one OK, def 1.
+   path's last part is named, cut to 24 characters; takes may break its
+   own lines with '|':
+     alert_refused("EChat", "send", path, "it sends photos, JPEG|and PNG files, only.");
+     [3][EChat can't send PIC.GIF:|it sends photos, JPEG|and PNG files, only.][ OK ] */
+short alert_refused(const char *app, const char *verb, const char *path, const char *takes);
+
 #endif

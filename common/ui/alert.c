@@ -348,3 +348,13 @@ int screen_check(const char *app, short width)
 	alert(1, "[3][%s needs a screen 640 pixels wide: ST medium or high, or a TT or Falcon mode.][ OK ]", app);
 	return 0;
 }
+
+/* (last in the file: an app that starts calling it moves nothing else of alert.o) */
+short alert_refused(const char *app, const char *verb, const char *path, const char *takes)
+{
+	const char *name = path, *p;
+	for (p = path; *p; p++)
+		if (*p == '\\' || *p == '/' || *p == ':')
+			name = p + 1;
+	return alert(1, "[3][%s can't %s %.24s:|%s][ OK ]", app, verb, name, takes);
+}

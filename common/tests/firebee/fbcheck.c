@@ -40,7 +40,15 @@ long pf_read(int h, void *buf, long n) { (void)h; (void)buf; (void)n; return -1;
 long pf_write(int h, const void *buf, long n) { (void)h; (void)buf; (void)n; return -1; }
 void pf_close(int h) { (void)h; }
 long pf_seek(int h, long off) { (void)h; (void)off; return -1; }
-long pf_size(const char *path) { (void)path; return -1; }
+/* tls060.ovl "there" (tls_ovl.c's ovl_path asks its size on a 68060),
+   so the 68060's choice shows as the name opened */
+long pf_size(const char *path)
+{
+	char b[240];
+	snprintf(b, sizeof(b), "FBCHECK size %s\n", path);
+	say(b);
+	return strstr(path, "tls060.ovl") != NULL ? 1 : -1;
+}
 int pf_remove(const char *path) { (void)path; return -1; }
 char *pf_load(const char *path, long *len) { (void)path; *len = 0; return 0; }
 int pf_save(const char *path, const void *data, long len) { (void)path; (void)data; (void)len; return 0; }
@@ -95,6 +103,8 @@ int main(void)
 	say(b);
 	ovl_flush();
 	say("FBCHECK flushed\n");
+	snprintf(b, sizeof(b), "FBCHECK cpu080 %d\n", cpu_is_080());
+	say(b);
 	str_copy(tls_ovl_path, "C:\\FBT\\TLS.OVL", sizeof(tls_ovl_path));
 	err[0] = 0;
 	snprintf(b, sizeof(b), "FBCHECK tls_ovl_load %d: %s\n", tls_ovl_load(err, sizeof(err)), err);

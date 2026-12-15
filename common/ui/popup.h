@@ -5,7 +5,9 @@
  * the chosen item, or -1.
  *
  * A label: "-" a line, "~Text" greyed, "\x08Text" ticked (the Atari check
- * mark), anything else a plain item. The box is as wide as the longest label
+ * mark), "~\x08Text" greyed and ticked (a state that can't be changed now,
+ * as the menu bar shows it with menu_ienable and menu_icheck: the tick
+ * grey too), anything else a plain item. The box is as wide as the longest label
  * plus 4 cells; a key typed into a label ("Open   ^O") is the app's own
  * spaces, so the labels of one menu have equal length.
  *
@@ -24,8 +26,8 @@
  * For a choice pop-up: "\x08" in front of the current choice only (in C,
  * "\x08" "At start": a word starting with 0-9, A-F or a-f would be read
  * into the escape). No
- * leading spaces, no trailing space after the words. A greyed item is not
- * ticked. popup_m does not align keys: an app that shows a key in the label
+ * leading spaces, no trailing space after the words. A greyed choice that
+ * is the current one is "~\x08" and its words. popup_m does not align keys: an app that shows a key in the label
  * ("Open   ^O") pads its labels to one length itself, so spaces after an
  * item without a key are the app's column, not a trailing space.
  *
