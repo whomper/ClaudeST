@@ -186,6 +186,23 @@ class Tools:
 
     def __init__(self, aerapdf, pdftext, pdfedit, fonts):
         self.aerapdf, self.pdftext, self.pdfedit, self.fonts = aerapdf, pdftext, pdfedit, fonts
+        self.keeps = {}                 # (aerapdf, its mtime) -> it has --keep-password
+
+    def keeps_password(self):
+        """aerapdf writes a protected master's copy under its password
+        (--keep-password, EPDF 2.61): asked once for each aerapdf"""
+        try:
+            k = (self.aerapdf, os.stat(self.aerapdf).st_mtime)
+        except OSError:
+            return False
+        if k not in self.keeps:
+            try:
+                r = subprocess.run([self.aerapdf, "--keep-password", "in.pdf", "out.pdf"], stdin=subprocess.DEVNULL,
+                                   capture_output=True, timeout=20)
+                self.keeps[k] = b"needs --password-fd" in r.stderr
+            except (OSError, subprocess.SubprocessError):
+                self.keeps[k] = False
+        return self.keeps[k]
 
     def index(self, path):
         """(pages, kind, title, [each page's text]) of a PDF, LOCKED for one
@@ -643,10 +660,11 @@ class Library:
         PREPARE), or None"""
         if d["plain"]:
             return None
-        if d["locked"]:
-            return "locked"
         if not opts or d["kind"] == "optimised":
-            return "ready"              # (the master as it is)
+            return "locked" if d["locked"] else "ready"     # (the master as it is)
+        if d["locked"]:
+            # (its copy kept under its password, EPDF 2.61: ready once made)
+            return "ready" if os.path.exists(self.variant_path(d, opts)) else "locked"
         key = (d["id"], d["version"], self.variant_key(opts))
         with self.lock:
             if self.making.get(key) or key in [(i, v, self.variant_key(o)) for i, v, o in self.later]:
@@ -1047,9 +1065,11 @@ class Library:
         cache. progress(done, total) at most every half second, and a call
         at least every 30 seconds (the 112 lines). With password (a
         bytearray, for a protected master: decided 1 Dec 2026), aerapdf
-        has it through a pipe, and the variant, which has no password, is
-        made for this one RETR and not kept in the cache: (file, True)
-        then, else (file, False)"""
+        has it through a pipe. An aerapdf with --keep-password (EPDF 2.61,
+        LIBRARY.md "The protected copy", decided 3 Dec 2026) writes the
+        variant under that password, AES-256, cached as any; an older one
+        writes it without, made for this one RETR and not kept in the
+        cache: (file, True) then, else (file, False)"""
         real = os.path.join(self.root, d["path"].lstrip("/"))
         if d["kind"] == "optimised" or d["plain"]:
             return real, False          # (its own master: sent as it is)
@@ -1060,7 +1080,8 @@ class Library:
         if os.path.exists(out):
             os.utime(out)               # (used: the last the cache removes)
             return out, False
-        once = password is not None
+        keep = password is not None and self.tools.keeps_password()
+        once = password is not None and not keep
         if once:
             out = os.path.join(os.path.dirname(out), "once-" + secrets.token_hex(8) + ".pdf")
         got, why = self.flags("&".join("%s=%s" % kv for kv in sorted(opts.items())))
@@ -1070,9 +1091,9 @@ class Library:
         tmp = out + ".part-" + secrets.token_hex(4)
         cmd = [self.tools.aerapdf, "--progress", "--fonts", self.tools.fonts] + args
         fds = ()
-        if once:
+        if password is not None:
             fds = os.pipe()
-            cmd += ["--password-fd", str(fds[0])]
+            cmd += (["--keep-password"] if keep else []) + ["--password-fd", str(fds[0])]
         cmd += [real, tmp]
         try:
             p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -1133,7 +1154,7 @@ class Library:
                 os.remove(tmp)
             except OSError:
                 pass
-            if p.returncode == 5 or (once and p.returncode == 2 and re.fullmatch(r"econvert: .*\?", said)):
+            if p.returncode == 5 or (password is not None and p.returncode == 2 and re.fullmatch(r"econvert: .*\?", said)):
                 # (as pdfgate: 2 with "econvert: ARG?" is an aerapdf before --password-fd)
                 raise LibError(450, "the PDF needs a password")
             raise LibError(451, "aerapdf: %s" % (said[:200] or "it stopped"))

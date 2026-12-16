@@ -98,6 +98,21 @@ def tell_dash(line):
         pass
 
 
+def tell_rate(client, way, nbytes, ms):
+    """a transfer's figures to the dashboard (decided 16 Dec 2026): the
+    Atari, "in" (to the Gateway) or "out" (to the Atari), its bytes and its
+    milliseconds; never what was moved, nor from where"""
+    who = _ip(client)
+    if who is None or way not in ("in", "out"):
+        return
+    try:
+        nbytes, ms = int(nbytes), int(ms)
+    except (TypeError, ValueError):
+        return
+    if nbytes > 0 and ms > 0:
+        tell_dash("r %s %s %d %d" % (who, way, nbytes, ms))
+
+
 class HomeNetwork(OSError):
     """The server's name leads into the home network, and --allow-local
     wasn't given."""

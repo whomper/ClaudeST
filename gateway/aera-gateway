@@ -13,6 +13,7 @@ says how they are.
   sudo ./aera-gateway install translate                     translation for the apps (translategate)
   sudo ./aera-gateway install radio                         EPlay's web radio (radiogate)
   sudo ./aera-gateway install update                        EUpdate's way to GitHub on an ST (updategate)
+  sudo ./aera-gateway install net                           NETTEST's partner, always listening (netgate)
   sudo ./aera-gateway install dash                          the dashboard, http://GATEWAY:8888/ (dashgate)
   sudo ./aera-gateway install claude --network --atari ATARI_IP
                                                             ClaudeST's bridge (claude-st)
@@ -25,7 +26,9 @@ says how they are.
   sudo ./aera-gateway set-key       a new claude.ai session key for ClaudeST
   sudo ./aera-gateway auto-update --every HOURS
                                     look for a new release every HOURS (1-168) and
-                                    install it (update-pi.sh --if-new); --off stops it
+                                    install it (update-pi.sh --if-new), not while an
+                                    Atari uses the Gateway; --off stops it
+  aera-gateway busy                 what an Atari is using now, if anything
 
 `aera-gateway install SERVICE --help` lists a service's settings. Run
 install again to change some of them: the others stay as they are.
@@ -45,6 +48,7 @@ import grp
 import hashlib
 import importlib.util
 import io
+import ipaddress
 import os
 import pwd
 import re
@@ -55,7 +59,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.90"                         # AERA-Gateway's release: the Release workflow tags it vX.Y
+VERSION = "2.2"                          # AERA-Gateway's release: the Release workflow tags it vX.Y
 HERE = os.path.dirname(os.path.realpath(__file__))
 PROG = sys.argv[0] if sys.argv[0].endswith("aera-gateway") else "aera-gateway"   # as typed, for advice
 OPT = "/opt/aera-gateway"                   # the gateways' code on the Pi
@@ -64,7 +68,7 @@ OLD_BIN = "/usr/local/bin"                  # where the apps' own install.sh put
 FILES = ("aeragate.py", "emailgate.py", "ecalgate.py", "eftpgate.py", "webgate.py", "pdfgate.py",
          "translategate.py", "translatelangs.py", "translateclient.py", "translate-phrases.tsv", "translate-languages.tsv",
          "radiogate.py", "updategate.py", "dashgate.py", "dashadmin.py", "library.py", "word.py", "wordconv.py", "videogate.py",
-         "backupgate.py")
+         "backupgate.py", "netgate.py", "netbench.py")
 EXT = "webgate-ext"                         # webgate's browser extension, a folder next to them
 HOME_NETS = ("192.168.0.0/16", "172.16.0.0/12", "10.0.0.0/8")
 # the Docker image (docker/Dockerfile) is made by this installer's own
@@ -296,11 +300,13 @@ def firewall(pi, ports, allow):
     if not pi.have("ufw") or not re.search(r"^Status: active", pi.out("ufw", "status"), re.M):
         return
     for p in ports:
+        p, _, proto = str(p).partition("/")     # ("8799/udp": a UDP port, 16 Dec 2026)
+        proto = proto or "tcp"
         for who in allow or HOME_NETS:
-            if not pi.ok("ufw", "allow", "from", who, "to", "any", "port", str(p), "proto", "tcp"):
+            if not pi.ok("ufw", "allow", "from", who, "to", "any", "port", p, "proto", proto):
                 raise Failed("Couldn't let %s in on port %s with ufw: stopping. The gateway runs, but the\n"
                              "firewall may keep the Atari out; add the rule by hand:\n"
-                             "   sudo ufw allow from %s to any port %s proto tcp" % (who, p, who, p))
+                             "   sudo ufw allow from %s to any port %s proto %s" % (who, p, who, p, proto))
 
 
 def allow_list(values):
@@ -2413,6 +2419,20 @@ class Backup(Gateway):
     def prepare(self, pi, ns):
         """the store made, and checked for hard links before anything changes"""
         self.store = ns.store
+        # backupgate, a user of its own, must get through every folder on the
+        # way to its store: a home folder is closed to others on Raspberry Pi
+        # OS bookworm (700), and a store in one never started (14 Dec 2026)
+        up = ""
+        for part in ns.store.strip("/").split("/")[:-1]:
+            up += "/" + part
+            try:
+                mode = os.stat(pi.path(up)).st_mode
+            except OSError:
+                break                   # (made from here on, open to others)
+            if not mode & 0o001:
+                raise Failed("backupgate can't reach %s: %s is closed to other users. Give a folder outside the "
+                             "home folders, such as /srv/atari-backups, or open the way to it with: sudo chmod o+x %s"
+                             % (ns.store, up, up))
         pi.makedirs(ns.store)
         a = pi.path(ns.store + "/.aera-linktest")
         b = a + "2"
@@ -2468,6 +2488,51 @@ class Backup(Gateway):
             "",
             "The store must be on a Linux file system (ext4): FAT, exFAT and APFS take no hard links.",
             "Check it from any browser on your network: http://%s:%s/v1/" % (ip, ns.port)])
+
+
+class Net(Gateway):
+    """netgate: NETTEST's partner, always listening (decided 16 Dec 2026,
+    port 8799 UDP and TCP, NETTEST's own): the Atari's network measured both
+    ways, each run kept in /var/lib/netgate for the dashboard. The protocol
+    is AERA-Atari common's netbench.py (tools/sync-netbench.sh)"""
+    key, name, script = "net", "netgate", "netgate.py"
+    title = "NETTEST's partner: the Atari's network measured, TCP and UDP"
+    removed = "netgate removed. Its runs are kept in /var/lib/netgate."
+    state = True                            # (the runs, kept through an update and a remove)
+
+    def options(self, ap):
+        super().options(ap)
+        ap.add_argument("--port", type=int, help="the port on the Gateway, UDP and TCP (8799 is the default)")
+        ap.add_argument("-v", "--verbose", action="store_true", default=None, help="log every test")
+        ap.add_argument("--no-verbose", dest="verbose", action="store_false")
+
+    def apply(self, ns, o):
+        super().apply(ns, o)
+        for k in ("port", "verbose"):
+            if getattr(o, k) is not None:
+                setattr(ns, k, getattr(o, k))
+
+    def args(self, ns):
+        out = ["--port", str(ns.port)] + super().args(ns)
+        out += ["-v"] if ns.verbose else []
+        return out + ns.extra
+
+    def ports(self, ns):
+        return [str(ns.port)]
+
+    def open_ports(self, ns):
+        return [str(ns.port), "%s/udp" % ns.port]
+
+    def describe(self, ns):
+        return "runs kept in /var/lib/netgate"
+
+    def tell(self, ns, ip):
+        return "\n".join([
+            "",
+            "netgate is running. On the Atari, run NETTEST and give it this address:",
+            "   %s (port %s, UDP and TCP)" % (ip, ns.port),
+            "",
+            "Each run shows on the dashboard: http://%s:8888/" % ip])
 
 
 class Update(Gateway):
@@ -2682,7 +2747,8 @@ class Dash(Gateway):
 
 
 DASH = Dash()
-GATEWAYS = [MAIL, Dav(), Ftp(), Web(), Pdf(), Translate(), Radio(), Update(), Video(), Backup(), DASH]
+BACKUP_SVC = Backup()
+GATEWAYS = [MAIL, Dav(), Ftp(), Web(), Pdf(), Translate(), Radio(), Update(), Video(), BACKUP_SVC, Net(), DASH]
 
 
 def put_files(pi, src):
@@ -3082,7 +3148,7 @@ NAMES = {"email": "mail", "emailgate": "mail", "cal": "dav", "ecal": "dav", "eco
          "epdf": "pdf", "econvert": "pdf", "pdfgate": "pdf",
          "translation": "translate", "translategate": "translate",
          "eplay": "radio", "radiogate": "radio", "eupdate": "update", "updategate": "update",
-         "evideo": "video", "videogate": "video", "ebackup": "backup", "backupgate": "backup",
+         "evideo": "video", "videogate": "video", "ebackup": "backup", "backupgate": "backup", "nettest": "net", "netgate": "net",
          "dashboard": "dash", "dashgate": "dash"}
 
 
@@ -3207,6 +3273,77 @@ AUTO_HOURS = (1, 168)                   # an hour to a week
 AUTO_LOCK = "/run/aera-gateway-autoupdate.lock"
 
 
+BUSY_BACKUP_S = 15 * 60                 # a backup whose list or files changed this recently is under way
+
+
+def tcp_peers(pi):
+    """[(local port, remote address)] of the connections established now
+    (/proc/net/tcp and tcp6)"""
+    out = []
+    for name in ("tcp", "tcp6"):
+        for line in (pi.read("/proc/net/" + name) or "").splitlines()[1:]:
+            f = line.split()
+            if len(f) < 4 or f[3] != "01":                 # (01: established)
+                continue
+            try:
+                port = int(f[1].rsplit(":", 1)[1], 16)
+                raw = bytes.fromhex(f[2].rsplit(":", 1)[0])
+                # (the kernel's words, each in the computer's own order)
+                raw = b"".join(raw[i:i + 4][::-1] for i in range(0, len(raw), 4)) if sys.byteorder == "little" else raw
+                ip = ipaddress.ip_address(raw)
+            except (ValueError, IndexError):
+                continue
+            if getattr(ip, "ipv4_mapped", None):
+                ip = ip.ipv4_mapped
+            out.append((port, ip))
+    return out
+
+
+def busy(pi, src=HERE, now=None):
+    """what an Atari is using now, in words; [] when nothing (decided 14 Dec
+    2026: the automatic update never restarts a service while an Atari uses
+    the Gateway, a backup above all). A connection from another computer to
+    a service's port, or a backup whose files came in the last minutes (an
+    Atari reading its next file holds no connection). The dashboard and the
+    Mac's shares don't count: a browser or a Mac keeps them open all day, and
+    an update doesn't cut them"""
+    ports = {}
+    for svc in GATEWAYS:
+        if svc is DASH or not svc.installed(pi):
+            continue
+        try:
+            ns, _, _ = svc.current(pi, src)
+        except Failed:
+            continue
+        for p in svc.ports(ns):
+            if str(p).isdigit():
+                ports[int(p)] = svc.key
+    if CLAUDE.installed(pi):
+        m = re.search(r"--tcp \S*:(\d+)", CLAUDE.get_var(pi, "CLAUDE_ST_ARGS"))
+        ports[int(m.group(1)) if m else 2323] = "claude"
+    seen = {}
+    for port, ip in tcp_peers(pi):
+        if port in ports and not ip.is_loopback:
+            seen.setdefault(ports[port], set()).add(str(ip))
+    out = ["%s (%s)" % (key, ", ".join(sorted(ips))) for key, ips in sorted(seen.items())]
+    # a backup under way: its .partial written to lately
+    if BACKUP_SVC.installed(pi):
+        try:
+            ns, _, _ = BACKUP_SVC.current(pi, src)
+            store = ns.store
+        except (Failed, AttributeError):
+            store = None
+        now = time.time() if now is None else now
+        for d in glob.glob(os.path.join(pi.path(store or Backup.STORE), "*", "*", ".partial")):
+            try:
+                t = max(os.stat(os.path.join(d, n)).st_mtime for n in [""] + os.listdir(d))
+            except (OSError, ValueError):
+                continue
+            if now - t < BUSY_BACKUP_S:
+                out.append("a backup of %s under way" % os.path.basename(os.path.dirname(os.path.dirname(d))))
+    return out
+
+
 def auto_copy(src=HERE):
     """the AERA-Gateway copy update-pi.sh runs from: this one, a git copy"""
     copy = os.path.dirname(src)
@@ -3309,6 +3446,12 @@ def main(argv=None, pi=None):
                 raise Failed("Please run with sudo.")
             auto_update(pi, o)
             return 0
+        if cmd == "busy":
+            # (for update-pi.sh --if-new: 0 and what, while an Atari uses the Gateway; 1 when nothing)
+            what = busy(pi)
+            if what:
+                say("In use: " + "; ".join(what))
+            return 0 if what else 1
         if cmd not in ("install", "update", "remove", "set-key"):
             raise Usage("%s: the commands are install, update, status, remove, set-key and auto-update" % cmd)
         if cmd == "install" and rest[:1] == ["all"]:

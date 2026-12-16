@@ -2,6 +2,7 @@
 # Copyright (C) 2026 AERA | Erez Yaary
 """Tests for webgate: the proxy against a local server, as EWeb uses it."""
 
+import base64
 import contextlib
 import gzip
 import http.client
@@ -94,6 +95,27 @@ def heard(said, text, seconds=3):
         time.sleep(0.02)
     return False
 
+
+
+class ChromaTest(unittest.TestCase):
+    def test_a_webp_keeps_its_colours_whole(self):
+        """a picture that wasn't a JPEG is made a JPEG at 4:4:4, so coloured
+        text on white isn't smeared (a WebP screenshot, 12 Dec 2026); a JPEG
+        keeps 4:2:0"""
+        from PIL import Image, ImageDraw
+        im = Image.new("RGB", (640, 480), "white")
+        d = ImageDraw.Draw(im)
+        for y in range(20, 460, 24):
+            d.text((10, y), "movem.l d0-d7/a0-a6,-(sp)", fill=(220, 0, 0))
+        for fmt, want in (("WEBP", 0), ("JPEG", 2)):
+            src = io.BytesIO()
+            im.save(src, fmt, quality=80)
+            made = webgate.make_picture(src.getvalue(), 616)
+            self.assertIsNotNone(made, fmt)
+            out = Image.open(io.BytesIO(made[0]))
+            self.assertEqual(out.format, "JPEG", fmt)
+            from PIL import JpegImagePlugin
+            self.assertEqual(JpegImagePlugin.get_sampling(out), want, fmt)
 
 
 class LiveNumberTest(unittest.TestCase):
@@ -1830,6 +1852,69 @@ class CheckTest(unittest.TestCase):
         self.assertIsNone(webgate.BRIDGE.wanted)
         self.assertEqual(CheckSite.seen[-1], ("/smiley.gif", "mine=1", "EWeb/0.33 (Atari Falcon030)"))
 
+    def avatar(self, answer, headers=None, on_host=True):
+        """a picture behind the check, asked for as EWeb asks: the
+        extension's turn (its request and answer), and the answer to EWeb"""
+        webgate.BRIDGE.shown = (self.base if on_host else "https://elsewhere.example") + "/forum"
+        seen = []
+        t = threading.Thread(target=lambda: seen.append(self.extension(answer)))
+        t.start()
+        c = http.client.HTTPConnection("127.0.0.1", self.gw.server_address[1], timeout=30)
+        self.addCleanup(c.close)
+        h = {"User-Agent": "EWeb/0.33 (Atari Falcon030)", "Accept": "image/png,image/gif;q=0.9"}
+        h.update(headers or {})
+        c.request("GET", self.base + "/smiley.gif", headers=h)
+        r = c.getresponse()
+        data = r.read()
+        t.join()
+        return seen[0], r, data
+
+    def test_a_picture_behind_the_check_through_the_tab(self):
+        """an avatar Cloudflare keeps from webgate, on the host the tab has
+        passed the check on, is fetched by the tab's page (a forum's
+        avatars, 12 Dec 2026), and made as any picture; the log names no
+        path"""
+        from PIL import Image
+        out = io.BytesIO()
+        Image.new("RGB", (400, 300), (200, 40, 40)).save(out, "PNG")
+        png = out.getvalue()
+        said = []
+        with unittest.mock.patch.object(webgate.Config, "verbose", True), \
+                unittest.mock.patch.object(webgate.aeragate, "say", said.append):
+            w, r, data = self.avatar({"status": 200, "type": "image/png", "url": self.base + "/smiley.gif",
+                                      "b64": base64.b64encode(png).decode()},
+                                     {"X-Gateway-Picture": "fit=100"})
+            self.assertTrue(heard(said, "through the browser's tab"))
+        self.assertEqual(w["fetch"], self.base + "/smiley.gif")
+        self.assertEqual(w["url"], "")
+        self.assertEqual(r.status, 200)
+        self.assertIsNone(r.getheader("cf-mitigated"))
+        self.assertEqual(Image.open(io.BytesIO(data)).size[0], 100)
+        self.assertNotIn("smiley", "\n".join(said))
+        # without X-Gateway-Picture, as it came from the tab
+        w, r, data = self.avatar({"status": 200, "type": "image/png", "url": self.base + "/smiley.gif",
+                                  "b64": base64.b64encode(png).decode()})
+        self.assertEqual((r.status, r.getheader("Content-Type"), data), (200, "image/png", png))
+
+    def test_behind_the_check_anything_else_as_it_came(self):
+        for answer in ({"status": 200, "type": "text/html", "url": self.base + "/smiley.gif",
+                        "b64": base64.b64encode(b"<p>not a picture").decode()},
+                       {"status": 403, "type": "text/html", "url": self.base + "/smiley.gif"},
+                       {"status": 200, "type": "image/png", "url": "https://elsewhere.example/smiley.gif",
+                        "b64": base64.b64encode(b"\x89PNG").decode()},
+                       {"status": 200, "type": "image/png", "url": self.base + "/smiley.gif", "b64": "not base64!"},
+                       {"none": True}):
+            _, r, data = self.avatar(answer, {"X-Gateway-Picture": "fit=100"})
+            self.assertEqual((r.status, r.getheader("cf-mitigated"), data), (403, "challenge", CF_CHECK), answer)
+
+    def test_behind_the_check_on_another_host_not_asked(self):
+        """the tab on another host (it hasn't passed this one's check): the
+        check as it came, and the browser not asked"""
+        webgate.BRIDGE.shown = "https://elsewhere.example/forum"
+        r, data = self.ask("/smiley.gif", accept="image/png,image/gif;q=0.9")
+        self.assertEqual((r.status, data), (403, CF_CHECK))
+        self.assertIsNone(webgate.BRIDGE.wanted)
+
     def test_without_the_browser_as_it_came(self):
         webgate.Config.browser = False
         try:
@@ -2036,6 +2121,16 @@ class TlsTest(unittest.TestCase):
 
 class LogTest(ProxyTest):
     """what -v writes"""
+
+    def test_answers_told_to_the_dashboard(self):
+        """each answer to the Atari: its bytes and how long it took, and
+        nothing else (16 Dec 2026)"""
+        told = []
+        with unittest.mock.patch.object(webgate.aeragate, "tell_rate", lambda *a: told.append(a)):
+            r, data, _ = self.ask("GET", "/file.pdf")
+        self.assertEqual(r.status, 200)
+        self.assertEqual([a[:3] for a in told], [("127.0.0.1", "out", len(data))])
+        self.assertIsInstance(told[0][3], int)
 
     def test_verbose_log_never_the_request_line(self):
         """-v: a malformed request's line (with what a form sent) never in the log (7.3)"""

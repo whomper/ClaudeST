@@ -34,8 +34,10 @@ and its answer a piece at a time; common's http.c keeps the connection):
                                        files already safe, to be skipped, as
                                        a manifest ("EBACKUP 1 partial N")
     POST /v1/put?a=&s=&p=&off=&size=&date=&time=&attr=[&crc=]
-                                       a piece of a file; the last one with
-                                       its CRC-32: "safe" once on the disk
+                                       a piece of a file, or the whole of it
+                                       (1.3); the last one with its CRC-32,
+                                       or without it (1.3) for the
+                                       Gateway's own: "safe" once on the disk
     POST /v1/list?a=&s=[&first=1]      every file now on the Atari, in pieces,
                                        a line each: size TAB date TAB time
                                        TAB attributes TAB path
@@ -54,7 +56,7 @@ kept byte for byte. A manifest is text, a line for each file:
 
 date and time as GEMDOS gives them (16 bits each, in decimal), the
 attributes without the archive bit. The answer to a put is "at N" (go on
-from byte N), or "safe" when the file is whole, its CRC right and fsynced:
+from byte N), or "safe" when the file is whole, its CRC right and its bytes written:
 only then does EBackup clear the file's archive bit. A put at the wrong
 offset is refused with 409 "at N", so a backup cut short goes on where the
 Gateway has it.
@@ -95,9 +97,11 @@ from urllib.parse import parse_qs, urlsplit
 
 import aeragate
 
-VERSION = "1.2"
+VERSION = "1.7"
 
-PIECE_MAX = 1 << 20         # the most a put carries (the Atari sends 8 to 32 KB)
+PIECE_MAX = 1 << 20         # the most a put carries in memory (EBackup 0.8 and before send 8 to 32 KB); a bigger
+                            # one, a whole file (EBackup 0.9), goes to the disk as it comes
+STREAM_PIECE = 1 << 16      # a whole file's body read and written this much at a time
 LIST_MAX = 1 << 20          # the most a list piece carries
 FILE_MAX = 0x7FFFFFFF       # a GEMDOS file's size is a long
 KEEP_MAX = 99
@@ -233,6 +237,22 @@ def manifest_text(version, files):
     return "".join(lines).encode("latin-1")
 
 
+def boot_id():
+    """this start of the computer's id (Linux), "" where there is none"""
+    try:
+        with open("/proc/sys/kernel/random/boot_id") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+# a file is answered "safe" once its bytes are written, not synced: the computer keeps them through anything but
+# a power cut, and a power cut is a new start, so begin reads back (CRC) only what was marked safe before it
+# (1.5, 13 Dec 2026). Without a boot id, each file is synced as in 1.4
+BOOT_ID = boot_id()
+_booted = set()         # the partial backups whose SAFE has this start's "#boot" line (per process)
+
+
 def fsync_dir(d):
     try:
         fd = os.open(d, os.O_RDONLY)
@@ -308,23 +328,36 @@ class Partial:
     def exists(self):
         return os.path.isdir(self.dir)
 
-    def safe(self):
-        out = {}
+    def safe(self, unsure=None):
+        """the files marked safe; unsure (a set) gets those marked since another start of the computer, whose
+        bytes a power cut may have lost (1.5: "safe" no longer waits for a sync)"""
+        out, boot = {}, None
         try:
             with open(os.path.join(self.dir, "SAFE"), "r", encoding="latin-1", newline="\n") as f:
                 for line in f:
+                    if line.startswith("#boot "):
+                        boot = line[6:].strip()
+                        continue
                     e = line.rstrip("\n").split("\t", 5)
                     if len(e) == 6 and line.endswith("\n"):
                         out[e[5]] = (int(e[0]), int(e[1]), int(e[2]), int(e[3]), int(e[4], 16))
+                        if unsure is not None and boot is not None and boot != BOOT_ID:
+                            unsure.add(e[5])
+                        elif unsure is not None:
+                            unsure.discard(e[5])
         except FileNotFoundError:
             pass
         return out
 
     def mark_safe(self, p, entry):
         with open(os.path.join(self.dir, "SAFE"), "a", encoding="latin-1", newline="\n") as f:
+            # a new SAFE (a commit or an abort removes the backup's folder, and the next one in the same run makes
+            # another) has its own "#boot" line too
+            if BOOT_ID and (self.dir not in _booted or f.tell() == 0):
+                f.write("#boot %s\n" % BOOT_ID)    # (the lines after it written since this start of the computer)
+                _booted.add(self.dir)
             f.write("%d\t%d\t%d\t%d\t%08x\t%s\n" % (entry + (p,)))
-            f.flush()
-            os.fsync(f.fileno())
+            f.flush()       # (made durable with the rest at commit, os.sync: begin checks each file is there)
 
     def listed(self):
         out = {}
@@ -344,25 +377,55 @@ class Partial:
 
 # the requests
 
+def file_is(pt, p, size, crc=None):
+    """the backup under way has p, size bytes (and with crc, those bytes: read back)"""
+    try:
+        path = os.path.join(pt.dir, "files", atari_path(p)[0])
+        return os.path.getsize(path) == size and (crc is None or file_crc(path) == crc)
+    except (OSError, Refused):
+        return False
+
+
 def do_begin(q):
     a, s = check_name(q.get("a"), "Atari"), check_name(q.get("s"), "set")
     pt = Partial(a, s)
     os.makedirs(pt.dir, exist_ok=True)
-    safe = pt.safe()
+    # safe only what is there whole: a power cut before the commit's sync may have lost a folder's entry, or the
+    # bytes of a file marked safe before it (read back: its CRC)
+    unsure = set()
+    safe = {p: e for p, e in pt.safe(unsure).items() if file_is(pt, p, e[0], e[4] if p in unsure else None)}
     return 200, manifest_text("partial", safe), "begins (%d files safe already)" % len(safe)
 
 
-def do_put(q, body):
+def do_partial(q):
+    """1.6: what a backup cut short has safe, for Compare (an identical file is Same, decided 14 Dec 2026): begin's
+    list without beginning: nothing made, nothing read back (Compare only marks; the backup's begin checks)"""
+    a, s = check_name(q.get("a"), "Atari"), check_name(q.get("s"), "set")
+    pt = Partial(a, s)
+    if not pt.exists():
+        return 200, manifest_text("partial", {}), None
+    safe = {p: e for p, e in pt.safe().items() if file_is(pt, p, e[0])}
+    return 200, manifest_text("partial", safe), None
+
+
+def do_put(q, body, rest=None):
+    """a piece of a file: body, or (1.3) n bytes from rest, a reader of the request's body, written as they come
+    (a whole file, EBackup 0.9). Refused before its body is read, the body is read all the same and let go, so the
+    Atari, still sending it, hears why"""
     a, s = check_name(q.get("a"), "Atari"), check_name(q.get("s"), "set")
     rel, p = atari_path(q.get("p"))
     off = number(q, "off")
     size = number(q, "size")
     date, tm = number(q, "date", 0, 65535), number(q, "time", 0, 65535)
     attr = number(q, "attr", 0, 255) & ~0x20
+    want = q.get("crc")
+    if want is not None and not re.match(r"^[0-9A-Fa-f]{1,8}$", want):
+        raise Refused(400, "backupgate: a bad crc\n")
+    n = len(body) if rest is None else rest.n
     pt = Partial(a, s)
     if not pt.exists():
         raise Refused(409, "backupgate: no backup begun\n")
-    if off + len(body) > size:
+    if off + n > size:
         raise Refused(400, "backupgate: more than the file's size\n")
     dest = os.path.join(pt.dir, "files", rel)
     have = os.path.getsize(dest) if os.path.isfile(dest) else 0
@@ -371,28 +434,55 @@ def do_put(q, body):
         os.unlink(dest)
     if off != have:
         raise Refused(409, "at %d\n" % have)
-    if len(body) and free_bytes() - len(body) < Config.reserve:
+    if n and free_bytes() - n < Config.reserve:
         raise Refused(507, "backupgate: the Gateway's disk is full\n")
     os.makedirs(os.path.dirname(dest), exist_ok=True)
+    crc = 0
     with open(dest, "r+b" if off else "wb") as f:
         f.seek(off)
-        f.write(body)
-        done = off + len(body)
+        if rest is None:
+            f.write(body)
+            crc = zlib.crc32(body)
+        else:
+            while rest.n:
+                b = rest.read(STREAM_PIECE)
+                f.write(b)
+                crc = zlib.crc32(b, crc)
+        done = off + n
         if done < size:
             return 200, b"at %d\n" % done, None
         f.flush()
-        os.fsync(f.fileno())
-    want = q.get("crc")
-    if want is None or not re.match(r"^[0-9A-Fa-f]{1,8}$", want):
-        os.unlink(dest)
-        raise Refused(400, "backupgate: the last piece needs the file's crc\n")
-    crc = file_crc(dest)
-    if crc != int(want, 16):
+        # the file's bytes on the disk before "safe" (and its archive bit cleared on the Atari); its folder's entry
+        # and SAFE's line wait for the commit's one sync: three syncs a file made an SD card's Gateway answer in
+        # 500 ms every second or third file of a backup of 17,836 files (1.4, 13 Dec 2026)
+        if not BOOT_ID:
+            (os.fdatasync if hasattr(os, "fdatasync") else os.fsync)(f.fileno())
+    # the file's CRC: taken as it came when it came whole, else read back; the Atari's, when it sent one, compared
+    crc = crc & 0xFFFFFFFF if off == 0 else file_crc(dest)
+    if want is not None and crc != int(want, 16):
         os.unlink(dest)
         raise Refused(422, "crc %08x\n" % crc)
-    fsync_dir(os.path.dirname(dest))
     pt.mark_safe(p, (size, date, tm, attr, crc))
     return 200, b"safe\n", None
+
+
+class Body:
+    """a request's body read as it comes, n bytes of it left"""
+
+    def __init__(self, handler, n):
+        self.h, self.n = handler, n
+
+    def read(self, most):
+        b = self.h.rfile.read(min(most, self.n))
+        if not b:
+            self.h.close_connection = True
+            raise Refused(400, "backupgate: the body ended early\n")
+        self.n -= len(b)
+        return b
+
+    def drain(self):
+        while self.n:
+            self.read(STREAM_PIECE)
 
 
 def do_list(q, body):
@@ -426,7 +516,8 @@ def do_commit(q):
     pt = Partial(a, s)
     if not pt.exists():
         raise Refused(409, "backupgate: no backup begun\n")
-    listed, safe = pt.listed(), pt.safe()
+    unsure = set()
+    listed, safe = pt.listed(), pt.safe(unsure)
     have = versions(d)
     last = os.path.join(d, have[-1]) if have else None
     before = read_manifest(os.path.join(last, "MANIFEST")) if last else {}
@@ -435,7 +526,7 @@ def do_commit(q):
         rel = atari_path(p)[0]
         attr &= ~0x20
         e = safe.get(p)
-        if e and e[:3] == (size, date, tm) and os.path.isfile(os.path.join(pt.dir, "files", rel)):
+        if e and e[:3] == (size, date, tm) and file_is(pt, p, size, e[4] if p in unsure else None):
             files[p] = (size, date, tm, attr, e[4])
             sent += 1
             continue
@@ -460,6 +551,9 @@ def do_commit(q):
             os.unlink(os.path.join(pt.dir, "files", atari_path(p)[0]))
         except (OSError, Refused):
             pass
+    # every file sent, its folder's entry and SAFE durable at once, before the version is made of them
+    if hasattr(os, "sync"):
+        os.sync()
     v = new_version_name(d)
     vd = os.path.join(d, v)
     os.makedirs(os.path.join(pt.dir, "files"), exist_ok=True)
@@ -625,7 +719,7 @@ class Handler(BaseHTTPRequestHandler):
         a = q.get("a")
         return "%s %s" % (self.client_address[0], a if a and NAME_RE.match(a) else "-")
 
-    def read_body(self, limit):
+    def body_length(self, limit):
         n = self.headers.get("Content-Length")
         if self.headers.get("Transfer-Encoding") or n is None:
             self.close_connection = True
@@ -637,6 +731,10 @@ class Handler(BaseHTTPRequestHandler):
         if not 0 <= n <= limit:
             self.close_connection = True
             raise Refused(413, "backupgate: too big a piece\n")
+        return n
+
+    def read_body(self, limit):
+        n = self.body_length(limit)
         body = b""
         while len(body) < n:
             b = self.rfile.read(n - len(body))
@@ -652,7 +750,7 @@ class Handler(BaseHTTPRequestHandler):
         return super().parse_request()
 
     def serve(self, post):
-        path, q = "-", {}
+        path, q, rest = "-", {}, None
         t_line = getattr(self, "t_line", time.monotonic())
         waited = t_line - self.t_done if getattr(self, "t_done", None) else 0.0
         try:
@@ -664,11 +762,19 @@ class Handler(BaseHTTPRequestHandler):
             except (UnicodeError, ValueError):
                 raise Refused(400, "backupgate: a bad request\n")
             body = b""
-            if post:
-                body = self.read_body(PIECE_MAX if path == "/v1/put" else LIST_MAX)
+            if post and path == "/v1/put":
+                # a piece in memory, as before; a whole file (1.3) to the disk as it comes
+                n = self.body_length(FILE_MAX)
+                if n > PIECE_MAX:
+                    rest = Body(self, n)
+                else:
+                    body = self.read_body(PIECE_MAX)
+            elif post:
+                body = self.read_body(LIST_MAX)
             routes = {"/v1/begin": do_begin, "/v1/commit": do_commit, "/v1/abort": do_abort} if post else \
                      {"/v1/manifest": do_manifest, "/v1/sets": do_sets, "/v1/ataris": do_ataris,
-                      "/v1/versions": do_versions, "/v1/history": do_history, "/v1/counts": do_counts}
+                      "/v1/versions": do_versions, "/v1/history": do_history, "/v1/counts": do_counts,
+                      "/v1/partial": do_partial}
             if path in ("/", "/v1", "/v1/") and not post:
                 free = max(0, free_bytes() - Config.reserve) >> 20
                 self.answer(200, ("backupgate %s is running. Put this address in EBackup's Settings, "
@@ -679,12 +785,21 @@ class Handler(BaseHTTPRequestHandler):
                 return
             t_body = time.monotonic()
             if path in ("/v1/put", "/v1/list") and post:
-                fn = do_put if path == "/v1/put" else do_list
                 with set_lock(q.get("a"), q.get("s")):
-                    status, out, note = fn(q, body)
+                    try:
+                        status, out, note = do_put(q, body, rest) if path == "/v1/put" else do_list(q, body)
+                    except Refused:
+                        if rest is not None:
+                            rest.drain()    # the Atari still sending: its body taken, so it hears why
+                        raise
                 if path == "/v1/put":
-                    times_add((q.get("a"), q.get("s")), len(body), t_body - t_line, time.monotonic() - t_body,
-                              waited)
+                    # a whole file's arriving is its body's, read while it was stored: said as arriving
+                    stored = time.monotonic() - t_body
+                    n = len(body) if rest is None else int(self.headers.get("Content-Length"))
+                    times_add((q.get("a"), q.get("s")), n, t_body - t_line + (stored if rest else 0),
+                              0.0 if rest else stored, waited)
+                    if status == 200:
+                        self.tell_rate("in", n, t_line)
             elif path in routes:
                 with set_lock(q.get("a"), q.get("s")):
                     status, out, note = routes[path](q)
@@ -704,6 +819,8 @@ class Handler(BaseHTTPRequestHandler):
                 aeragate.say("%s %s -> %d" % (self.who(q), path, r.status))
             self.answer(r.status, r.text.encode("latin-1", "replace"))
         except OSError as e:
+            if rest is not None and rest.n:
+                self.close_connection = True    # a whole file's body not all read: the line can't go on
             if e.errno == errno.ENOSPC:
                 aeragate.say("%s the store is full" % self.who(q))
                 self.answer(507, b"backupgate: the Gateway's disk is full\n")
@@ -711,7 +828,15 @@ class Handler(BaseHTTPRequestHandler):
                 aeragate.say("%s %s: %s" % (self.who(q), path, e.strerror))
                 self.answer(500, b"backupgate: the Gateway can't read or write its store\n")
 
+    def tell_rate(self, way, nbytes, t0):
+        """1.7: a transfer's figures to the Gateway's dashboard (decided 16 Dec 2026): the Atari, the way, its bytes
+        and its milliseconds, never what was moved (an aeragate before it has none: nothing said)"""
+        tell = getattr(aeragate, "tell_rate", None)
+        if tell:
+            tell(self.client_address[0], way, nbytes, int((time.monotonic() - t0) * 1000))
+
     def send_file(self, q):
+        t0 = time.monotonic()
         vd, v = version_dir(q)
         rel, p = atari_path(q.get("p"))
         if vd is None:
@@ -743,15 +868,20 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in extra:
             self.send_header(k, v)
         self.end_headers()
-        with open(f_path, "rb") as f:
-            f.seek(first)
-            while n > 0:
-                b = f.read(min(n, 65536))
-                if not b:           # the file shrank under us: the connection can't go on
-                    self.close_connection = True
-                    return
-                self.wfile.write(b)
-                n -= len(b)
+        sent = 0
+        try:
+            with open(f_path, "rb") as f:
+                f.seek(first)
+                while n > 0:
+                    b = f.read(min(n, 65536))
+                    if not b:           # the file shrank under us: the connection can't go on
+                        self.close_connection = True
+                        return
+                    self.wfile.write(b)
+                    n -= len(b)
+                    sent += len(b)
+        finally:
+            self.tell_rate("out", sent, t0)
 
     def do_GET(self):
         self.serve(False)

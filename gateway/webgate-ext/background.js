@@ -190,6 +190,18 @@ async function next() {
           // tab's page, if it is still the page EWeb has; what changed
           // goes back, or the page it went to (sent by that page itself)
           await press(tab, w);
+        } else if (w.fetch) {
+          // a picture Cloudflare's check kept from webgate, fetched by the
+          // tab's page itself (same-origin: the pass never leaves the
+          // browser; content.js sends only a picture back)
+          let r = {none: true};
+          if (tab)
+            r = await chrome.tabs.sendMessage(tab.id, {fetch: w.fetch}).catch(() => ({none: true})) || {none: true};
+          await fetch(WEBGATE + "/snapshot?id=" + encodeURIComponent(w.id), {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(r),
+          }).catch(() => {});
         } else if (w.snap) {
           // the page shown now, as a snapshot (live view's "as a page")
           wanted = w;

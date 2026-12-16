@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import zlib
 from http.server import ThreadingHTTPServer
@@ -257,10 +258,233 @@ class Gate(unittest.TestCase):
                          "EBACKUP 1 partial 1\n4\t3\t4\t0\t%08x\tC:\\DONE.TXT\n" % zlib.crc32(b"done"))
         st, out, _ = self.req("POST", "/v1/put?" + q(off=16384, **args), data[16384:24576])
         self.assertEqual((st, out), (409, b"at 8192\n"))
-        st, out, _ = self.req("POST", "/v1/put?" + q(off=8192, **args), data[8192:])
-        self.assertEqual(st, 400)       # no crc on the last piece
         self.assertEqual(self.put_file(a, s, "C:\\HALF.BIN", data, 1, 1, 0), (200, b"safe\n"))
         self.req("POST", "/v1/abort?" + q(a=a, s=s), b"")
+
+    def test_a_last_piece_without_its_crc_takes_the_gateways(self):
+        """1.3: the Atari may leave the CRC to the Gateway (EBackup 0.9's whole files)"""
+        a, s = "Falcon", "NoCrc"
+        data = os.urandom(20000)
+        self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")
+        args = dict(a=a, s=s, p="C:\\X.BIN", size=len(data), date=1, time=2, attr=0)
+        self.assertEqual(self.req("POST", "/v1/put?" + q(off=0, **args), data[:8192])[:2], (200, b"at 8192\n"))
+        self.assertEqual(self.req("POST", "/v1/put?" + q(off=8192, **args), data[8192:])[:2], (200, b"safe\n"))
+        st, out, _ = self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")
+        self.assertIn(("%08x\tC:\\X.BIN" % zlib.crc32(data)).encode(), out)
+        self.req("POST", "/v1/abort?" + q(a=a, s=s), b"")
+
+    def test_a_whole_file_in_one_put_goes_to_the_disk_as_it_comes(self):
+        """1.3: a file sent whole, bigger than a piece kept in memory, its CRC the Gateway's"""
+        a, s = "Falcon", "Whole"
+        data = os.urandom(backupgate.PIECE_MAX + 123457)
+        files = {"C:\\BIG.TIF": (data, 7, 8)}
+        st, out, _ = self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")
+        args = dict(a=a, s=s, p="C:\\BIG.TIF", off=0, size=len(data), date=7, time=8, attr=0x20)
+        LOG.clear()
+        self.assertEqual(self.req("POST", "/v1/put?" + q(**args), data)[:2], (200, b"safe\n"))
+        self.assertEqual(self.backup(a, s, files, send=())[0], 200)
+        head, m = self.manifest(a, s)
+        self.assertEqual(m["C:\\BIG.TIF"][4], zlib.crc32(data) & 0xFFFFFFFF)
+        st, out, _ = self.req("GET", "/v1/file?" + q(a=a, s=s, v=head.split()[2], p="C:\\BIG.TIF"))
+        self.assertEqual((st, out == data), (200, True))
+        self.assertTrue(any("1 piece" in l for l in LOG), LOG)
+
+    def test_a_whole_file_refused_is_read_all_the_same(self):
+        """refused before its body is read, the Atari still sending it hears why, and the line goes on"""
+        data = bytes(backupgate.PIECE_MAX + 1000)
+        args = dict(a="Falcon", s="NotBegun", p="C:\\X", off=0, size=len(data), date=0, time=0, attr=0)
+        st, out, _ = self.req("POST", "/v1/put?" + q(**args), data)
+        self.assertEqual((st, out), (409, b"backupgate: no backup begun\n"))
+        self.req("POST", "/v1/begin?" + q(a="Falcon", s="Bad"), b"")
+        args.update(s="Bad", crc="12345678")
+        st, out, _ = self.req("POST", "/v1/put?" + q(**args), data)
+        self.assertEqual(st, 422)
+        self.assertEqual(self.req("GET", "/v1/")[0], 200)       # the same connection, still good
+        self.req("POST", "/v1/abort?" + q(a="Falcon", s="Bad"), b"")
+
+    def test_begin_names_safe_only_what_is_there_whole(self):
+        """1.4: a file's folder entry is synced at the commit; a power cut before it may lose a file marked safe:
+        begin leaves it out, so it is sent again"""
+        a, s = "Falcon", "Cut2"
+        self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")
+        self.assertEqual(self.put_file(a, s, "C:\\KEPT.TXT", b"kept"), (200, b"safe\n"))
+        self.assertEqual(self.put_file(a, s, "C:\\LOST.TXT", b"lost"), (200, b"safe\n"))
+        lost = os.path.join(self.store, a, s, backupgate.PARTIAL, "files", "C", "LOST.TXT")
+        os.unlink(lost)
+        st, out, _ = self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")
+        self.assertIn(b"KEPT.TXT", out)
+        self.assertNotIn(b"LOST.TXT", out)
+        self.req("POST", "/v1/abort?" + q(a=a, s=s), b"")
+
+    def test_each_put_and_restore_tells_the_dashboard_its_figures(self):
+        """1.7: a put's body and a restore's file each give the dashboard one figure (the Atari, the way, its bytes
+        and milliseconds; decided 16 Dec 2026); a list, a manifest or a refused put give none"""
+        calls = []
+        saved = getattr(aeragate, "tell_rate", None)
+        aeragate.tell_rate = lambda client, way, nbytes, ms: calls.append((client, way, nbytes, ms))
+        try:
+            a, s = "Falcon", "Rates"
+            data = bytes(range(256)) * 20               # 5120 bytes: one put
+            st, out, _ = self.backup(a, s, {"C:\\R.BIN": (data, 0x5588, 0x9000)})
+            self.assertEqual(st, 200, out)
+            self.assertEqual([c[1:3] for c in calls], [("in", 5120)])
+            self.assertEqual(calls[0][0], "127.0.0.1")
+            self.assertGreaterEqual(calls[0][3], 0)
+            del calls[:]
+            self.manifest(a, s)
+            st, out, _ = self.req("GET", "/v1/file?" + q(a=a, s=s, p="C:\\R.BIN"))
+            self.assertEqual((st, out), (200, data))
+            for _ in range(200):            # (told once the last byte is written: the reader may be first)
+                if calls:
+                    break
+                time.sleep(0.01)
+            self.assertEqual([c[1:3] for c in calls], [("out", 5120)])
+            del calls[:]
+            st, out, _ = self.req("POST", "/v1/put?" + q(a=a, s="NoBegin", p="C:\\X", off=0, size=1, date=0,
+                                                         time=0, attr=0, crc="00000000"), b"x")
+            self.assertNotEqual(st, 200)
+            self.assertEqual(calls, [])
+        finally:
+            if saved is None:
+                del aeragate.tell_rate
+            else:
+                aeragate.tell_rate = saved
+
+    def test_partial_names_what_a_backup_cut_short_has_safe(self):
+        """1.6: Compare asks what a backup cut short has safe (an identical file is Same, decided 14 Dec 2026):
+        begin's list, with nothing begun, made or read back; empty for a set with none"""
+        a, s = "Falcon", "Halfway"
+        st, out, _ = self.req("GET", "/v1/partial?" + q(a=a, s=s))
+        self.assertEqual((st, out), (200, b"EBACKUP 1 partial 0\n"))
+        self.assertFalse(os.path.isdir(os.path.join(self.store, a, s, backupgate.PARTIAL)))   # nothing made
+        self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")
+        self.assertEqual(self.put_file(a, s, "C:\\SENT.TXT", b"sent"), (200, b"safe\n"))
+        self.assertEqual(self.put_file(a, s, "C:\\GONE.TXT", b"gone"), (200, b"safe\n"))
+        os.unlink(os.path.join(self.store, a, s, backupgate.PARTIAL, "files", "C", "GONE.TXT"))
+        st, out, _ = self.req("GET", "/v1/partial?" + q(a=a, s=s))
+        self.assertEqual(st, 200)
+        self.assertIn(b"C:\\SENT.TXT", out)
+        self.assertNotIn(b"GONE.TXT", out)          # not there whole: not safe
+        self.req("POST", "/v1/abort?" + q(a=a, s=s), b"")
+
+    def test_a_file_marked_safe_before_a_power_cut_is_read_back(self):
+        """1.5: "safe" without a sync; after a new start of the computer (another boot id) begin reads back what
+        was marked safe before it, and a file whose bytes were lost (its size kept) is sent again"""
+        a, s = "Falcon", "Power"
+        self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")
+        self.assertEqual(self.put_file(a, s, "C:\\GOOD.TXT", b"good bytes"), (200, b"safe\n"))
+        self.assertEqual(self.put_file(a, s, "C:\\BAD.TXT", b"lost bytes"), (200, b"safe\n"))
+        bad = os.path.join(self.store, a, s, backupgate.PARTIAL, "files", "C", "BAD.TXT")
+        with open(bad, "wb") as f:
+            f.write(bytes(10))          # the size kept, the bytes not (a power cut on a disk without ordered data)
+        st, out, _ = self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")
+        self.assertIn(b"BAD.TXT", out)  # the same start: trusted, as the computer kept what it was given
+        was = backupgate.BOOT_ID
+        backupgate.BOOT_ID = "another-start"
+        try:
+            st, out, _ = self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")
+        finally:
+            backupgate.BOOT_ID = was
+        self.assertIn(b"GOOD.TXT", out)
+        self.assertNotIn(b"BAD.TXT", out)
+        # and the commit, under the other boot id too, says it is missing (the CRC kept in SAFE, taken from the
+        # bytes as they arrived, not from the copy on the disk)
+        lst = "10\t%d\t%d\t0\tC:\\GOOD.TXT\n10\t%d\t%d\t0\tC:\\BAD.TXT\n" % (0x5588, 0x9000, 0x5588, 0x9000)
+        self.assertEqual(self.req("POST", "/v1/list?" + q(a=a, s=s, first=1), lst.encode())[0], 200)
+        backupgate.BOOT_ID = "another-start"
+        try:
+            st, out, _ = self.req("POST", "/v1/commit?" + q(a=a, s=s, keep=5), b"")
+        finally:
+            backupgate.BOOT_ID = was
+        self.assertEqual((st, out), (409, b"missing 1\nC:\\BAD.TXT\n"))
+        self.req("POST", "/v1/abort?" + q(a=a, s=s), b"")
+
+    def test_each_new_safe_has_its_boot_line(self):
+        """a commit removes the backup's folder; the next backup in the same run makes a new SAFE, which starts with
+        this start's "#boot" line too (else its lines would be trusted on size alone after a power cut)"""
+        a, s = "Falcon", "Daily"
+        files = {"C:\\D.TXT": (b"day one", 1, 1)}
+        path = os.path.join(self.store, a, s, backupgate.PARTIAL, "SAFE")
+        for day in (b"day one", b"day two!"):
+            files["C:\\D.TXT"] = (day, 1, len(day))
+            self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")
+            self.assertEqual(self.put_file(a, s, "C:\\D.TXT", day, 1, len(day)), (200, b"safe\n"))
+            with open(path, "rb") as f:
+                self.assertTrue(f.read().startswith(b"#boot "), day)
+            self.assertEqual(self.backup(a, s, files, send=())[0], 200)
+        self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")
+        self.assertEqual(self.put_file(a, s, "C:\\E.TXT", b"e"), (200, b"safe\n"))
+        self.req("POST", "/v1/abort?" + q(a=a, s=s), b"")
+        self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")
+        self.assertEqual(self.put_file(a, s, "C:\\E.TXT", b"e"), (200, b"safe\n"))
+        with open(path, "rb") as f:
+            self.assertTrue(f.read().startswith(b"#boot "), "after an abort")
+        self.req("POST", "/v1/abort?" + q(a=a, s=s), b"")
+
+    def test_without_a_boot_id_each_file_is_synced_before_safe(self):
+        """no boot id (not Linux): "safe" waits for the file's bytes to be synced, as 1.4, and SAFE has no boot line"""
+        a, s = "Falcon", "NoBoot"
+        calls = []
+        was_boot = backupgate.BOOT_ID
+        was_sync = getattr(backupgate.os, "fdatasync", None)
+        backupgate.BOOT_ID = ""
+        backupgate.os.fdatasync = lambda fd: calls.append(fd)
+        try:
+            self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")
+            data = bytes(backupgate.PIECE_MAX + 10)     # a whole file, as EBackup 0.9 sends it
+            args = dict(a=a, s=s, p="C:\\W.BIN", off=0, size=len(data), date=1, time=1, attr=0)
+            self.assertEqual(self.req("POST", "/v1/put?" + q(**args), data)[:2], (200, b"safe\n"))
+            self.assertEqual(self.put_file(a, s, "C:\\P.TXT", b"a piece"), (200, b"safe\n"))
+            self.assertEqual(len(calls), 2)
+            with open(os.path.join(self.store, a, s, backupgate.PARTIAL, "SAFE"), "rb") as f:
+                self.assertNotIn(b"#boot", f.read())
+        finally:
+            backupgate.BOOT_ID = was_boot
+            if was_sync is None:
+                del backupgate.os.fdatasync
+            else:
+                backupgate.os.fdatasync = was_sync
+        self.req("POST", "/v1/abort?" + q(a=a, s=s), b"")
+
+    def test_a_lost_safe_line_brings_the_file_again_through_the_commit(self):
+        """SAFE's last line lost (a power cut before the commit's sync): the file is in no version and not safe, so
+        commit says it is missing, and the Atari sends it whatever its archive bit (EBackup's itest 8)"""
+        a, s = "Falcon", "LostLine"
+        self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")
+        self.assertEqual(self.put_file(a, s, "C:\\ONE.TXT", b"one", 1, 1), (200, b"safe\n"))
+        self.assertEqual(self.put_file(a, s, "C:\\TWO.TXT", b"two", 1, 1), (200, b"safe\n"))
+        path = os.path.join(self.store, a, s, backupgate.PARTIAL, "SAFE")
+        with open(path, "rb") as f:
+            lines = f.read().split(b"\n")
+        with open(path, "wb") as f:
+            f.write(b"\n".join(l for l in lines if b"TWO.TXT" not in l))
+        lst = "3\t1\t1\t0\tC:\\ONE.TXT\n3\t1\t1\t0\tC:\\TWO.TXT\n"
+        self.assertEqual(self.req("POST", "/v1/list?" + q(a=a, s=s, first=1), lst.encode())[0], 200)
+        st, out, _ = self.req("POST", "/v1/commit?" + q(a=a, s=s, keep=5), b"")
+        self.assertEqual((st, out), (409, b"missing 1\nC:\\TWO.TXT\n"))
+        self.assertEqual(self.put_file(a, s, "C:\\TWO.TXT", b"two", 1, 1), (200, b"safe\n"))
+        self.assertEqual(self.req("POST", "/v1/commit?" + q(a=a, s=s, keep=5), b"")[0], 200)
+
+    def test_a_file_marked_safe_but_short_is_sent_again(self):
+        """written, synced, then cut short (a power cut's lost blocks): begin leaves it out and commit says it
+        is missing, so the Atari sends it again"""
+        a, s = "Falcon", "Short"
+        files = {"C:\\WHOLE.TXT": (b"whole", 1, 1), "C:\\SHORT.TXT": (b"short file", 1, 1)}
+        self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")
+        for p, (data, date, tm) in files.items():
+            self.assertEqual(self.put_file(a, s, p, data, date, tm), (200, b"safe\n"))
+        short = os.path.join(self.store, a, s, backupgate.PARTIAL, "files", "C", "SHORT.TXT")
+        with open(short, "r+b") as f:
+            f.truncate(3)
+        st, out, _ = self.req("POST", "/v1/begin?" + q(a=a, s=s), b"")
+        self.assertIn(b"WHOLE.TXT", out)
+        self.assertNotIn(b"SHORT.TXT", out)
+        lst = "".join("%d\t%d\t%d\t%d\t%s\n" % (len(d), date, tm, 0, p) for p, (d, date, tm) in files.items())
+        self.assertEqual(self.req("POST", "/v1/list?" + q(a=a, s=s, first=1), lst.encode("latin-1"))[0], 200)
+        st, out, _ = self.req("POST", "/v1/commit?" + q(a=a, s=s, keep=5), b"")
+        self.assertEqual((st, out), (409, b"missing 1\nC:\\SHORT.TXT\n"))
+        self.assertEqual(self.put_file(a, s, "C:\\SHORT.TXT", b"short file", 1, 1), (200, b"safe\n"))
+        self.assertEqual(self.req("POST", "/v1/commit?" + q(a=a, s=s, keep=5), b"")[0], 200)
 
     def test_answers_go_out_at_once(self):
         """each answer whole and at once (TCP_NODELAY, one write): a client that delays its ACKs, as STinG may, and

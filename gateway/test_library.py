@@ -41,6 +41,14 @@ sys.stdout.write("pages %d kind %s title %s\n" % (len(pages), kind, title) + "".
 AERAPDF = r'''#!/usr/bin/env python3
 import json, os, sys, time
 a = sys.argv[1:]
+if "--keep-password" in a:
+    # EPDF 2.61's aerapdf with LIB_AERAPDF=--keeps; an older one refuses it
+    if "--keeps" not in os.environ.get("LIB_AERAPDF", ""):
+        sys.stderr.write("econvert: --keep-password?\n")
+        sys.exit(2)
+    if "--password-fd" not in a:
+        sys.stderr.write("econvert: --keep-password needs --password-fd\n")
+        sys.exit(2)
 with open(os.environ["LIB_RUNS"], "a") as f:
     f.write(json.dumps(a) + "\n")
 for n in (250, 500, 1000):
@@ -851,6 +859,41 @@ class LibraryTest(unittest.TestCase):
             self.assertTrue(g.read().startswith(b"\xff\xd8\xff"))       # (the photo as it was)
 
     @unittest.skipUnless(os.environ.get("AERAPDF"), "the real aerapdf: AERAPDF=pdf/aerapdf (CI's Python 3.12)")
+    def test_real_protected_copy_kept(self):
+        """the real aerapdf and pdftext this release carries (EPDF 2.61): a
+        protected master (tests/pdf/locked/) is indexed as locked, its copy
+        made with the user's password is written under it (/Encrypt, and
+        pdftext can't read it without), cached, and given again without
+        the password and without being made again"""
+        a = os.path.abspath(os.environ["AERAPDF"])
+        t = os.path.join(os.path.dirname(a), "pdftext")
+        fonts = os.path.abspath(os.environ.get("AERAPDF_FONTS", "/usr/share/fonts/truetype/liberation"))
+        locked = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "pdf", "locked")
+        shutil.copy(os.path.join(locked, "locked-aes-256.pdf"), os.path.join(self.root, "Vault.pdf"))
+        import pdfgate
+        self.lib = library.Library(self.root, self.state, library.Tools(a, t, a, fonts), other="keep",
+                                   pdfgate=pdfgate)
+        self.assertTrue(self.lib.tools.keeps_password())
+        self.lib.scan()
+        self.lib.index_waiting()
+        d = self.lib.doc("/Vault.pdf")
+        self.assertEqual(d["locked"], 1)
+        with self.assertRaises(library.LibError) as e:
+            self.lib.make_variant(d, {"pages": "mono"}, lambda *a: None, password=bytearray(b"wrong-one"))
+        self.assertEqual(e.exception.code, 450)
+        out, once = self.lib.make_variant(d, {"pages": "mono"}, lambda *a: None, password=bytearray(b"q7-zebra"))
+        self.assertFalse(once)
+        self.assertEqual(out, self.lib.variant_path(d, {"pages": "mono"}))
+        with open(out, "rb") as f:
+            got = f.read()
+        self.assertTrue(got.startswith(b"%PDF"))
+        self.assertIn(b"/Encrypt", got)                         # (under its password)
+        r = subprocess.run([t, "--index", out], capture_output=True)
+        self.assertEqual(r.returncode, 5)                       # (pdftext can't read it without)
+        self.assertEqual(self.lib.make_variant(d, {"pages": "mono"}, lambda *a: None), (out, False))
+        self.assertEqual(self.lib.state(d, {"pages": "mono"}), "ready")
+
+    @unittest.skipUnless(os.environ.get("AERAPDF"), "the real aerapdf: AERAPDF=pdf/aerapdf (CI's Python 3.12)")
     def test_real_picture(self):
         """the real aerapdf this release carries makes a JPEG (made here,
         wider than tall) a one-page PDF, and pdfedit puts its page in an
@@ -1089,6 +1132,50 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(len(os.listdir(trash)), 7)
         self.store(f, "/New.pdf", pdf("new"), 0)                           # (nothing replaced: nothing kept)
         self.assertEqual(len(os.listdir(trash)), 7)
+
+    def test_a_protected_masters_copy_kept_under_its_password(self):
+        """with an aerapdf that has --keep-password (EPDF 2.61; LIBRARY.md
+        "The protected copy", decided 3 Dec 2026): the copy is written
+        under the password and cached as any variant, so it opens again
+        without being made; AERA.state ready once made; a wrong password
+        caches nothing"""
+        import base64
+        os.environ["LIB_AERAPDF"] = "--keeps"
+        self.addCleanup(os.environ.pop, "LIB_AERAPDF", None)
+        self.lib.tools.keeps.clear()
+        self.put("Locked.pdf", pdf("the vault plan", extra="LOCKED: kept-vault-7\n"))
+        self.lib.scan()
+        self.lib.index_waiting()
+        variants = os.path.join(self.root, ".aera", "variants")
+        f = self.ftp()
+        f.sendcmd("SITE VARIANT pages=mono")
+        self.assertIn("AERA.state=locked", f.sendcmd("MLST /Locked.pdf"))
+        f.sendcmd("SITE VARIANT password=" + base64.b64encode(b"wrong").decode())
+        self.assertEqual(self.ask(f, "SITE PREPARE /Locked.pdf")[1], "450 the PDF needs a password")
+        self.assertEqual(os.listdir(variants), [])
+        f.sendcmd("SITE VARIANT password=" + base64.b64encode(b"kept-vault-7").decode())
+        r = self.ask(f, "SITE PREPARE /Locked.pdf")[1]
+        self.assertTrue(r.startswith("200 ready"), r)
+        got = self.get(f, "RETR /Locked.pdf")
+        self.assertIn(b"--keep-password --password-fd", got)
+        self.assertEqual(len(os.listdir(variants)), 1)              # (cached, not once)
+        self.assertEqual(self.get(f, "RETR /Locked.pdf"), got)      # (and kept for this session)
+        self.assertIn("AERA.state=ready", f.sendcmd("MLST /Locked.pdf"))
+        f.quit()
+        runs = len(self.aerapdf_runs())
+        g = self.ftp()                                              # another session, no password:
+        g.sendcmd("SITE VARIANT pages=mono")
+        self.assertTrue(self.ask(g, "SITE PREPARE /Locked.pdf")[1].startswith("200 ready"))
+        self.assertEqual(self.get(g, "RETR /Locked.pdf"), got)      # the copy as it was made
+        self.assertEqual(len(self.aerapdf_runs()), runs)            # (not made again)
+
+    def test_an_older_aerapdf_keeps_the_copy_once(self):
+        """an aerapdf without --keep-password: asked once, and the copy is
+        made for one RETR as before"""
+        self.lib.tools.keeps.clear()
+        self.assertFalse(self.lib.tools.keeps_password())
+        self.assertFalse(self.lib.tools.keeps_password())
+        self.assertEqual(len(self.lib.tools.keeps), 1)
 
     # ---- the Library window (EPDF's LIBRARY.md, option B)
     def facts(self, line):
