@@ -182,7 +182,9 @@
     session each new step is shown as it comes, stopping at its own first
     line only when it alone is longer than the pane. A chat or session
     you open is taken in while "Loading..." shows, then shown at its end
-    in one go.
+    in one go. With the AERA Gateway 2.2 or later, a bar under
+    "Loading..." shows how far a long one has come: "Reading from
+    claude.ai", then "Coming over the network".
 
   See also: @{"The status area" link "The status area"}
 @endnode

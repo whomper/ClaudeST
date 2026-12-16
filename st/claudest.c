@@ -281,6 +281,7 @@ static char save_path[160];
 #define D_LIST    32		/* the list only, not the menu above it */
 #define D_WORDS   64		/* the status line's words only (a phase) */
 #define D_DOT     256		/* a working row's dot only, as it pulses (dot_row) */
+#define D_LOAD    512		/* the progress bar of a chat being opened only (draw_loadbar) */
 /* the whole window, its frame, header and status too: uncovered, resized
    or new. D_ALL alone is its four parts, each in its own area: a new chat
    or another area of the sidebar (F2: an ST's 320 ms whole, the status
@@ -308,6 +309,11 @@ static short pending_scroll;		/* lines auto-scrolled since last redraw */
    bridge's S, or Y when a reply goes on): 2 Dec 2026, a session's history
    had been drawn and scrolled piece by piece for 20 seconds */
 static short open_wait, opening;
+/* a chat or session being opened: how far it has come, from the bridge's
+   l lines (Gateway 2.2 on): reading it from claude.ai, then its coming
+   over the network. 0 total: no bar (decided 16 Dec 2026) */
+static long load_done, load_total;
+static char load_cap[40];
 
 /* the link to the bridge: TCP through STinG (the serial cable went in
    2.3, 9 Nov 2026: networking only) */
@@ -1991,6 +1997,56 @@ static void draw_row(short r, short li, short y, short col)
 		line(tx + cw / 2, y, tx + cw / 2, y + ch - 1, 1);
 }
 
+/* the progress bar under "Loading...": its caption and how far, then
+   the bar, two rows of the text area below the line. The rows it covers
+   are no line's on the screen now (shown), so the chat, once in, is
+   drawn over them whole */
+static void loadbar_box(short *b)
+{
+	short w = pw - 4 * cw;
+	if (w > 40 * cw)
+		w = 40 * cw;
+	b[0] = px + 2 * cw;
+	b[1] = ty + 3 * ch;
+	b[2] = w;
+	b[3] = 2 * ch + 4;
+}
+
+static void draw_loadbar(void)
+{
+	static char t[56];
+	short b[4], h, bx2, done, r, n;
+	long pct;
+
+	if (!load_total || !(opening || open_wait))
+		return;
+	loadbar_box(b);
+	pct = load_done >= load_total ? 100 : load_done * 100 / load_total;
+	strlcpy_(t, load_cap, sizeof(t) - 8);
+	n = strlen(t);
+	t[n++] = ' ';
+	t[n++] = ' ';
+	n = put_num(t + n, (u16)pct) - t;
+	t[n++] = '%';
+	t[n] = 0;
+	if (n > b[2] / cw)
+		n = b[2] / cw;
+	fill(b[0], b[1], b[0] + b[2] - 1, b[1] + b[3] - 1, 0);
+	text(b[0], b[1], t, n, 0, 1);
+	h = ch / 2 < 6 ? 6 : ch / 2;
+	r = b[1] + ch + 3;
+	bx2 = b[0] + b[2] - 1;
+	line(b[0], r, bx2, r, 1);
+	line(bx2, r, bx2, r + h, 1);
+	line(bx2, r + h, b[0], r + h, 1);
+	line(b[0], r + h, b[0], r, 1);
+	done = (short)((long)(b[2] - 4) * pct / 100);
+	if (done > 0)
+		fill(b[0] + 2, r + 2, b[0] + 1 + done, r + h - 2, sel_pen());
+	for (n = 3; n < 6 && n < SHOWN_MAX; n++)
+		shown[n].off = -1;
+}
+
 static void draw_text(short from_row)
 {
 	short r, y;
@@ -2057,6 +2113,7 @@ static void draw_text(short from_row)
 	y = ty + rows * ch;
 	if (row_visible(y, wy + wh - input_h - 1))
 		fill(px, y, px + pw - 1, wy + wh - input_h - 1, 0);
+	draw_loadbar();		/* over what it covers, while a chat comes in */
 }
 
 /* the screen update lock taken, and 1 when the window is wholly in view
@@ -2401,6 +2458,8 @@ static void redraw_areas(short mask, short (*areas)[4], short na)
 			text_clip(vh, clip);
 			if (mask & (D_SIDEBAR | D_LIST))
 				draw_sidebar();
+			else if (mask & D_LOAD)
+				draw_loadbar();
 			else if (mask & D_WORDS)
 				draw_status_words();
 			else if (mask & D_DOT) {	/* a few pixels: off the screen, shown at once */
@@ -2514,6 +2573,11 @@ static void flush_dirty(void)
 			redraw(D_WORDS, st_dtx, status_y, st_wend - st_dtx, row_h);
 		if (dirty & D_TITLE)
 			redraw(D_TITLE, px, wy, pw, title_h + 1);
+		if ((dirty & D_LOAD) && !(dirty & D_TEXT)) {	/* a whole text's redraw draws it too */
+			short b[4];
+			loadbar_box(b);
+			redraw(D_LOAD, b[0], b[1], b[2], b[3]);
+		}
 		if (dirty & D_TEXT) {
 			short r0 = text_dirty_row < rows ? text_dirty_row : rows;
 			short y0 = ty + r0 * ch;
@@ -2657,6 +2721,11 @@ static void handle_line(char *s)
 		;		/* the old chat's end, not this one's */
 	} else if ((opening || open_wait) && (c == 'S' || c == 'Y')) {
 		open_wait = 0;
+		if (load_total) {	/* its bar gone with it */
+			load_total = 0;
+			text_dirty_row = 0;
+			dirty |= D_TEXT;
+		}
 		if (opening) {	/* all of it in: its end, drawn once */
 			opening = 0;
 			top_line = nlines - rows;
@@ -2697,6 +2766,23 @@ static void handle_line(char *s)
 				strlcpy_(usage_lbl, q, sizeof(usage_lbl));
 				dirty |= D_STATUS;
 			}
+		}
+		break;
+	case 'l':			/* l <done> <total> <caption> : how far the chat being
+				   opened has come (Gateway 2.2); drawn only while it is */
+		if ((opening || open_wait) && n > 2) {
+			long d = 0, t = 0;
+			const char *q;
+			for (q = f[1]; *q >= '0' && *q <= '9'; q++)
+				d = d * 10 + (*q - '0');
+			for (q = f[2]; *q >= '0' && *q <= '9'; q++)
+				t = t * 10 + (*q - '0');
+			load_done = d;
+			load_total = t;
+			strlcpy_(load_cap, n > 3 ? f[3] : "Loading", sizeof(load_cap));
+			dirty |= t ? D_LOAD : D_TEXT;
+			if (!t)
+				text_dirty_row = 0;
 		}
 		break;
 	case 'N':			/* N <text> : a passing notice */
@@ -3861,6 +3947,7 @@ static void open_item(short i)
 	}
 	if (!strcmp(kind, "CHAT") || !strcmp(kind, "CODE")) {
 		open_code = !strcmp(kind, "CODE");
+		load_total = 0;		/* another's bar, if one was coming */
 		strlcpy_(cur_id, it->id, sizeof(cur_id));
 		strlcpy_(want_id, it->id, sizeof(want_id));
 		open_wait = 1;

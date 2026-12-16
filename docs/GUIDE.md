@@ -283,7 +283,10 @@ Replies still come in while it is iconified.
   fills in below, so you read it from its start. In a Claude Code session
   each new step is shown as it comes, stopping at its own first line only
   when it alone is longer than the pane. A chat or session you open is
-  taken in while *Loading…* shows, then shown at its end in one go.
+  taken in while *Loading…* shows, then shown at its end in one go. With
+  the AERA Gateway 2.2 or later, a bar under *Loading…* shows how far a
+  long one has come: *Reading from claude.ai*, then *Coming over the
+  network*.
 - **While Claude answers,** everything still works: type and send,
   open another chat, **New chat**, **Search chats**, **Attach file…**
   and **Account…**. A new chat or the Account page shows nothing more of
