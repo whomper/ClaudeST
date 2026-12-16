@@ -58,7 +58,7 @@ import dashadmin  # noqa: E402
 
 aeragate.DASH_SOCKET = ""           # (its own visitors aren't the Ataris')
 
-VERSION = "1.2"
+VERSION = "1.3"
 HERE = os.path.dirname(os.path.realpath(__file__))
 
 # key, its user (and unit), its script, the apps, what it speaks, its ports
@@ -74,10 +74,14 @@ SERVICES = [
     ("update", "updategate", "updategate.py", "EUpdate", "HTTP to GitHub's HTTPS", [8680]),
     ("video", "videogate", "videogate.py", "EVideo", "videos in the Atari's own frames", [8780]),
     ("backup", "backupgate", "backupgate.py", "EBackup", "backups kept as versions", [8980]),
+    ("net", "netgate", "netgate.py", "NETTEST", "the network measured, TCP and UDP", [8799]),
     ("claude", "claude-st", "claude_bridge.py", "ClaudeST", "STinG to claude.ai", [2323]),
 ]
 BY_KEY = {s[0]: s for s in SERVICES}
 FLAGS = {"-v", "--verbose", "--allow-local", "--browser", "--no-allow-local", "--no-verbose", "--no-browser"}
+RATES_KEPT = 500                    # transfers kept per service
+RATE_WINDOW = 24 * 3600             # the dashboard's speeds: the last day's transfers
+RATE_SMALLEST = 64 * 1024           # a transfer this big or bigger says what the speed can be
 HOST_RE = re.compile(r"^[A-Za-z0-9._:\[\]-]{1,253}$")
 
 
@@ -90,6 +94,7 @@ class Config:
     container_file = "/run/systemd/container"
     units = "/etc/systemd/system"
     smb_conf = "/etc/samba/smb.conf"
+    net_runs = "/var/lib/netgate/runs.jsonl"     # netgate's NETTEST runs (16 Dec 2026)
     models = "/opt/translategate/models"
     opt = HERE
     proc = "/proc"
@@ -131,6 +136,30 @@ class Stats:
         self.hours = collections.defaultdict(collections.Counter)    # key -> {hour: n}
         self.last = {}
         self.clients = {}
+        self.rates = collections.defaultdict(lambda: collections.deque(maxlen=RATES_KEPT))   # key -> transfers
+
+    def rate(self, key, client, way, nbytes, ms):
+        """a transfer a gateway made (decided 16 Dec 2026): its figures only"""
+        with self.lock:
+            self.rates[key].append({"t": self.now(), "client": client, "way": way, "bytes": nbytes, "ms": ms})
+
+    def rate_of(self, key, since=None):
+        """the transfers of the last RATE_WINDOW seconds, summed each way:
+        {"in"/"out": {"n", "bytes", "ms", "kbs", "best"}}, or {}"""
+        since = self.now() - RATE_WINDOW if since is None else since
+        out = {}
+        with self.lock:
+            rs = [r for r in self.rates.get(key, ()) if r["t"] >= since]
+        for r in rs:
+            w = out.setdefault(r["way"], {"n": 0, "bytes": 0, "ms": 0, "best": 0})
+            w["n"] += 1
+            w["bytes"] += r["bytes"]
+            w["ms"] += r["ms"]
+            if r["bytes"] >= RATE_SMALLEST:      # (a few bytes in a millisecond says nothing of the speed)
+                w["best"] = max(w["best"], int(r["bytes"] / 1.024 / r["ms"]))
+        for w in out.values():
+            w["kbs"] = int(w["bytes"] / 1.024 / w["ms"]) if w["ms"] else 0
+        return out
 
     def seen(self, key, client, ok):
         t = self.now()
@@ -167,6 +196,16 @@ class Stats:
     def take(self, key, uid_name, line):
         """one datagram from a gateway"""
         parts = line.split(" ")
+        if parts[0] == "r" and len(parts) == 5:
+            # (a transfer: "r CLIENT in|out BYTES MS", 16 Dec 2026)
+            try:
+                client = str(ipaddress.ip_address(parts[1]))
+                nbytes, ms = int(parts[3]), int(parts[4])
+            except ValueError:
+                return
+            if parts[2] in ("in", "out") and 0 < nbytes < 1 << 40 and 0 < ms < 1 << 31:
+                self.rate(key, client, parts[2], nbytes, ms)
+            return
         if len(parts) != 3 or parts[0] not in ("c", "t"):
             return
         client = parts[1]
@@ -513,6 +552,7 @@ def status(stats, host_header="", found=None, started=None, peers=None):
                              "since": s.get("since"), "ports": ps, "today": stats.today(key),
                              "total": stats.total[key], "trend": stats.trend(key), "live": len(live),
                              "last": last})
+        services[-1]["rate"] = stats.rate_of(key)
     with stats.lock:
         ataris = sorted(({"ip": ip, "count": c["count"], "refused": c["refused"],
                           "services": sorted(c["services"]), "last": c["last"], "live": ip in live_ips}
@@ -532,6 +572,7 @@ def status(stats, host_header="", found=None, started=None, peers=None):
         "events": events,
         "settings": settings(found),
         "computer": computer(),
+        "network": network(stats),
     }
 
 
@@ -660,6 +701,169 @@ def part_services(d):
     return '<div class="grid" id="services">%s</div>' % "".join(out)
 
 
+# ---------------------------------------------------------------- the network (16 Dec 2026)
+
+NET_HISTORY = 30                    # runs in an Atari's chart
+WAYS = (("tcp_in", "TCP in"), ("tcp_out", "TCP out"), ("udp_in", "UDP in"), ("udp_out", "UDP out"))
+WAY_COLOURS = {"tcp_in": "#127a6f", "tcp_out": "#2f6fb0", "udp_in": "#b26a00", "udp_out": "#8a4fb5"}
+# NETTEST's verdicts, its codes in its REPORT, in its own words
+VERDICTS = {
+    "ring_full": "The card's ring filled (frames missed or overruns, with TCP waits of 250 ms or more): take "
+                 "STinG's Receive Window one step down (5840 to 4380, 4380 to 2920).",
+    "dup_mismatch": "Bad CRCs with no collisions, or the card in full duplex: the card is in full duplex on a "
+                    "half-duplex switch port. Run NECDUPLX HALF.",
+    "slow_irq": "Interrupts were held off over 1 ms: another driver or program held them, and the card may lose "
+                "frames meanwhile.",
+    "mss_bad": "An MSS of 512 or 1024 stops STinG's TCP for good: set it to 1460.",
+    "ok": "Nothing wrong seen.",
+}
+
+
+def best(run, way):
+    xs = run.get(way) or []
+    return max((x.get("kbs") or 0 for x in xs if isinstance(x, dict)), default=None) if xs else None
+
+
+def network(stats, path=None):
+    """netgate's runs, each Atari's last with its history, and the apps'
+    speeds of the last day"""
+    runs = []
+    try:
+        with open(path or Config.net_runs, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and isinstance(r.get("atari"), str) and isinstance(r.get("t"), (int, float)):
+                    runs.append(r)
+    except OSError:
+        pass
+    by = collections.OrderedDict()
+    for r in sorted(runs, key=lambda r: r["t"]):
+        by.setdefault(r["atari"], []).append(r)
+    ataris = []
+    for ip, rs in sorted(by.items(), key=lambda kv: -kv[1][-1]["t"]):
+        ataris.append({"ip": ip, "last": rs[-1], "runs": len(rs),
+                       "history": [dict({"t": r["t"]}, **{w: best(r, w) for w, _ in WAYS}) for r in rs[-NET_HISTORY:]]})
+    apps = {}
+    for key, *_ in SERVICES:
+        r = stats.rate_of(key)
+        if r:
+            apps[key] = r
+    return {"ataris": ataris, "apps": apps}
+
+
+def chart(history):
+    """an Atari's runs, KB/s each way, as lines: in the page itself, no
+    script needed (EWeb shows it)"""
+    w, h, pad = 560, 120, 6
+    top = max([x[k] or 0 for x in history for k, _ in WAYS] + [1])
+    n = len(history)
+    lines, legend = [], []
+    for k, word in WAYS:
+        pts = [(i, x[k]) for i, x in enumerate(history) if x[k] is not None]
+        if not pts:
+            continue
+        xy = " ".join("%.1f,%.1f" % (pad + (i * (w - 2 * pad) / max(1, n - 1) if n > 1 else (w - 2 * pad) / 2),
+                                     h - pad - v / top * (h - 2 * pad)) for i, v in pts)
+        lines.append('<polyline class="way-%s" points="%s" fill="none" stroke="%s" stroke-width="2" '
+                     'stroke-linejoin="round" stroke-linecap="round"></polyline>' % (k, xy, WAY_COLOURS[k]))
+        if len(pts) == 1:
+            x, y = xy.split(",")
+            lines.append('<circle class="way-%s" cx="%s" cy="%s" r="3" fill="%s"></circle>' % (k, x, y, WAY_COLOURS[k]))
+        legend.append('<span class="key"><i class="sw way-%s" style="background:%s"></i>%s</span>'
+                      % (k, WAY_COLOURS[k], esc(word)))
+    if not lines:
+        return ""
+    return ('<figure class="chart"><svg viewBox="0 0 %d %d" width="100%%" height="%d" role="img" '
+            'aria-label="KB/s of the last %d runs, up to %s KB/s"><line x1="%d" y1="%d" x2="%d" y2="%d" '
+            'stroke="%s" stroke-width="1"></line>%s</svg><figcaption class="small muted">%s · the last %d runs, '
+            'up to %s KB/s</figcaption></figure>' % (w, h, h, n, num(top), pad, h - pad, w - pad, h - pad, SOFT,
+                                                     "".join(lines), " ".join(legend), n, num(top)))
+
+
+def kbs_word(v):
+    return "–" if v is None else "%s KB/s" % num(v)
+
+
+def part_network(d):
+    net = d.get("network") or {"ataris": [], "apps": {}}
+    installed = any(s["key"] == "net" and s["state"] != "not installed" for s in d["services"])
+    out = []
+    if not net["ataris"]:
+        out.append('<p class="empty">%s</p>' % (
+            "No NETTEST run yet. Run NETTEST on the Atari with this Gateway's address: each run shows here."
+            if installed else "NETTEST's runs show here once netgate is installed: sudo aera-gateway install net"))
+    for a in net["ataris"]:
+        r = a["last"]
+        rep = r.get("report") or {}
+        rows = []
+        for way, word, more in (("tcp_in", "TCP, Atari to Pi", None), ("tcp_out", "TCP, Pi to Atari", "tcp_out"),
+                                ("udp_in", "UDP, Atari to Pi", None), ("udp_out", "UDP, Pi to Atari", "udp_out")):
+            if not r.get(way):
+                continue
+            note = ""
+            if more == "tcp_out":
+                x = max(r[way], key=lambda x: x.get("stall_ms") or 0)
+                note = "longest wait %s ms, %s sent again" % (num(x.get("stall_ms")), num(sum(y.get("retrans") or 0
+                                                                                           for y in r[way])))
+            elif more == "udp_out" and str(rep.get("src_got", "")).isdigit():
+                sent = sum(y.get("datagrams") or 0 for y in r[way])
+                note = "%s of %s datagrams arrived" % (num(rep["src_got"]), num(sent))
+            rows.append('<tr><th scope="row">%s</th><td class="mono">%s</td><td class="small muted">%s</td></tr>'
+                        % (esc(word), esc(kbs_word(best(r, way))), esc(note)))
+        if "echo_ms" in rep:
+            rows.append('<tr><th scope="row">Echo</th><td class="mono">%s ms</td><td></td></tr>' % esc(rep["echo_ms"]))
+        side = []
+        if rep:
+            side.append(" · ".join(esc(x) for x in (
+                ("%s %s" % (rep.get("driver", ""), rep.get("drv_ver", ""))).strip(),
+                "MSS %s" % rep["mss"] if "mss" in rep else "", "window %s" % rep["rwin"] if "rwin" in rep else "",
+                "Delay %s" % rep["delay"] if "delay" in rep else "") if x))
+            side.append(" · ".join("%s %s" % (word, esc(num(rep[k]) if str(rep[k]).isdigit() and k != "cpu"
+                                                         else rep[k]))
+                                   for k, word in (("missed", "missed"), ("overruns", "overruns"),
+                                                   ("badcrc", "bad CRC"), ("colls", "collisions"),
+                                                   ("ring", "ring (frames)"), ("irq_off_us", "interrupts off (µs)"),
+                                                   ("duplex", "duplex"), ("cpu", "CPU"))
+                                   if k in rep))
+            got = [(w, rep[k]) for k, w in (("tcp_out_kbs", "TCP"), ("udp_out_kbs", "UDP")) if k in rep]
+            if got or "wait_ms" in rep:
+                side.append("The Atari received " + ", ".join("%s %s KB/s" % (w, esc(v)) for w, v in got) +
+                            (" · its longest TCP wait %s ms" % esc(rep["wait_ms"]) if "wait_ms" in rep else ""))
+        else:
+            side.append("This NETTEST sends no report: the Pi's side only.")
+        verdicts = [v for v in str(rep.get("verdict", "")).split(",") if v]
+        out.append(
+            '<article class="net-atari"><div class="row"><h3 class="mono">%s</h3><span class="small muted">last run %s'
+            ' · %s run%s</span></div><div class="scroll"><table class="net"><tbody>%s</tbody></table></div>'
+            '<p class="small">%s</p>%s%s</article>' % (
+                esc(a["ip"]), esc(when(r["t"], d["gateway"]["now"])), num(a["runs"]), "" if a["runs"] == 1 else "s",
+                "".join(rows) or '<tr><td class="muted">No test finished in this run.</td></tr>',
+                "<br>".join(x for x in side if x),
+                "".join('<p class="verdict">%s</p>' % esc(VERDICTS.get(v, v.replace("_", " "))) for v in verdicts),
+                chart(a["history"])))
+    if net["apps"]:
+        names = {k: (u, apps) for k, u, _, apps, _, _ in SERVICES}
+        rows = []
+        for key, r in net["apps"].items():
+            def way(w):
+                x = r.get(w)
+                return ("%s KB/s, best %s" % (num(x["kbs"]), num(x["best"])) if x["best"] else
+                        "%s KB/s" % num(x["kbs"])) + " · %s" % num(x["n"]) if x else "–"
+            rows.append('<tr><td class="strong">%s</td><td>%s</td><td class="mono">%s</td><td class="mono">%s</td></tr>'
+                        % (esc(names.get(key, (key, ""))[0]), esc(names.get(key, ("", key))[1]),
+                           esc(way("out")), esc(way("in"))))
+        out.append('<h3>The apps today</h3><div class="scroll"><table><thead><tr><th scope="col">Service</th>'
+                   '<th scope="col">For</th><th scope="col">To the Atari</th><th scope="col">From the Atari</th>'
+                   '</tr></thead><tbody>%s</tbody></table></div><p class="small muted">Each way: the bytes a '
+                   'second over the last day\'s transfers, from the Atari\'s request to the answer sent (the '
+                   'site\'s own time in it), the best of those of 64 KB or more, and how many.</p>'
+                   % "".join(rows))
+    return '<div id="network" class="list">%s</div>' % "".join(out)
+
+
 def part_events(d):
     now = d["gateway"]["now"]
     rows = ['<tr data-service="%s"><td class="mono muted">%s</td><td class="mono">%s</td><td class="strong">%s</td>'
@@ -763,7 +967,7 @@ CONFIGURE = """<!doctype html>
 <title>Configure AERA-Gateway</title>
 <link rel="stylesheet" href="/dash.css">
 </head>
-<body>
+<body class="admin">
 <div class="wrap">
 <section class="card"><h2>Configure</h2>
 <p>The pages where each service's settings and log are seen and changed aren't turned on yet. To turn them
@@ -783,7 +987,8 @@ def page(d):
     return PAGE % {
         "accent": ACCENT, "admin": part_admin(d), "overall": part_overall(d), "updated": esc("updated " + when(d["gateway"]["now"])),
         "tiles": part_tiles(d), "services": part_services(d), "events": part_events(d),
-        "ataris": part_ataris(d), "settings": part_settings(d), "meters": part_meters(d)}
+        "ataris": part_ataris(d), "settings": part_settings(d), "meters": part_meters(d),
+        "network": part_network(d)}
 
 
 PAGE = """<!doctype html>
@@ -827,6 +1032,7 @@ PAGE = """<!doctype html>
       activity</span></div>
     %(services)s
   </section>
+  <section class="card pad" aria-labelledby="net-h"><h2 id="net-h">Network</h2>%(network)s</section>
   <section class="card table-card" aria-labelledby="act-h">
     <div class="table-head">
       <h2 id="act-h">Recent activity <span class="muted normal" id="filter-word">&middot; every service</span></h2>
@@ -927,6 +1133,13 @@ overflow-wrap:anywhere}
 border-bottom:1px solid var(--line)}
 .scroll{overflow-x:auto}
 table{width:100%;border-collapse:collapse;font-size:13px;min-width:560px}
+.net-atari{display:flex;flex-direction:column;gap:8px;padding:12px 0;border-top:1px solid var(--line)}
+.net-atari:first-child{border-top:0;padding-top:0}
+.net-atari h3,#network h3{margin:0;font-size:15px}
+table.net{min-width:420px}table.net th{color:var(--text);font-weight:500;width:34%}
+.verdict{margin:0;padding:8px 12px;border-radius:10px;background:var(--warnbg);color:var(--warn);font-size:13px}
+.chart{margin:0}.chart svg{display:block;max-width:100%}.chart figcaption{margin-top:4px}
+.key{display:inline-flex;align-items:center;gap:4px;margin-right:10px}.sw{display:inline-block;width:10px;height:3px}
 th{color:var(--muted);text-align:left;font-weight:500;padding:10px 8px}
 td{padding:9px 8px;border-top:1px solid var(--line);overflow-wrap:anywhere}
 th:first-child,td:first-child{padding-left:18px}th:last-child,td:last-child{padding-right:18px}
@@ -946,9 +1159,14 @@ dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
 .foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px}
 .empty{color:var(--muted);padding:6px 0}
 .inline{display:inline}form label{display:inline-block;margin:6px 0}
-input[type=text],input[type=password]{font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--muted);
+input[type=text],input[type=password],input[type=number]{font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--muted);
 background:var(--soft);color:inherit;max-width:100%}
 pre.log{max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+.admin .card{padding:16px 18px}.admin .card>h2{margin-bottom:12px}
+.admin .card p{margin:0 0 12px}.admin .card pre{margin:0 0 12px;overflow-x:auto}
+.admin .card form{margin-top:12px}.admin .card .inline{display:inline-block;margin:12px 8px 0 0}
+.admin .card form label:has(input[type=checkbox]){display:flex;align-items:center;gap:8px}
+.admin .table-card{padding:0}.admin .table-card>h2{padding:16px 18px 4px;margin:0}
 """
 
 JS = r"""
@@ -958,7 +1176,7 @@ JS = r"""
   // puts the new parts in place (never as markup: DOMParser, then nodes),
   // picks out one service's activity, and keeps the light or dark look
   var pick = null, root = document.documentElement;
-  var PARTS = ["overall", "updated", "tiles", "services", "events", "ataris", "settings", "meters"];
+  var PARTS = ["overall", "updated", "tiles", "services", "network", "events", "ataris", "settings", "meters"];
   root.className += " js";
   function $(id) { return document.getElementById(id); }
 
@@ -1245,7 +1463,7 @@ ADMIN_PAGE = """<!doctype html>
 <title>%(title)s</title>
 <link rel="stylesheet" href="/dash.css">
 </head>
-<body>
+<body class="admin">
 <div class="wrap">
 <header class="top">
   <div class="brand"><div><h1>%(title)s</h1><div class="sub">%(sub)s</div></div></div>

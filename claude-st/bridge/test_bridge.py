@@ -191,6 +191,18 @@ class Protocol(unittest.TestCase):
         self.assertIn([b"M", b"A"], lines)
         self.assertIn([b"H", b"Getting started"], lines)
 
+    def test_a_long_chat_comes_in_with_its_progress(self):
+        """l <done> <total> <caption> while a long chat comes in, for the
+        Atari's progress bar (16 Dec 2026); none for a short one"""
+        self.link.sent = b""
+        self.assertTrue(self.s.history([("U", "a" * 3000), ("A", "b" * 3000), ("A", "c" * 3000)]))
+        bars = [l for l in self.link.lines() if l[0] == b"l"]
+        self.assertEqual(bars[0], [b"l", b"0", b"9000", b"Coming over the network"])
+        self.assertEqual([l[1] for l in bars[1:]], [b"3000", b"6000"])     # not at its end: S ends it
+        self.link.sent = b""
+        self.assertTrue(self.s.history([("U", "Hi"), ("A", "Hello")]))
+        self.assertFalse([l for l in self.link.lines() if l[0] == b"l"])
+
     def test_send_new_chat_streams_and_refreshes(self):
         self.s.handle(b"NEW")
         self.s.handle(b"SEND\tHi there")
@@ -1903,6 +1915,24 @@ class RecordedCodeSession(unittest.TestCase):
         self.assertLessEqual(calls["latest"], 3)        # a page or few, not the whole session
         self.assertEqual(calls["older"], 0)
         self.assertFalse(hasattr(be, "marks") and be.marks.get("session_r"))   # no place kept
+
+    def test_a_session_read_over_several_pages_says_how_far(self):
+        """each page of the newest-first read but the last: code_found with
+        the messages found and those wanted, which the bridge sends as l
+        <found> <wanted> "Reading from claude.ai" for the Atari's bar (16
+        Dec 2026); the hook taken off again after an open"""
+        import time
+        be, calls = self.backend()
+        told = []
+        be.code_found = lambda n, want: told.append((n, want))
+        be._code_latest("session_r", 10 ** 6, 10 ** 6, time.time() + 60)    # wants more than there is: every page
+        self.assertEqual(len(told), calls["latest"] - 1)
+        self.assertGreater(len(told), 0)
+        self.assertEqual([w for _, w in told], [10 ** 6] * len(told))
+        self.assertEqual(told, sorted(told))                      # found grows
+        be, calls = self.backend()
+        self.open(be)
+        self.assertIsNone(be.code_found)
 
     def test_a_session_followed_after_opening_plays_nothing_old_again(self):
         """opened newest first, then followed as it works: only what is new

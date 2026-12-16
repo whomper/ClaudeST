@@ -410,6 +410,16 @@ class Session:
                      backends.short_span(resets) if resets else "",
                      *(got[2:3] if len(got) > 2 and got[2] != "Session" else ()))
 
+    # a chat or session shorter than this (characters) comes in without a
+    # progress bar: it is in before a bar would show
+    LOAD_MIN = 4000
+
+    def loading(self, done, total, caption):
+        """l <done> <total> <caption>: how far a chat or session being
+        opened has come, for the Atari's progress bar (ClaudeST 2.28 on;
+        an older one passes the line by). Decided 16 Dec 2026"""
+        self.out("l", done, total, caption)
+
     def notice(self, s):
         """N: a passing notice ("Loading...", "Model: Opus 5.5"). The Atari
         shows it in the title bar, or in the list while one loads."""
@@ -486,6 +496,7 @@ class Session:
             self.notice("Loading session...")
             if hasattr(self.be, "code_progress"):     # a long one: say how far, which keeps the Atari waiting
                 self.be.code_progress = lambda n: self.notice("Loading session... %s steps read" % format(n, ","))
+                self.be.code_found = lambda n, want: self.loading(n, want, "Reading from claude.ai")
                 # anything the Atari does meanwhile (another chat, New chat,
                 # Reconnect, Quit) ends the read at once, its place kept
                 self.be.code_stop = self.atari_wants
@@ -493,7 +504,7 @@ class Session:
                 title, msgs = self.be.get_code_session(oid)
             finally:
                 if hasattr(self.be, "code_progress"):
-                    self.be.code_progress = self.be.code_stop = None
+                    self.be.code_progress = self.be.code_stop = self.be.code_found = None
             if getattr(self.be, "code_stopped", False):
                 self.online()           # the Atari's next line is served now
                 return
@@ -662,10 +673,20 @@ class Session:
         while this one came in, 2 Dec 2026: a slow link held the bridge in
         this loop until all of it had gone, the Atari drawing it under the
         new chat's title)"""
+        total = sum(len(body) for _, body in msgs)
+        bar, sent, told = total >= self.LOAD_MIN, 0, 0
+        if bar:
+            self.loading(0, total, "Coming over the network")
         for role, body in msgs:
             if self.atari_wants():
                 return False
             self.message(role, body)
+            sent += len(body)
+            # each 2 per cent or more a line: a long chat's bar moves
+            # without a line for every message of a short one
+            if bar and sent < total and (sent - told) * 50 >= total:
+                self.loading(sent, total, "Coming over the network")
+                told = sent
         return True
 
     def follow(self, run, fmt=None):

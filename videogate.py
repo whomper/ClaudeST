@@ -50,6 +50,42 @@ beside this file). The Atari only copies. The protocol is EVideo's
         col   screen (the default), grey, or bw (black and white)
         tenc  latin1 (the default) or utf8: the title's encoding; utf8 marks
               the head (its flags' bit 0) and keeps every script (Hebrew)
+        vq    1: the codebook's frames (Q) for st4, f6, f8 and tc16, the
+              others' V as ever (decided 12 Dec 2026, docs/FRAMESTUDY.md);
+              an older service ignores it and sends V
+        (1.7) The answer's X-Video-Tracks header, where the video has more
+              than one sound track: their names, "; " between them, the one
+              sent first (Jellyfin's default, else the site's original
+              language). A web source is read through the service's relay,
+              8 MB ahead of ffmpeg; a refused address (403, 410) is looked
+              up again, up to 3 times; yt-dlp's answer is kept 20 minutes.
+              ffmpeg stopping mid-video ends the stream with E and status 1.
+        udp   (1.5; docs/UDP.md) the Atari's UDP port: the stream goes as
+              datagrams from this service's port (UDP) to that port at the
+              address the request came from; the answer's header
+              X-Video-UDP gives the session's token (8 hex digits). Each
+              datagram: u32 token, u32 offset (the first byte's place in
+              the stream), u16 where the first packet starting in it
+              starts (0xFFFF none), u16 length, then that much of the
+              stream (at most 1456 bytes). The TCP connection stays for
+              the session; the Atari writes lines on it:
+                R off got lost free   all is here below off; datagrams in
+                                      the last report's time; its ring's
+                                      free bytes (every second: none for
+                                      5 s ends the session)
+                N off len             those bytes again
+                F                     a whole picture next (a frame lost
+                                      too late)
+                P / G                 pause / go on
+                T off                 no more UDP: the rest over this TCP
+                                      connection, from off
+              The Pi paces it (3 datagrams, then a pause; over each 40
+              datagrams the rate up a fifth with none lost, halved past a
+              tenth lost; 4 KB/s the
+              least; the last sent again when the Atari's place stands
+              1.2 s), never more ahead
+              of off than the ring's free bytes. An older service ignores
+              udp and sends over TCP
         pal   st2 and st4 only: the screen's own colours, 4 or 16 x RRGGBB
               in hex, for a picture dithered to them (the Atari keeps its
               palette); without it the Gateway chooses the video's own
@@ -67,6 +103,12 @@ beside this file). The Atari only copies. The protocol is EVideo's
            P  u16 first pen, u16 count, count x R, G, B
            V  u32 time in ms from `at`, u16 runs, the runs (flag 1: the
               whole picture)
+           Q  (vq=1) as V, but each run's groups a u16 each: under 0x8000
+              the book's group of that number; 0x8000 | N the group's
+              bytes follow, shown and put in the book as N (a book of
+              4096). Flag 1 the whole picture, flag 2 the book cleared
+              first: the first frame's and each 5 s of the video's, where
+              the Atari keeps its pictures for a jump
            A  u32 time in ms from `at`, the sound's frames as asked, an
               even number of bytes: each one follows the one before it,
               with no gap, from `at` (silence where the video has none),
@@ -128,6 +170,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import secrets
+import select
 import urllib.error
 import urllib.request
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -139,14 +182,36 @@ for d in (HERE, os.path.join(HERE, "..", "gateway")):
         break
 import aeragate  # noqa: E402
 
-VERSION = "1.0"
+# (its version, the Server header's: the Atari's log names it. 1.1: f8's palette its own
+# 239 in registers 16-254, 10 Dec 2026; 1.2: the version raised with each change of the
+# stream or its picture, 12 Dec 2026; 1.3: vq=1, the codebook's Q frames; 1.4: aeravid
+# finds a book's group only among those put on rows of its dither phase, and nearer,
+# 12 Dec 2026: no vertical lines)
+# 1.5: udp=, the stream as datagrams (docs/UDP.md); 1.6: UDP's rate halved past a tenth lost (as it is from 2%),
+# 4 KB/s the least, the tail sent again, an ask a burst at a time
+# 1.8: the session's bytes to the Atari and its time to the dashboard (aeragate.tell_rate), 16 Dec 2026
+VERSION = "1.8"
 URL_MAX = 2048
 FORMATS = {"mono": 1, "st2": 2, "st4": 4, "f6": 6, "f8": 8, "tc16": 16, "c8": 108}
 PAL_SIZE = {"st2": 4, "st4": 16, "f6": 64, "f8": 256, "c8": 64}
+VQ_FORMATS = ("st4", "f6", "f8", "tc16")   # the codebook's (vq=1)
+VQ_CLEAR_S = 5                      # the book cleared each so many seconds of the video
 BASE_THRESH = {"mono": 0}           # the rest 8: videnc.py's defaults
 LEAD = 2.0                          # seconds sent ahead: the preroll
 LATE = 0.25                         # a frame later than this behind real time is left out
 HELD = 1.0                          # a send held this long: the Atari stopped reading (the clock waits)
+SNDBUF = 32 * 1024                  # the Atari's connection's send buffer (1.7: the kernel's own, megabytes on a
+                                    # slow link, held tens of seconds: the Gateway thought the Atari kept up)
+# the steps down a stream takes where the link can't carry it (1.7): the threshold over the format's own, and
+# the share of the frames kept, evenly; a step down where the time ahead of the picture runs out, up where
+# the Gateway has waited at its most ahead for a while
+STEPS = [(0, 1.0), (4, 1.0), (8, 1.0), (12, 0.8), (16, 0.8), (20, 2 / 3), (24, 0.5), (24, 0.4), (24, 1 / 3),
+         (24, 0.25)]
+STEP_DOWN_LEAD = 1.5                # seconds ahead of the picture, falling, under which it steps down
+STEP_EVERY = 2.0                    # seconds between steps down
+STEP_UP_AFTER = 8.0                 # seconds at its most ahead before a step up
+FIT_LOW, FIT_EMPTY, FIT_HIGH = 3.0, 1.0, 6.0   # the Atari's video ready (K): falling under, a step down;
+                                    # under, a step down; over, room for a step up
 # snd's forms: the head's number, ffmpeg's format, channels, the bytes a frame, silence's byte
 SOUNDS = {"s8m": (1, "s8", 1, 1, 0), "s8s": (2, "s8", 2, 2, 0), "s16s": (4, "s16be", 2, 4, 0),
           # G.711 u-law (FFmpeg's mulaw), a byte a sample: 16-bit stereo's range at a quarter of its bytes
@@ -158,6 +223,321 @@ SOUNDS = {"s8m": (1, "s8", 1, 1, 0), "s8s": (2, "s8", 2, 2, 0), "s16s": (4, "s16
           "p12m": (64, "s16be", 1, 2, 0), "p12s": (128, "s16be", 2, 4, 0),
           "u8m": (8, "u8", 1, 1, 0x80)}
 PACK12 = ("p12m", "p12s")
+# UDP (udp=, docs/UDP.md)
+UDP_HEAD = struct.Struct(">LLHH")   # token, offset, start, length
+UDP_DATA = 1456                     # stream bytes a datagram: 1468 with the head, one Ethernet frame
+UDP_KEEP = 2 << 20                  # sent bytes kept for the Atari's asks
+UDP_START = 64 * 1024               # bytes a second at the start (or the request's kbs)
+# (1.6: 4, not 16: a slow link's Atari flooded, its asks lost; 1.7: 800, not 290, the losses' halving the
+# guard: STinG took 400 KB/s on the bench, and 290 was a ceiling whatever the link took)
+UDP_MIN, UDP_MAX = 4 * 1024, 800 * 1024
+UDP_BURST = 3                       # datagrams back to back, then a pause (the card's ring: four frames)
+UDP_QUIET = 5.0                     # seconds with no report: the session ends
+UDP_FREE = 96 * 1024                # the Atari's ring's free bytes until its first report
+
+
+class Fit:
+    """what the Atari says of the video it has ready (1.7): "K ready_ms kbs" each second on the
+    TCP connection, the stream's or the UDP session's; the steps down and up go by it, where it
+    comes (the Gateway's own sends can't tell: the kernel's buffers, the Pi's and a stand-in's,
+    held seconds of the stream and hid an Atari that had fallen behind)"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.hist = []                  # (time, ready seconds, kbs)
+
+    def said(self, w):
+        try:
+            ready, kbs = int(w[1]) / 1000.0, int(w[2]) if len(w) > 2 else 0
+        except (ValueError, IndexError):
+            return
+        with self.lock:
+            self.hist.append((time.time(), ready, kbs))
+            del self.hist[:-12]
+
+    def now(self):
+        """(ready seconds, falling, kbs) if the Atari spoke in the last 3 s, else None"""
+        with self.lock:
+            if not self.hist or time.time() - self.hist[-1][0] > 3:
+                return None
+            t, ready, kbs = self.hist[-1]
+            old = [h for h in self.hist if t - h[0] >= 1.8]
+            falling = bool(old) and ready < old[-1][1] - 0.2
+            return ready, falling, kbs
+
+    def read(self, conn, stop):
+        """the Atari's lines over TCP (no UDP session to read them)"""
+        part = b""
+        while not stop.is_set():
+            try:
+                r, _, _ = select.select([conn], [], [], 0.5)
+                if not r:
+                    continue
+                c = conn.recv(512)
+            except (OSError, ValueError):
+                return
+            if not c:
+                return
+            part += c
+            while b"\n" in part:
+                line, part = part.split(b"\n", 1)
+                w = line.decode("ascii", "replace").split()
+                if w[:1] == ["K"]:
+                    self.said(w)
+            if len(part) > 200:
+                part = b""
+
+
+class UdpSink:
+    """the stream as datagrams to one Atari (docs/UDP.md): written as TCP's would be, a
+    packet a write; paced by a thread of its own; the Atari's lines on the TCP connection
+    read by another (ask, resend, refresh, pause, fallback)"""
+
+    def __init__(self, sock, addr, token, rate, conn, wfile, stop):
+        self.sock, self.addr, self.token = sock, addr, token
+        self.conn, self.wfile, self.stop = conn, wfile, stop
+        self.cv = threading.Condition()
+        self.buf = bytearray()          # the stream from base on
+        self.base = 0
+        self.end = 0                    # bytes written
+        self.sent = 0                   # bytes sent once
+        self.wire = 0                   # bytes put on the network, by UDP (resends too) and over TCP after a fallback
+        self.acked = 0                  # the Atari has all below this
+        self.free = UDP_FREE
+        self.rate = float(rate)
+        self.starts = []                # packets' starts, from base on
+        self.resends = []
+        self.asked = {}                 # (off, len): when last sent again
+        self.paused = False
+        self.tcp_from = None            # the fallback: the rest over TCP from here
+        self.refresh = False            # a whole picture asked for
+        self.last_report = time.time()
+        self.ack_at = self.tail_at = time.time()
+        self.w_got = self.w_lost = 0
+        self.cut_at = 0                 # (the offset sent when the rate was last cut)
+        self.climb = 2.0                # (1.7: doubled until the first cut, then a fifth: 64 to 400 in 3 rounds)
+        self.sec_at, self.sec_sent, self.most = time.time(), 0, 0   # (the most sent in a second, for the log)
+        self.datagrams = self.again = self.lost_said = 0
+        self.ended = False
+        self.fit = None                 # the Atari's K lines go here (1.7: Fit)
+        self.also = None                # the request's stop: another video asked for (1.7)
+        threading.Thread(target=self.pace, daemon=True).start()
+        threading.Thread(target=self.listen, daemon=True).start()
+
+    def write(self, b):
+        """one packet; held while the Atari's ring has no room for it (or paused), as a full
+        TCP socket holds; over TCP once the Atari fell back"""
+        with self.cv:
+            while (not self.stop.is_set() and not (self.also and self.also.is_set()) and self.tcp_from is None and
+                   (self.end - self.acked + len(b) > max(self.free, UDP_DATA * 4) or self.paused)):
+                if time.time() - self.last_report > UDP_QUIET:
+                    self.stop.set()
+                    break
+                self.cv.wait(0.1)
+            if self.also and self.also.is_set():
+                raise OSError("another video asked for")
+            if self.stop.is_set() and self.tcp_from is None:
+                raise OSError("the Atari stopped reporting")
+            self.starts.append(self.end)
+            self.buf += b
+            self.end += len(b)
+            if self.tcp_from is not None:
+                self.to_tcp()
+            self.cv.notify_all()
+
+    def to_tcp(self):
+        """(the lock held) what the Atari hasn't, from tcp_from, over TCP"""
+        if self.tcp_from < self.end:
+            self.wfile.write(bytes(self.buf[self.tcp_from - self.base:]))
+            self.wfile.flush()
+            self.wire += self.end - self.tcp_from
+            self.tcp_from = self.end
+        self.trim(self.end)
+
+    def trim(self, upto):
+        cut = min(upto, self.end - UDP_KEEP) if upto < self.end else upto
+        cut = max(cut, self.base)
+        if self.tcp_from is None:
+            cut = min(cut, self.acked, self.sent)
+        if cut - self.base > 65536 or (self.tcp_from is not None and cut > self.base):
+            del self.buf[:cut - self.base]
+            self.base = cut
+            self.starts = [x for x in self.starts if x >= cut]
+
+    def datagram(self, off, n):
+        """(the lock held) the datagram of n bytes from off"""
+        start = next((x - off for x in self.starts if off <= x < off + n), 0xFFFF)
+        return UDP_HEAD.pack(self.token, off & 0xFFFFFFFF, start, n) + bytes(self.buf[off - self.base:off - self.base + n])
+
+    def pace(self):
+        while not self.stop.is_set() and self.tcp_from is None:
+            out = []
+            with self.cv:
+                while not self.stop.is_set() and self.tcp_from is None and not (
+                        self.resends or (not self.paused and self.sent < self.end)):
+                    self.cv.wait(0.1)
+                    # (all sent, the Atari's place standing past two reports: its last datagrams lost, with nothing after
+                    # them to show it a gap: they go again, a burst at a time, 1.6)
+                    now = time.time()
+                    if (not self.paused and self.acked < self.sent and now - self.ack_at > 1.2 and
+                            now - self.tail_at > 1.2):
+                        self.tail_at = now
+                        self.resends.append((self.acked, min(self.sent - self.acked, UDP_BURST * UDP_DATA)))
+                    if time.time() - self.last_report > UDP_QUIET:
+                        self.stop.set()         # (no report for 5 s: the Atari has gone)
+                if time.time() - self.last_report > UDP_QUIET:
+                    self.stop.set()
+                if self.stop.is_set() or self.tcp_from is not None:
+                    break
+                while len(out) < UDP_BURST and self.resends:
+                    # (a burst at a time, what the Atari has meanwhile left out: a gap's whole asked
+                    # at once, stale asks queued behind it, starved a slow link's new ones, 1.6)
+                    off, n = self.resends.pop(0)
+                    lo = max(off, self.base, self.acked)
+                    n, off = min(off + n, self.sent) - lo, lo
+                    while n > 0 and len(out) < UDP_BURST:
+                        k = min(n, UDP_DATA)
+                        out.append(self.datagram(off, k))
+                        off += k
+                        n -= k
+                        self.again += 1
+                    if n > 0:
+                        self.resends.insert(0, (off, n))
+                while len(out) < UDP_BURST and not self.paused and self.sent < self.end:
+                    k = min(UDP_DATA, self.end - self.sent)
+                    out.append(self.datagram(self.sent, k))
+                    self.sent += k
+                self.datagrams += len(out)
+                rate = self.rate
+            for d in out:
+                try:
+                    self.sock.sendto(d, self.addr)
+                    self.wire += len(d)
+                except OSError:
+                    pass
+            now = time.time()
+            self.sec_sent += sum(len(d) for d in out)
+            if now - self.sec_at >= 1.0:
+                self.most = max(self.most, int(self.sec_sent / (now - self.sec_at)))
+                self.sec_at, self.sec_sent = now, 0
+            time.sleep(sum(len(d) for d in out) / rate)
+
+    def lines(self):
+        """the Atari's lines on the TCP connection, read from the socket itself, a fifth of a second
+        at a time (the handler's buffered reader, read here, held its close until a line came: a
+        session whose Atari had gone stayed open), None once it has closed or the session ended"""
+        part = b""
+        while not self.stop.is_set():
+            try:
+                r, _, _ = select.select([self.conn], [], [], 0.2)
+                if not r:
+                    continue
+                c = self.conn.recv(4096)
+            except (OSError, ValueError):
+                c = b""
+            if not c:
+                yield None
+                return
+            part += c
+            while b"\n" in part:
+                line, part = part.split(b"\n", 1)
+                yield line
+            if len(part) > 200:
+                part = b""
+
+    def listen(self):
+        """the Atari's lines on the TCP connection"""
+        for line in self.lines():
+            if line is None:
+                if self.ended:
+                    return
+                self.stop.set()         # (the Atari closed the connection)
+                with self.cv:
+                    self.cv.notify_all()
+                return
+            w = line.decode("ascii", "replace").split()
+            if w[:1] == ["K"] and self.fit:
+                self.fit.said(w)
+                continue
+            with self.cv:
+                self.last_report = time.time()
+                try:
+                    if w[:1] == ["R"] and len(w) >= 5:
+                        off, got, lost, free = (int(x) for x in w[1:5])
+                        self.acked = max(self.acked, min(off, self.sent))
+                        self.free = max(0, free)
+                        # (judged over 40 datagrams or more: a report's few at a low rate, one lost
+                        # among three, halved the rate down to its least, 1.6)
+                        # (cut once a round trip: the losses reported until the Atari has what was
+                        # sent at the cut are the old rate's; a stand-in's start lost at 64 KB/s for
+                        # 2 s, and each report on its way halved it again, down to 8, 1.6)
+                        if self.acked < self.cut_at:
+                            got = lost = 0
+                        self.w_got += got
+                        self.w_lost += lost
+                        if self.w_got + self.w_lost >= 40:
+                            if self.w_lost * 10 > self.w_got + self.w_lost:    # past a tenth: halved
+                                self.rate = max(UDP_MIN, self.rate * 0.5)
+                                self.cut_at = self.sent
+                                self.climb = 1.2
+                            elif not self.w_lost:
+                                self.rate = min(UDP_MAX, self.rate * self.climb)
+                            self.w_got = self.w_lost = 0
+                        # (2% to a tenth: as it is; 1.5 took a quarter off past 2%, and a network that
+                        # loses a datagram in fifteen whatever the rate fell to the least, 1.6)
+                        if off > self.acked:
+                            self.ack_at = time.time()
+                        self.lost_said += lost
+                        self.trim(self.acked)
+                    elif w[:1] == ["N"] and len(w) >= 3:
+                        off, n = int(w[1]), min(int(w[2]), 65536)
+                        now = time.time()
+                        self.resends = [(o, k) for o, k in self.resends if o + k > self.acked]
+                        if (off >= self.base and off < self.sent and n > 0 and now - self.asked.get((off, n), 0) >= 0.2
+                                and not any(o <= off < o + k for o, k in self.resends)):
+                            self.asked[(off, n)] = now
+                            self.resends.append((off, n))
+                            if len(self.asked) > 1000:
+                                self.asked.clear()
+                    elif w[:1] == ["F"]:
+                        self.refresh = True
+                    elif w[:1] == ["P"]:
+                        self.paused = True
+                    elif w[:1] == ["G"]:
+                        self.paused = False
+                    elif w[:1] == ["T"] and len(w) >= 2:
+                        off = max(int(w[1]), self.base)
+                        self.tcp_from = off
+                        self.to_tcp()
+                except (ValueError, OSError):
+                    pass
+                self.cv.notify_all()
+
+    def take_refresh(self):
+        with self.cv:
+            r, self.refresh = self.refresh, False
+            return r
+
+    def finish(self, wait=300.0):
+        """the end: until the Atari has it all (asks answered meanwhile), while it reports, wait seconds
+        at most (1.5's 10 s closed the session on a slow link with a gap still open, its Atari stuck, 1.6)"""
+        self.ended = True
+        t = time.time() + wait
+        with self.cv:
+            while (self.tcp_from is None and self.acked < self.end and time.time() < t and
+                   not self.stop.is_set() and time.time() - self.last_report < UDP_QUIET):
+                self.cv.wait(0.1)
+        self.stop.set()
+
+
+def udp_socket(port):
+    """the service's UDP socket: sends from its port (the Atari's endpoint is connected to it)"""
+    with Config.udp_lock:
+        if Config.udp is None:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.bind((Config.bind, port))
+            Config.udp = s
+        return Config.udp
 
 
 def pack12(b):
@@ -195,6 +575,11 @@ class Config:
     jf_port = 8096
     playing = {}                    # an Atari's address -> its streams' stop flags (threading.Event)
     playing_lock = threading.Lock()
+    bind = "0.0.0.0"
+    port = 8780
+    udp = None                      # the UDP socket (udp=), made at the first ask
+    relay = None                    # Relay: web sources read ahead (1.7)
+    udp_lock = threading.Lock()
 
 
 class CheckedProxy:
@@ -323,6 +708,212 @@ class CheckedProxy:
                         pass
 
 
+RELAY_AHEAD = 8 << 20      # bytes a web source is read ahead of ffmpeg (1.7): a site's pause of a minute at a
+                           # video's rate ridden out, never the whole file
+RELAY_RESOLVE = 3          # fresh addresses from yt-dlp a session may take (a refusal, 403, or an address expired)
+
+
+class Relay:
+    """Between ffmpeg and a video site (1.7, decided 13 Dec 2026: enough buffer for the site's hiccups,
+    not the whole video): ffmpeg reads a web source from here, on the Gateway's loopback, with its
+    own ranges (a seek, an MP4's index at its end); each is read from the site RELAY_AHEAD ahead of
+    ffmpeg. A read that breaks, stalls STALL_S or ends short goes on from the byte it reached; a 403 or
+    410 (YouTube's address refused or expired, a FireBee's report of 13 Dec 2026) asks yt-dlp for a
+    fresh address first, up to RELAY_RESOLVE times a session. The site is reached through the checked
+    proxy, as ffmpeg's own reads were."""
+
+    def __init__(self):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(16)
+        self.port = self.sock.getsockname()[1]
+        self.lock = threading.Lock()
+        self.src = {}               # name -> [url, headers, fresh(), resolves left, a note of what happened]
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def add(self, url, headers, fresh):
+        """the address ffmpeg reads url at; fresh() gives a new (url, headers) from yt-dlp"""
+        name = secrets.token_hex(8)
+        with self.lock:
+            self.src[name] = [url, headers, fresh, RELAY_RESOLVE, []]
+        return "http://127.0.0.1:%d/%s" % (self.port, name)
+
+    def drop(self, addr):
+        """the session's end: its note (what the relay rode out), and the address forgotten"""
+        with self.lock:
+            e = self.src.pop(addr.rsplit("/", 1)[-1], None)
+        return ", ".join(e[4][-3:]) if e and e[4] else ""
+
+    def serve(self):
+        while True:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.one, args=(c,), daemon=True).start()
+
+    def opener(self):
+        if Config.proxy:
+            return urllib.request.build_opener(urllib.request.ProxyHandler(
+                {"http": Config.proxy.url, "https": Config.proxy.url}))
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def open(self, e, start, end):
+        """the site's answer from byte start (end: the last wanted, or None), a fresh address
+        asked for on a refusal; None when there is none to be had"""
+        for _ in range(RELAY_RESOLVE + 2):
+            url, hdrs = e[0], dict(e[1])
+            hdrs["Range"] = "bytes=%d-%s" % (start, "" if end is None else end)
+            try:
+                return self.opener().open(urllib.request.Request(url, headers=hdrs), timeout=STALL_S)
+            except urllib.error.HTTPError as x:
+                code = x.code
+                if code == 416:
+                    return None
+                if code not in (403, 410) or e[3] <= 0:
+                    e[4].append("the site answered %d" % code)
+                    return None
+            except (urllib.error.URLError, OSError, ValueError):
+                time.sleep(1)
+                continue
+            # (refused or expired: a fresh address from yt-dlp)
+            e[3] -= 1
+            try:
+                e[0], e[1] = e[2]()
+                e[4].append("a fresh address after a %d" % code)
+            except Exception as y:      # noqa: BLE001 (yt-dlp's Refused, or anything else: no more)
+                e[4].append("no fresh address: %s" % str(y)[:40])
+                return None
+        return None
+
+    def one(self, c):
+        c.settimeout(STALL_S * 3)
+        try:
+            head = b""
+            while b"\r\n\r\n" not in head and len(head) < 16384:
+                b = c.recv(4096)
+                if not b:
+                    return
+                head += b
+            lines = head.split(b"\r\n")
+            parts = lines[0].decode("latin-1").split()
+            name = parts[1].lstrip("/") if len(parts) > 1 else ""
+            with self.lock:
+                e = self.src.get(name)
+            if not e or parts[0] != "GET":
+                c.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                return
+            start, end = 0, None
+            for ln in lines[1:]:
+                m = re.match(rb"(?i)range:\s*bytes=(\d+)-(\d*)", ln)
+                if m:
+                    start, end = int(m.group(1)), int(m.group(2)) if m.group(2) else None
+            r = self.open(e, start, end)
+            if r is None:
+                c.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                return
+            total = None
+            cr = r.headers.get("Content-Range")
+            m = re.match(r"bytes (\d+)-(\d+)/(\d+|\*)", cr or "")
+            if m:
+                total = int(m.group(3)) if m.group(3) != "*" else None
+                last = int(m.group(2))
+            else:
+                n = r.headers.get("Content-Length")
+                last = start + int(n) - 1 if n and n.isdigit() else None
+                if start and r.status == 200:
+                    start = 0       # (the site gave it all, from the start: so do we)
+            out = ["HTTP/1.1 %d %s" % ((206, "Partial Content") if m else (200, "OK"))]
+            if r.headers.get("Content-Type"):
+                out.append("Content-Type: " + r.headers["Content-Type"])
+            if last is not None:
+                out.append("Content-Length: %d" % (last - start + 1))
+            if m:
+                out.append("Content-Range: bytes %d-%d/%s" % (start, last, total if total is not None else "*"))
+            out.append("Accept-Ranges: bytes")
+            out.append("Connection: close")
+            c.sendall(("\r\n".join(out) + "\r\n\r\n").encode("latin-1"))
+            self.pump(e, r, c, start, last)
+        except OSError:
+            pass
+        finally:
+            try:
+                c.close()
+            except OSError:
+                pass
+
+    def pump(self, e, r, c, pos, last):
+        """the site's bytes to ffmpeg, read ahead by a thread of its own; a broken read goes on from the
+        byte it reached"""
+        buf, cv, state = bytearray(), threading.Condition(), {"done": False, "gone": False, "r": r}
+
+        def reader(r, pos):
+            while not state["gone"]:
+                with cv:
+                    while len(buf) >= RELAY_AHEAD and not state["gone"]:
+                        cv.wait(0.5)
+                if state["gone"]:
+                    break
+                try:
+                    b = r.read(65536)
+                except (OSError, ValueError):
+                    b = None
+                if b:
+                    with cv:
+                        buf.extend(b)
+                        cv.notify_all()
+                    pos += len(b)
+                    if last is not None and pos > last:
+                        break
+                    continue
+                if last is None and b == b"":
+                    break               # (no length known: its end is the end)
+                if last is not None and pos > last:
+                    break
+                # (broken, stalled or short: on from the byte reached)
+                try:
+                    r.close()
+                except OSError:
+                    pass
+                e[4].append("read again from %d KB" % (pos // 1024))
+                r = self.open(e, pos, last)
+                state["r"] = r
+                if r is None:
+                    break
+            # (the site's connection closed as soon as ffmpeg has gone: one left open after a seek held a
+            # server that answers one at a time, and the next sessions waited, 1.7's ST rows)
+            if r is not None:
+                try:
+                    r.close()
+                except OSError:
+                    pass
+            with cv:
+                state["done"] = True
+                cv.notify_all()
+
+        threading.Thread(target=reader, args=(r, pos), daemon=True).start()
+        try:
+            while True:
+                with cv:
+                    while not buf and not state["done"]:
+                        cv.wait(1.0)
+                    if not buf and state["done"]:
+                        return
+                    chunk = bytes(buf[:65536])
+                    del buf[:len(chunk)]
+                    cv.notify_all()
+                c.sendall(chunk)
+        finally:
+            state["gone"] = True
+            with cv:
+                cv.notify_all()
+            try:
+                if state["r"] is not None:
+                    state["r"].close()      # (a read waiting on the site ends at once)
+            except (OSError, AttributeError):
+                pass
+
+
 class Refused(Exception):
     """a request or an answer this service doesn't take: (status, words)"""
 
@@ -424,8 +1015,9 @@ def probe(url, height=0, stop=None, sound=False):
         sel = "bv*[height>=%d][protocol^=http]/bv*[protocol^=http]/b[protocol^=http]/bv*/b" % height
     else:
         sel = "b/bv*"
+    # (lang first: a video's own sound, not a dubbed one, where the site marks it; 1.7, decided 13 Dec 2026)
     args = [Config.ytdlp, "--no-config", "--no-playlist", "--playlist-items", "1", "--no-warnings", "-J",
-            "-f", sel, "-S", "+res,+br"]
+            "-f", sel, "-S", "lang,+res,+br"]
     if Config.proxy:
         args += ["--proxy", Config.proxy.url]
     args += ["--", url]
@@ -460,6 +1052,34 @@ def probe(url, height=0, stop=None, sound=False):
     if not isinstance(info, dict):
         raise Refused(502, "yt-dlp's answer unreadable")
     return the_video(info)
+
+
+PROBE_KEEP = 20 * 60        # seconds yt-dlp's answer is kept for the same video (1.7: a seek, Auto's step or a
+                            # setting asked again had waited 10-18 s each time for a lookup it had just made)
+_probed, _probed_lock = {}, threading.Lock()
+
+
+def probe_kept(url, height=0, stop=None, sound=False, fresh=False):
+    """probe's answer, kept PROBE_KEEP for the same url, height and sound (fresh: asked again)"""
+    # (one lookup for all the Atari's sizes: the picture's stream chosen at least 240 lines, or 400 for the
+    # larger sizes, and with its sound: a change of size, or the sound turned on, had waited 15-17 s for a
+    # lookup of its own, 14 Dec 2026)
+    height = 240 if 0 < height <= 240 else 400 if height > 240 else 0
+    sound = True
+    k = (url, height, sound)
+    now = time.time()
+    with _probed_lock:
+        for old in [x for x, v in _probed.items() if now - v[0] > PROBE_KEEP]:
+            del _probed[old]
+        hit = None if fresh else _probed.get(k)
+    if hit:
+        return json.loads(hit[1])
+    info = probe(url, height, stop, sound)
+    with _probed_lock:
+        _probed[k] = (now, json.dumps(info))
+        while len(_probed) > 32:
+            del _probed[min(_probed, key=lambda x: _probed[x][0])]
+    return info
 
 
 def jf_auth(key):
@@ -520,6 +1140,11 @@ def jf_item(q):
         if isinstance(src, dict) and not streams:
             streams = src.get("MediaStreams") or []
     vs = next((s for s in streams if isinstance(s, dict) and s.get("Type") == "Video"), {})
+    # the sound: the one Jellyfin marks the default, else the first (1.7, decided 13 Dec 2026: the
+    # primary track; ffmpeg's 0:a:N counts the audio streams in the file's order)
+    auds = sorted((s for s in streams if isinstance(s, dict) and s.get("Type") == "Audio"),
+                  key=lambda s: num(s.get("Index")))
+    atrack = next((n for n, s in enumerate(auds) if s.get("IsDefault")), 0)
     ud = it.get("UserData") if isinstance(it.get("UserData"), dict) else {}
     name, series = str(it.get("Name") or ""), str(it.get("SeriesName") or "")
     return {"title": "%s: %s" % (series, name) if series and it.get("Type") == "Episode" else name,
@@ -529,7 +1154,9 @@ def jf_item(q):
             "series": series, "season": int(num(it.get("ParentIndexNumber"))) if series else 0,
             "episode": int(num(it.get("IndexNumber"))) if series else 0,
             "resume": int(num(ud.get("PlaybackPositionTicks")) / JF_TICKS), "_jf": (item, key),
-            "_audio": any(isinstance(s, dict) and s.get("Type") == "Audio" for s in streams)}
+            "_audio": bool(auds), "_atrack": atrack,
+            "_tracks": [str(a.get("DisplayTitle") or a.get("Language") or "track %d" % (n + 1))[:40]
+                        for n, a in enumerate(auds)]}
 
 
 def the_video(info):
@@ -579,6 +1206,32 @@ def sound_of(info, media):
         if isinstance(a, str) and a not in ("", "none"):
             return media
     return None
+
+
+def tracks_of(info):
+    """the sound tracks the video has, the one sent first (Jellyfin's streams, or yt-dlp's sound
+    formats by language), [] when there's one or none to tell"""
+    if "_jf" in info:
+        t = list(info.get("_tracks") or [])
+        a = info.get("_atrack", 0)
+        if len(t) > 1 and 0 <= a < len(t):
+            t.insert(0, t.pop(a))
+        return t if len(t) > 1 else []
+    langs, chosen = [], None
+    for f in info.get("formats") or []:
+        if isinstance(f, dict) and f.get("vcodec") == "none" and f.get("acodec") not in (None, "none"):
+            lg = str(f.get("language") or "")
+            note = str(f.get("format_note") or "")
+            if lg and lg not in langs:
+                langs.append(lg + (" (original)" if "original" in note.lower() else ""))
+    for f in info.get("requested_formats") or [info]:
+        if isinstance(f, dict) and f.get("vcodec") == "none" and f.get("language"):
+            chosen = str(f["language"])
+    langs = list(dict.fromkeys(langs))
+    if chosen:
+        first = [x for x in langs if x.split(" ")[0] == chosen]
+        langs = first[:1] + [x for x in langs if x not in first[:1]]
+    return langs if len(langs) > 1 else []
 
 
 def why_none(info):
@@ -759,10 +1412,15 @@ class Handler(BaseHTTPRequestHandler):
             if fmt not in ("st2", "st4") or len(v) != n * 6 or not re.fullmatch(r"[0-9a-fA-F]+", v):
                 raise Refused(400, "pal: 4 (st2) or 16 (st4) colours as RRGGBB")
             pal = bytes.fromhex(v)
-        return fmt, w, h, fps, at, kbs, par, col, pal, ahead, snd, tenc
+        vq = q.get("vq", "0")
+        if vq not in ("0", "1"):
+            raise Refused(400, "vq: 0 or 1")
+        vq = vq == "1" and fmt in VQ_FORMATS
+        udp = int(number("udp", 1, 65535, 0)) if q.get("udp") else 0
+        return fmt, w, h, fps, at, kbs, par, col, pal, ahead, snd, tenc, vq, udp
 
     def play(self, q):
-        fmt, w, h, fps, at, kbs, par, col, pal, ahead, snd, tenc = self.params(q)
+        fmt, w, h, fps, at, kbs, par, col, pal, ahead, snd, tenc, vq, udp = self.params(q)
         jf = "jf" in q
         if jf:
             url, host = None, "Jellyfin"
@@ -782,15 +1440,17 @@ class Handler(BaseHTTPRequestHandler):
             with Config.playing_lock:
                 Config.playing[me].remove(stop)
             raise Refused(503, "too many videos at once")
-        t0, sent, why, lease = time.time(), [0], "ended", None
+        # (sent: the stream's bytes, and the bytes put on the network, the dashboard's: tell_rate)
+        t0, sent, why, lease = time.time(), [0, 0], "ended", None
         try:
             if jf:
                 info = jf_item(q)
                 lease = Config.proxy.lease(info["_jf"][1])
                 info["url"] = "http://%s/%s/Videos/%s/stream?static=true" % (JF_HOST, lease, info["_jf"][0])
             else:
-                info = probe(url, h, stop, snd is not None)
-            why = self.stream(info, fmt, w, h, fps, at, kbs, par, sent, col, pal, ahead, stop, snd, tenc)
+                info = probe_kept(url, h, stop, snd is not None)
+                info["_fresh"] = lambda: probe_kept(url, h, None, snd is not None, fresh=True)
+            why = self.stream(info, fmt, w, h, fps, at, kbs, par, sent, col, pal, ahead, stop, snd, tenc, vq, udp)
         except Refused:
             raise
         except OSError:
@@ -807,9 +1467,14 @@ class Handler(BaseHTTPRequestHandler):
                     Config.playing.pop(me, None)
         aeragate.say("videogate: %s watched a video on %s for %d s, %d KB (%s)" %
                      (self.client_address[0], host, time.time() - t0, sent[0] // 1024, why))
+        # the dashboard's throughput (1.8, decided 16 Dec 2026): the session's bytes to the Atari and its
+        # time, figures only; an aeragate without the call (before the Gateway's network service) skips it
+        tell = getattr(aeragate, "tell_rate", None)
+        if tell:
+            tell(self.client_address[0], "out", sent[1], int((time.time() - t0) * 1000))
 
     def stream(self, info, fmt, w, h, fps, at, kbs, par, sent, col="screen", pal=None, ahead=LEAD, stop=None, snd=None,
-               tenc="latin1"):
+               tenc="latin1", vq=False, udp=0):
         media = media_of(info)
         if not media:
             aeragate.say("videogate: no stream for that video: " + why_none(info))
@@ -828,11 +1493,31 @@ class Handler(BaseHTTPRequestHandler):
                        if isinstance(k, str) and isinstance(v, str) and "\n" not in k + v and "\r" not in k + v)
         ff = [Config.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
               "-protocol_whitelist", "http,https,tls,tcp,crypto,hls,httpproxy"]
-        if Config.proxy:
-            ff += ["-http_proxy", Config.proxy.url]
+        relayed = []
 
         def source(u, video=False):
-            o = ["-headers", hdrs] if hdrs else []
+            # a web file (not a live stream, not HLS's list, not Jellyfin's on the loopback): through the
+            # relay, read ahead, a refusal met with a fresh address (1.7)
+            if (Config.relay and "_fresh" in info and not live and urlsplit(u).scheme in ("http", "https")
+                    and ".m3u8" not in u and "manifest" not in u):
+                pick = (lambda i: media_of(i)) if video else (lambda i: sound_of(i, media_of(i)))
+
+                def fresh():
+                    i = info["_fresh"]()
+                    nu = pick(i)
+                    if not nu:
+                        raise Refused(502, "no stream for that video")
+                    checked_url(nu)
+                    return nu, i.get("http_headers") or {}
+                u = Config.relay.add(u, {k: v for k, v in (info.get("http_headers") or {}).items()
+                                         if isinstance(k, str) and isinstance(v, str)
+                                         and "\n" not in k + v and "\r" not in k + v}, fresh)
+                relayed.append(u)
+                o = []
+            else:
+                o = ["-headers", hdrs] if hdrs else []
+                if Config.proxy:
+                    o += ["-http_proxy", Config.proxy.url]
             # a read that gets nothing for STALL_S is an error, and ffmpeg asks again from the byte it
             # had reached: a video site's server that stops sending mid-file (YouTube's, 9 Dec 2026: a
             # long video's stream stood still, ffmpeg waited 732 s with the Gateway idle) costs a pause
@@ -861,7 +1546,7 @@ class Handler(BaseHTTPRequestHandler):
         if sound:
             kind, ffmt, ch, bpf, quiet = SOUNDS[snd[0]]
             srd, swr = os.pipe()
-            ff += ["-map", "1:a:0" if sound != media else "0:a:0", "-vn", "-f", ffmt, "-ac", str(ch),
+            ff += ["-map", "1:a:0" if sound != media else "0:a:%d" % info.get("_atrack", 0), "-vn", "-f", ffmt, "-ac", str(ch),
                    "-ar", str(snd[1]), "pipe:%d" % swr]
         try:
             dec = subprocess.Popen(ff, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=child_env(),
@@ -889,24 +1574,57 @@ class Handler(BaseHTTPRequestHandler):
         palfile = None
         if col == "bw" and fmt in PAL_SIZE:
             pal = b"\0\0\0" + b"\xff\xff\xff" * (PAL_SIZE[fmt] - 1)
-        args = [Config.aeravid, fmt, str(pw), str(ph)]
+        args = [Config.aeravid, fmt, str(pw), str(ph)] + (["--vq"] if vq else [])
         if pal:
             fd, palfile = tempfile.mkstemp(prefix="videogate-pal-")
             os.write(fd, pal)
             os.close(fd)
             args += ["--pal", palfile]
         enc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        if stop is not None:
+            # (another video asked for: ffmpeg stopped at once, so that a read waiting on it (its first
+            # frame from a slow site, 12 s on the rigs' stand-in) ends and the session gives its place up)
+            def watch():
+                while dec.poll() is None:
+                    if stop.wait(0.5):
+                        try:
+                            dec.kill()
+                        except OSError:
+                            pass
+                        return
+            threading.Thread(target=watch, daemon=True).start()
         low(enc)
         err = []
         threading.Thread(target=lambda: err.extend(dec.stderr.read().decode("utf-8", "replace").splitlines()[-3:]),
                          daemon=True).start()
         self.connection.settimeout(PAUSE_MAX)
+        try:
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SNDBUF)
+        except OSError:
+            pass
 
+        told_by = Fit()                 # (1.7: the Atari's K lines)
+        fit_stop = threading.Event()
         held = [0.0]                    # seconds the Atari didn't read: the clock stopped
+        sink = None
+        token = secrets.randbits(32) if udp else 0
 
         def send(b):
             t = time.time()
-            self.wfile.write(b)
+            if sink:
+                sink.write(b)
+            else:
+                # (a full send waits in steps, the request's stop looked at between them: 1.7's 32 KB send
+                # buffer kept a session whose Atari had gone to another video waiting on its connection,
+                # holding a place, and the next requests were refused, too many at once (ST:mono's jumps))
+                mv = memoryview(b)
+                while mv:
+                    if stop is not None and stop.is_set():
+                        raise OSError("another video asked for")
+                    if not select.select([], [self.connection], [], 0.5)[1]:
+                        continue
+                    mv = mv[self.connection.send(mv):]
+                sent[1] += len(b)
             sent[0] += len(b)
             t = time.time() - t
             if t >= HELD:
@@ -915,7 +1633,23 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/x-aera-video")
         self.send_header("Cache-Control", "no-cache")
+        if udp:
+            self.send_header("X-Video-UDP", "%08x" % token)
+        self.send_header("X-Video-Fit", "1")    # (1.7: the Atari's K lines read)
+        tr = tracks_of(info)
+        if tr:
+            # (1.7: the sound tracks there are, the one sent first: for the log now, a choice later)
+            self.send_header("X-Video-Tracks", "; ".join(t.replace(";", ",") for t in tr)[:300].encode(
+                "ascii", "replace").decode("ascii"))
         self.end_headers()
+        if udp:
+            self.wfile.flush()
+            sink = UdpSink(udp_socket(Config.port), (self.client_address[0], udp), token,
+                           kbs * 1024 if kbs else UDP_START, self.connection, self.wfile, threading.Event())
+            sink.fit = told_by
+            sink.also = stop
+        else:
+            threading.Thread(target=told_by.read, args=(self.connection, fit_stop), daemon=True).start()
         send(packet("H", struct.pack(">HHHHHHLLH", 1, FORMATS[fmt], pw, ph, int(round(fps * 100)),
                                      SOUNDS[snd[0]][0] if snd else 0, snd[1] if snd else 0, dur, len(title)) + title,
                     1 if tenc == "utf8" else 0))
@@ -957,8 +1691,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
         frame = pw * ph * 3
         base = BASE_THRESH.get(fmt, 8)
-        thresh, skip_every = base, 1
-        window = []                     # (time, bytes) of what went out: the rate against kbs
+        thresh = base
+        step, keep_acc = 0, 0.0         # STEPS' place; the frames kept, evenly
+        lead_at = []                    # (time, seconds ahead of the picture) each half second
+        step_at = top_since = None      # when it last stepped; since when it waits at its most ahead
+        steps_log = []
+        last_block = -1
         i = shown = late = 0
         start = None
         waited = [0.0, 0.0]             # seconds waiting on ffmpeg, and on the Atari: which was the limit
@@ -984,50 +1722,91 @@ class Handler(BaseHTTPRequestHandler):
                     start = now
                 el = now - start - held[0]
                 if pts - el > ahead:    # ahead: wait for its time
-                    time.sleep(pts - el - ahead)
+                    # (in steps, the request's stop looked at: a slow Atari's held clock made this wait
+                    # seconds long, and a session the Atari had left kept its place, 1.7's ST:mono rows)
+                    end_at = time.time() + pts - el - ahead
+                    while time.time() < end_at and not (stop is not None and stop.is_set()):
+                        time.sleep(min(0.2, max(0.0, end_at - time.time())))
+                    if stop is not None and stop.is_set():
+                        return "another video asked for, %d frames of %d" % (shown, i)
                     el = time.time() - start - held[0]
                 send_sound(pts + 1 / fps)       # (the sound first: never left out, DESIGN.md 3.4)
                 if el - pts > LATE + LEAD and shown:      # behind real time: left out
                     late += 1
                     continue
-                if skip_every > 1 and i % skip_every and shown:
+                # the stream fitted to the link (1.7): the time ahead of the picture watched; falling
+                # under STEP_DOWN_LEAD, a step down (a higher threshold, then fewer frames, evenly);
+                # STEP_UP_AFTER at the most ahead, a step up
+                lead = pts - el
+                if not lead_at or now - lead_at[-1][0] >= 0.5:
+                    lead_at.append((now, lead, sent[0]))
+                    del lead_at[:-8]
+                    falling = len(lead_at) >= 4 and lead < lead_at[-4][1] - 0.1
+                    # (kbs asked: over it the last 2 s is a step down too, under 0.6 of it at the most
+                    # ahead a step up)
+                    rate = ((sent[0] - lead_at[-4][2]) / (now - lead_at[-4][0]) / 1024
+                            if len(lead_at) >= 4 and now > lead_at[-4][0] else 0)
+                    if kbs and rate > kbs:
+                        falling, lead = True, min(lead, STEP_DOWN_LEAD - 0.01)
+                    told = told_by.now()
+                    if told:
+                        # (the Atari's own: its video ready, falling, under FIT_LOW a step down,
+                        # under FIT_EMPTY one whatever; FIT_HIGH ready counts as the most ahead)
+                        ready, rfall, _ = told
+                        falling = (rfall and ready < FIT_LOW) or ready < FIT_EMPTY
+                        lead = STEP_DOWN_LEAD - 0.01 if falling else ahead
+                        if ready < FIT_HIGH:
+                            lead = min(lead, ahead - 1)
+                    if lead >= ahead - 0.3:
+                        top_since = top_since or now
+                    else:
+                        top_since = None
+                    if (shown and lead < STEP_DOWN_LEAD and falling and step < len(STEPS) - 1 and
+                            (step_at is None or now - step_at >= STEP_EVERY)):
+                        step, step_at = step + 1, now
+                        steps_log.append("%.0f s: %d" % (pts, step))
+                    elif step and top_since and now - top_since >= STEP_UP_AFTER and now - (step_at or 0) >= STEP_UP_AFTER:
+                        step, step_at, top_since = step - 1, now, now
+                        steps_log.append("%.0f s: %d" % (pts, step))
+                    thresh = base + STEPS[step][0]
+                keep_acc += STEPS[step][1]
+                if keep_acc < 1 and shown:
                     continue
+                keep_acc -= 1
                 t0 = time.time()
-                enc.stdin.write(b"F\0" + struct.pack(">HL", int(thresh * 16), int(pts * 1000)) + fr)
+                # (vq: the book cleared at each 5 s of the video, where the Atari keeps a picture)
+                block = int((at + pts) // VQ_CLEAR_S)
+                clear = vq and block != last_block
+                last_block = block
+                whole = bool(sink and sink.take_refresh())     # (udp: a frame lost too late: a whole picture)
+                if stop is not None and sink and stop.is_set():
+                    sink.stop.set()
+                enc.stdin.write(b"F" + bytes([(1 if clear else 0) | (2 if whole else 0)]) +
+                                struct.pack(">HL", int(thresh * 16), int(pts * 1000)) +
+                                fr)
                 enc.stdin.flush()
                 while True:
                     p = read_packet(enc.stdout)
                     if p is None:
                         raise Refused(502, "the encoder stopped")
                     send(packet(p[0], p[2], p[1]))
-                    if p[0] == "V":
+                    if p[0] in ("V", "Q"):
                         break
                 self.wfile.flush()
                 waited[1] += time.time() - t0
                 shown += 1
-                if kbs:
-                    t = time.time()
-                    window.append((t, sent[0]))
-                    while window and window[0][0] < t - 2:
-                        window.pop(0)
-                    if len(window) > 4 and t - window[0][0] > 1:
-                        rate = (window[-1][1] - window[0][1]) / (t - window[0][0]) / 1024
-                        if rate > kbs:
-                            if thresh < base + 24:
-                                thresh += 4
-                            elif skip_every < 4:
-                                skip_every *= 2
-                            window = window[-1:]
-                        elif rate < kbs * 0.6 and (skip_every > 1 or thresh > base):
-                            if skip_every > 1:
-                                skip_every //= 2
-                            else:
-                                thresh -= 4
-                            window = window[-1:]
             if stop is not None and stop.is_set():
                 return "another video asked for, %d frames of %d" % (shown, i)
             dec.wait(timeout=5)
-            if not shown:
+            if shown and dec.returncode not in (0, None) and not (stop is not None and stop.is_set()):
+                # (1.7: ffmpeg stopped mid-video, the site's refusal past the relay's fresh addresses or its
+                # connection gone: said, in the log and to the Atari, not "the end")
+                e = re.sub(r"\w+://\S+", "the source", err[-1]) if err else "exit %d" % dec.returncode
+                aeragate.say("videogate: ffmpeg stopped: %s" % e[:100])     # (no address in the log)
+                send(packet("E", struct.pack(">H", 1) + ("The video stopped at the site: %s" % e[:60]).encode(
+                    "latin-1", "replace")))
+                why = "ffmpeg stopped: " + e[:60]
+            elif not shown:
                 e = err[-1] if err else "nothing came"
                 send(packet("E", struct.pack(">H", 1) + ("The video can't be played: %s" % e[:80]).encode("latin-1", "replace")))
                 why = "failed: " + e[:60]
@@ -1035,8 +1814,25 @@ class Handler(BaseHTTPRequestHandler):
                 send_sound(i / fps, wait=True)  # (the sound to the last frame's end)
                 send(packet("E", struct.pack(">H", 0) + b"The end"))
             self.wfile.flush()
+            if sink:
+                sink.finish()
+            # (1.7: the Atari's K and R lines come on this connection; closed with some of them unread,
+            # the kernel resets it, and the stream's last bytes still in the send buffer never reach the
+            # Atari: its video stood a moment before its end, ST:mono's rows. Our side shut, what comes
+            # read and dropped until the Atari closes, or 10 s)
+            fit_stop.set()
+            if sink:
+                sink.stop.set()
+            try:
+                self.connection.shutdown(socket.SHUT_WR)
+                end_at = time.time() + 10
+                while time.time() < end_at:
+                    if select.select([self.connection], [], [], 0.5)[0] and not self.connection.recv(4096):
+                        break
+            except OSError:
+                pass
         except (OSError, socket.timeout):
-            why = "the Atari closed it"
+            why = "another video asked for" if stop is not None and stop.is_set() else "the Atari closed it"
         except Refused as e:
             why = e.words
             try:
@@ -1044,6 +1840,15 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
         finally:
+            fit_stop.set()
+            if sink:
+                sink.stop.set()
+                sent[1] += sink.wire
+                aeragate.say("videogate: %s by UDP: %d datagrams, %d sent again, %d lost said, %d KB/s at the end, "
+                             "%d KB/s the most sent in a second%s" %
+                             (self.client_address[0], sink.datagrams, sink.again, sink.lost_said, sink.rate // 1024,
+                              sink.most // 1024,
+                              ", then TCP" if sink.tcp_from is not None else ""))
             for p in (dec, enc):
                 try:
                     p.kill()
@@ -1060,16 +1865,20 @@ class Handler(BaseHTTPRequestHandler):
                     os.unlink(palfile)
                 except OSError:
                     pass
+        rode = [n for n in (Config.relay.drop(u) for u in relayed) if n] if Config.relay else []
+        if rode:
+            why += " (the site: %s)" % "; ".join(rode)
         # frames left out behind real time, and where the time went: a slow Gateway (ffmpeg's decoding,
         # its load) or the Atari's reading (the network and the Atari)
+        stepped = (", stepped to %d (%s)" % (step, ", ".join(steps_log[-6:]))) if steps_log else ""
         if late:
             try:
                 load = " %.1f" % os.getloadavg()[0]
             except OSError:
                 load = ""
             return "%s, %d frames of %d; %d left out late, %d s waiting on ffmpeg (the Gateway's load%s), %d s on aeravid " \
-                   "and the Atari" % (why, shown, i, late, waited[0], load, waited[1])
-        return "%s, %d frames of %d" % (why, shown, i)
+                   "and the Atari%s" % (why, shown, i, late, waited[0], load, waited[1], stepped)
+        return "%s, %d frames of %d%s" % (why, shown, i, stepped)
 
 
 def parser():
@@ -1102,7 +1911,9 @@ def main(argv=None):
     Config.verbose = a.verbose
     Config.jf_port = a.jellyfin_port
     Config.proxy = CheckedProxy(a.allow_local)
+    Config.relay = Relay()
     srv = ThreadingHTTPServer((a.bind, a.port), Handler)
+    Config.bind, Config.port = a.bind, srv.server_address[1]
     srv.daemon_threads = True
     aeragate.say("videogate %s listening on %s:%d" % (VERSION, a.bind, a.port))
     if not os.access(Config.aeravid, os.X_OK):

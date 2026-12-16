@@ -11,18 +11,32 @@
  * videnc.py's, computed the same way, so the same frames and palette give
  * the same bytes (video/test_aeravid.py checks it).
  *
- *   aeravid FORMAT W H [--pal FILE] [--merge B]
+ *   aeravid FORMAT W H [--pal FILE] [--merge B] [--vq]
  *
  * FORMAT mono, st2, st4, f6, f8, tc16, c8. W a multiple of 16.
  * --pal FILE: the palette, N x (R, G, B) bytes; without it the palette is
  * chosen (a median cut) from the first frame and sent with it.
  *
- * In, on stdin, for each frame: an 8-byte head ("F", 0, u16 threshold x
- * 16, u32 time in ms, big-endian), then W x H x 3 bytes of RGB.
+ * In, on stdin, for each frame: an 8-byte head ("F", flags, u16 threshold
+ * x 16, u32 time in ms, big-endian), then W x H x 3 bytes of RGB. The
+ * flags: bit 0 the book cleared (--vq), bit 1 a whole picture, every
+ * group sent as the first frame's (videogate's refresh over UDP).
  * "Q" as a head's first byte ends it.
  * Out, on stdout: the stream's packets (DESIGN.md 3.2): a "P" packet
  * before the first frame where there is a palette, then a "V" packet for
  * every frame, written whole and flushed.
+ *
+ * --vq (st4, f6, f8, tc16; decided 12 Dec 2026, docs/FRAMESTUDY.md): a
+ * "Q" packet for every frame instead, the codebook's. Both ends keep a
+ * book of VQ_K groups, the oldest replaced first. A group changed (its
+ * four 4-pixel cells' average colour moved more than the threshold) and
+ * near one in the book (by that measure, within 0.7 of the threshold, one
+ * put on a row of the same dither phase, the row & 3) goes as the book's number, u16
+ * under 0x8000; one near none goes whole, as 0x8000 | its place in the
+ * book, then its bytes, and is put there. A frame head's second byte's
+ * bit 0 clears the book first (videogate's, each 5 s of the video: the
+ * Atari keeps its pictures for a jump there); the packet's flags then
+ * have bit 1 set.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +55,13 @@ static const struct { const char *name; int planes, gbytes, pal, bits; } FMT[] =
 };
 
 static int fmt, W, H, upr, gb, npal, merge = 4;
+/* f8 with its own palette: the registers from RES_FIRST to RES_LAST the
+   picture's (239 colours), 0-15 and 255 left to GEM, its pens 0-15 (the
+   window's frame, the strip, the menus and the desktop as they were,
+   decided 10 Dec 2026: the whole palette but those) */
+#define RES_FIRST 16
+#define RES_N 239
+static int resv;
 static uint8_t pal[256][3];
 static uint8_t lut[32][32][32];
 static float bayer[4][4];
@@ -64,7 +85,7 @@ static void make_lut(void)
 			for (b = 0; b < 32; b++) {
 				int cr = r * 255 / 31, cg = g * 255 / 31, cb = b * 255 / 31, best = 0;
 				long bd = -1;
-				for (i = 0; i < npal; i++) {
+				for (i = resv ? RES_FIRST : 0; i < (resv ? RES_FIRST + RES_N : npal); i++) {
 					long dr = cr - pal[i][0], dg = cg - pal[i][1], db = cb - pal[i][2];
 					long d = dr * dr + dg * dg + db * db;
 					if (bd < 0 || d < bd)
@@ -147,6 +168,113 @@ static uint16_t *px;		/* W x H */
 static int16_t *rgb, *shown_rgb;	/* the frame's colours as the Atari shows them, and what it shows */
 static uint8_t *gr, *shown;	/* the groups: this frame's, and the screen's */
 static uint8_t *chg;
+
+/* ---- the codebook (--vq) ---- */
+#define VQ_K 4096
+#define VQ_CUBE 32		/* the buckets a gun: 256 / 8 */
+static int vq;
+static uint8_t *vq_bytes;		/* VQ_K x gb */
+static int16_t *vq_rgb;		/* VQ_K x 16 x 3: its colours as the Atari shows them */
+static int16_t vq_feat[VQ_K][12];	/* its cells' sums (4 pixels a cell: 0-1020 a gun) */
+static int vq_head[4 * VQ_CUBE * VQ_CUBE * VQ_CUBE], vq_nxt[VQ_K], vq_prv[VQ_K], vq_where[VQ_K];
+static int vq_slot, vq_used;
+/* the group's row & 3, the dither's row: a group is found only among those
+   put on rows of its phase (another row's dither, put here, lines up with
+   the rows round it as vertical lines; 0.12's fault, 12 Dec 2026) */
+static int vq_phase;
+
+static void vq_clear(void)
+{
+	int i;
+	for (i = 0; i < 4 * VQ_CUBE * VQ_CUBE * VQ_CUBE; i++)
+		vq_head[i] = -1;
+	for (i = 0; i < VQ_K; i++)
+		vq_where[i] = -1;
+	vq_slot = vq_used = 0;
+}
+
+/* a group's cells' sums, from the colours as shown (x the group's first pixel) */
+static void vq_cells(const int16_t *c, int16_t *f)
+{
+	int k, i, g;
+	for (k = 0; k < 4; k++)
+		for (g = 0; g < 3; g++) {
+			int t = 0;
+			for (i = 0; i < 4; i++)
+				t += c[(k * 4 + i) * 3 + g];
+			f[k * 3 + g] = (int16_t)t;
+		}
+}
+
+static int vq_dist(const int16_t *a, const int16_t *b, int stop)
+{
+	int i, d = 0;
+	for (i = 0; i < 12; i++) {
+		int e = a[i] - b[i];
+		d += e < 0 ? -e : e;
+		if (d > stop)
+			break;
+	}
+	return d;
+}
+
+static int vq_bucket(const int16_t *f, int *c)
+{
+	int g;
+	for (g = 0; g < 3; g++) {
+		int v = (f[g] + f[3 + g] + f[6 + g] + f[9 + g]) / 16 / (256 / VQ_CUBE);
+		c[g] = v < 0 ? 0 : v >= VQ_CUBE ? VQ_CUBE - 1 : v;
+	}
+	return ((vq_phase * VQ_CUBE + c[0]) * VQ_CUBE + c[1]) * VQ_CUBE + c[2];
+}
+
+/* the book's entry nearest f within lim (the sum over the 12 cells' guns), or -1:
+   the buckets within one of f's */
+static int vq_find(const int16_t *f, int lim)
+{
+	int c[3], x, y, z, e, best = -1, bd = lim;
+	vq_bucket(f, c);
+	for (x = c[0] - 1; x <= c[0] + 1; x++)
+		for (y = c[1] - 1; y <= c[1] + 1; y++)
+			for (z = c[2] - 1; z <= c[2] + 1; z++) {
+				if (x < 0 || y < 0 || z < 0 || x >= VQ_CUBE || y >= VQ_CUBE || z >= VQ_CUBE)
+					continue;
+				for (e = vq_head[((vq_phase * VQ_CUBE + x) * VQ_CUBE + y) * VQ_CUBE + z]; e >= 0; e = vq_nxt[e]) {
+					int d = vq_dist(f, vq_feat[e], bd);
+					if (d <= bd)
+						bd = d, best = e;
+				}
+			}
+	return best;
+}
+
+/* a group into the book at its next place: that place's number */
+static int vq_put(const int16_t *f, const uint8_t *bytes, const int16_t *rgb16)
+{
+	int e = vq_slot, c[3], b;
+	if (vq_where[e] >= 0) {		/* (out of its bucket) */
+		if (vq_prv[e] >= 0)
+			vq_nxt[vq_prv[e]] = vq_nxt[e];
+		else
+			vq_head[vq_where[e]] = vq_nxt[e];
+		if (vq_nxt[e] >= 0)
+			vq_prv[vq_nxt[e]] = vq_prv[e];
+	}
+	memcpy(vq_feat[e], f, sizeof(vq_feat[e]));
+	memcpy(vq_bytes + (long)e * gb, bytes, (size_t)gb);
+	memcpy(vq_rgb + (long)e * 48, rgb16, 48 * sizeof(int16_t));
+	b = vq_bucket(f, c);
+	vq_prv[e] = -1;
+	vq_nxt[e] = vq_head[b];
+	if (vq_head[b] >= 0)
+		vq_prv[vq_head[b]] = e;
+	vq_head[b] = e;
+	vq_where[e] = b;
+	vq_slot = (vq_slot + 1) % VQ_K;
+	if (vq_used < VQ_K)
+		vq_used++;
+	return e;
+}
 
 static void reduce(const uint8_t *in)
 {
@@ -247,6 +375,7 @@ static void packet(int type, int flags, const uint8_t *body, long n)
 
 /* the runs of groups that changed (videnc.py's encode), as a "V" body:
    u32 time, u16 runs, then u16 skip, u16 count and the groups for each */
+static int refresh;		/* the head's bit 1 after the first: every group sent */
 static long encode(uint32_t ms, double thresh, int first)
 {
 	long n = 6, pos = 0, nruns = 0;
@@ -256,7 +385,9 @@ static long encode(uint32_t ms, double thresh, int first)
 		for (x = 0; x < upr; x++) {
 			long g = (long)y * upr + x;
 			int c = 0;
-			if (first || thresh <= 0)
+			if (refresh)
+				c = 1;		/* (every group: the Atari's screen may be wrong) */
+			else if (first || thresh <= 0)
 				c = memcmp(gr + g * gb, shown + g * gb, (size_t)gb) != 0;
 			else {
 				long s = 0;
@@ -301,6 +432,70 @@ static long encode(uint32_t ms, double thresh, int first)
 	return n;
 }
 
+/* (--vq) a frame as a "Q" body: u32 time, u16 runs; each run u16 skip,
+   u16 count, then a u16 a group (the book's number, or 0x8000 | its place
+   and the group's bytes). A group changed: its cells' average colour more
+   than thresh from the screen's, each gun (any change the first frame);
+   the screen then shows the book's group, or this one */
+static long encode_vq(uint32_t ms, double thresh, int first)
+{
+	long n = 6, pos = 0, nruns = 0;
+	int y, x;
+	int lim = (int)(thresh * 48 + 0.5);	/* (the mean over 12 cells' guns of 4 pixels' sum: x 4 x 12) */
+	need(6 + (long)H * upr * (gb + 2) + (long)H * 4);
+	for (y = 0; y < H; y++)
+		for (x = 0; x < upr; x++) {
+			long g = (long)y * upr + x, o = ((long)y * W + x * 16) * 3;
+			int16_t a[12], b[12];
+			if (first) {
+				chg[g] = 1;
+				continue;
+			}
+			vq_cells(rgb + o, a);
+			vq_cells(shown_rgb + o, b);
+			chg[g] = vq_dist(a, b, lim + 1) > lim;
+		}
+	for (y = 0; y < H; y++) {
+		for (x = 0; x < upr; x++) {
+			long lin = (long)y * upr + x, cnt = 0, k;
+			if (!chg[lin])
+				continue;
+			while (x + cnt < upr && chg[lin + cnt])
+				cnt++;
+			put16(out + n, (unsigned)(lin - pos));
+			put16(out + n + 2, (unsigned)cnt);
+			n += 4;
+			for (k = 0; k < cnt; k++) {
+				long g = lin + k, o = ((long)y * W + (x + k) * 16) * 3;
+				int16_t f[12];
+				int e;
+				vq_cells(rgb + o, f);
+				vq_phase = y & 3;
+				e = vq_find(f, (lim * 7 + 5) / 10);
+				if (e >= 0) {
+					put16(out + n, (unsigned)e);
+					n += 2;
+					memcpy(shown + g * gb, vq_bytes + (long)e * gb, (size_t)gb);
+					memcpy(shown_rgb + o, vq_rgb + (long)e * 48, 48 * sizeof(int16_t));
+				} else {
+					e = vq_put(f, gr + g * gb, rgb + o);
+					put16(out + n, 0x8000u | (unsigned)e);
+					memcpy(out + n + 2, gr + g * gb, (size_t)gb);
+					n += 2 + gb;
+					memcpy(shown + g * gb, gr + g * gb, (size_t)gb);
+					memcpy(shown_rgb + o, rgb + o, 48 * sizeof(int16_t));
+				}
+			}
+			pos = lin + cnt;
+			nruns++;
+			x += (int)cnt - 1;
+		}
+	}
+	put32(out, ms);
+	put16(out + 4, (unsigned)nruns);
+	return n;
+}
+
 /* the lighter first (the sum of the guns; equal: the bytes, so the order is fixed) */
 static int lighter_first(const void *a, const void *b)
 {
@@ -311,7 +506,7 @@ static int lighter_first(const void *a, const void *b)
 
 int main(int argc, char **argv)
 {
-	int i, x, y, first = 1;
+	int i, x, y, first = 1, whole;
 	const char *palf = 0;
 	uint8_t *in;
 	long fbytes;
@@ -332,6 +527,8 @@ int main(int argc, char **argv)
 			palf = argv[++i];
 		else if (!strcmp(argv[i], "--merge") && i + 1 < argc)
 			merge = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "--vq"))
+			vq = 1;
 		else
 			die("an argument it doesn't know");
 	for (y = 0; y < 4; y++)
@@ -340,6 +537,7 @@ int main(int argc, char **argv)
 	upr = W / 16;
 	gb = FMT[fmt].gbytes;
 	npal = FMT[fmt].pal;
+	resv = fmt == F_F8 && !palf;
 	fbytes = (long)W * H * 3;
 	in = malloc((size_t)fbytes);
 	px = malloc((size_t)W * H * sizeof(uint16_t));
@@ -350,6 +548,15 @@ int main(int argc, char **argv)
 	chg = malloc((size_t)H * upr);
 	if (!in || !px || !rgb || !shown_rgb || !gr || !shown || !chg)
 		die("no memory");
+	if (vq) {
+		if (fmt != F_ST4 && fmt != F_F6 && fmt != F_F8 && fmt != F_TC16)
+			die("--vq: st4, f6, f8 or tc16");
+		vq_bytes = malloc((size_t)VQ_K * gb);
+		vq_rgb = malloc((size_t)VQ_K * 48 * sizeof(int16_t));
+		if (!vq_bytes || !vq_rgb)
+			die("no memory");
+		vq_clear();
+	}
 	if (palf) {
 		FILE *f = fopen(palf, "rb");
 		if (!f || fread(pal, 3, (size_t)npal, f) != (size_t)npal)
@@ -377,10 +584,19 @@ int main(int argc, char **argv)
 				   the picture is drawn in, black and white (decided
 				   6 Dec 2026); the median cut has the other 14. st2
 				   can't spare two of its 4: the lightest first and
-				   the darkest last) */
+				   the darkest last. f8: its median cut in the
+				   registers from 16, resv) */
 				int bw = fmt == F_ST4;
 				npal -= last + 2 * bw;
-				median_cut(in, (long)W * H);
+				if (resv) {
+					npal = RES_N;
+					median_cut(in, (long)W * H);
+					memmove(pal[RES_FIRST], pal[0], (size_t)RES_N * 3);
+					memset(pal, 0, (size_t)RES_FIRST * 3);
+					memset(pal[255], 0, 3);
+					npal = 256;
+				} else
+					median_cut(in, (long)W * H);
 				npal += last + 2 * bw;
 				if (bw) {
 					memmove(pal[1], pal[0], (size_t)(npal - 2) * 3);
@@ -392,20 +608,33 @@ int main(int argc, char **argv)
 					qsort(pal, (size_t)npal, 3, lighter_first);
 			}
 			make_lut();
-			put16(b, fmt == F_F6 || fmt == F_C8 ? 192 : 0);
-			put16(b + 2, (unsigned)npal);
-			memcpy(b + 4, pal, (size_t)npal * 3);
-			packet('P', 0, b, 4 + npal * 3);
+			put16(b, fmt == F_F6 || fmt == F_C8 ? 192 : resv ? RES_FIRST : 0);
+			put16(b + 2, resv ? RES_N : (unsigned)npal);
+			memcpy(b + 4, resv ? pal[RES_FIRST] : pal[0], (size_t)(resv ? RES_N : npal) * 3);
+			packet('P', 0, b, 4 + (resv ? RES_N : npal) * 3);
 		}
 		reduce(in);
 		colours();
 		groups();
-		n = encode((uint32_t)h[4] << 24 | (uint32_t)h[5] << 16 | (uint32_t)h[6] << 8 | h[7],
-			   (double)((unsigned)h[2] << 8 | h[3]) / 16.0, first);
-		packet('V', first, out, n);
+		/* (the head's bit 1: a whole picture, every group, as the first:
+		   videogate's refresh, a UDP stream's frame lost too late, docs/UDP.md 3) */
+		whole = first || (h[1] & 2);
+		refresh = !first && (h[1] & 2);
+		if (vq) {
+			int clear = whole || (h[1] & 1);
+			if (clear)
+				vq_clear();
+			n = encode_vq((uint32_t)h[4] << 24 | (uint32_t)h[5] << 16 | (uint32_t)h[6] << 8 | h[7],
+				      (double)((unsigned)h[2] << 8 | h[3]) / 16.0, whole);
+			packet('Q', whole | clear << 1, out, n);
+		} else {
+			n = encode((uint32_t)h[4] << 24 | (uint32_t)h[5] << 16 | (uint32_t)h[6] << 8 | h[7],
+				   (double)((unsigned)h[2] << 8 | h[3]) / 16.0, whole);
+			packet('V', whole, out, n);
+		}
 		fflush(stdout);
 		first = 0;
 	}
-	free(in), free(px), free(rgb), free(shown_rgb), free(gr), free(shown), free(chg), free(out);
+	free(in), free(px), free(rgb), free(shown_rgb), free(gr), free(shown), free(chg), free(out), free(vq_bytes), free(vq_rgb);
 	return 0;
 }

@@ -7,6 +7,7 @@ import getpass
 import http.client
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -111,6 +112,28 @@ class StatsTest(unittest.TestCase):
         self.assertEqual(st.total["mail"], 1)
         self.assertEqual(st.last["mail"]["to"], "smtp.example.com")
 
+    def test_transfers(self):
+        """a gateway's transfers (16 Dec 2026): figures each way, summed over
+        the last day; the best of those big enough to say the speed; nothing
+        malformed or impossible taken"""
+        clock = [100000.0]
+        st = dashgate.Stats(now=lambda: clock[0])
+        st.take("backup", "backupgate", "r 192.168.1.31 in 1048576 2000")     # 512 KB/s
+        st.take("backup", "backupgate", "r 192.168.1.31 in 512 1")            # (small: not a best)
+        st.take("backup", "backupgate", "r 192.168.1.31 out 204800 1000")     # 200 KB/s
+        for bad in ("r 192.168.1.31 sideways 100 10", "r nobody in 100 10", "r 192.168.1.31 in -5 10",
+                    "r 192.168.1.31 in 100 0", "r 192.168.1.31 in 100", "r 192.168.1.31 in x 10"):
+            st.take("backup", "backupgate", bad)
+        r = st.rate_of("backup")
+        self.assertEqual(r["in"]["n"], 2)
+        self.assertEqual(r["in"]["best"], 512)
+        self.assertEqual(r["in"]["kbs"], int((1048576 + 512) / 1.024 / 2001))
+        self.assertEqual((r["out"]["n"], r["out"]["kbs"], r["out"]["best"]), (1, 200, 200))
+        self.assertEqual(st.total["backup"], 0)                 # (a transfer isn't a connection)
+        clock[0] += dashgate.RATE_WINDOW + 1
+        self.assertEqual(st.rate_of("backup"), {})
+        self.assertEqual(st.rate_of("web"), {})
+
     def test_claude_from_the_kernel(self):
         st = dashgate.Stats()
         c = dashgate.Claude(st)
@@ -144,6 +167,21 @@ class SocketTest(unittest.TestCase):
         self.assertEqual([(e["client"], e["ok"]) for e in self.stats.events],
                          [("192.168.1.31", True), ("203.0.113.9", False)])
         self.assertEqual(self.stats.events[1]["to"], "localhost")
+
+    def test_a_transfer_told(self):
+        """aeragate.tell_rate: the Atari, the way, bytes and ms; nothing else"""
+        dashgate.Config.users = {getpass.getuser(): "web"}
+        s = dashgate.listen(self.stats, self.path)
+        self.addCleanup(s.close)
+        aeragate.DASH_SOCKET = self.path
+        aeragate.tell_rate("192.168.1.31", "out", 300000, 1500)
+        aeragate.tell_rate("not an address", "out", 1, 1)
+        aeragate.tell_rate("192.168.1.31", "up", 1, 1)
+        aeragate.tell_rate("192.168.1.31", "in", 0, 10)
+        self.assertTrue(wait_for(lambda: self.stats.rate_of("web")))
+        time.sleep(0.2)
+        self.assertEqual(list(self.stats.rates["web"])[0]["bytes"], 300000)
+        self.assertEqual(len(self.stats.rates["web"]), 1)
 
     def test_others_dropped(self):
         """a user that isn't a gateway's isn't counted"""
@@ -244,6 +282,76 @@ class ServicesTest(unittest.TestCase):
         self.assertEqual(dashgate.status(dashgate.Stats(), "", {}, None, {})["gateway"]["where"], "container")
 
 
+class NetworkTest(unittest.TestCase):
+    """the Network section (16 Dec 2026): netgate's runs, each Atari's last
+    with its chart, NETTEST's report and verdicts, and the apps' speeds"""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.path = os.path.join(self.dir, "runs.jsonl")
+        now = time.time()
+        runs = [{"t": now - 3600 * (5 - i), "atari": "192.168.1.60", "netbench": 5,
+                 "tcp_in": [{"bytes": 1000000, "ms": 2500, "kbs": 300 + i * 10}],
+                 "tcp_out": [{"bytes": 900000, "ms": 2500, "kbs": 280 + i, "retrans": 3, "stall_ms": 250,
+                              "rto_ms": 204, "cwnd": 10}],
+                 "udp_out": [{"bytes": 1472000, "datagrams": 1000, "ms": 2000, "kbs": 700}]} for i in range(5)]
+        # (NETTEST 10's REPORT in the EtherNEC rig, 16 Dec 2026, as netgate keeps it; ring_full and a code
+        # still to come added)
+        runs[-1]["report"] = {"netest": 10, "driver": "EtherNet", "drv_ver": "01.09", "mss": 1460, "rwin": 5840,
+                              "delay": 10, "missed": 0, "overruns": 3, "badcrc": 0, "colls": 0, "ring": 9,
+                              "irq_off_us": 52, "duplex": "half", "cpu": 68030, "tcp_in_kbs": 233,
+                              "tcp_out_kbs": 222, "udp_in_kbs": 287, "udp_out_kbs": 400, "echo_ms": "20.0",
+                              "wait_ms": 25, "src_got": 998, "verdict": "ring_full,something_new"}
+        runs.append({"t": now - 60, "atari": "192.168.1.61", "netbench": 5,
+                     "udp_in": [{"bytes": 500000, "datagrams": 500, "ms": 1000, "kbs": 488.3, "lost": 0}]})
+        with open(self.path, "w") as f:
+            for r in runs:
+                f.write(json.dumps(r) + "\n")
+            f.write("not json\n")
+        self.old = dashgate.Config.net_runs
+        dashgate.Config.net_runs = self.path
+        self.addCleanup(setattr, dashgate.Config, "net_runs", self.old)
+
+    def status(self, stats=None):
+        found = {"net": {"state": "running", "since": time.time() - 90, "args": []}}
+        return dashgate.status(stats or dashgate.Stats(), "", found, None, {})
+
+    def test_the_runs(self):
+        net = self.status()["network"]
+        self.assertEqual([a["ip"] for a in net["ataris"]], ["192.168.1.61", "192.168.1.60"])  # (the latest first)
+        a = net["ataris"][1]
+        self.assertEqual((a["runs"], len(a["history"])), (5, 5))
+        self.assertEqual([h["tcp_in"] for h in a["history"]], [300, 310, 320, 330, 340])
+        self.assertIsNone(a["history"][0]["udp_in"])
+
+    def test_the_page(self):
+        st = dashgate.Stats()
+        st.take("backup", "backupgate", "r 192.168.1.60 in 1048576 2000")
+        page = dashgate.page(self.status(st))
+        self.assertIn('id="network"', page)
+        self.assertIn("340 KB/s", page)                                     # (TCP in, the last run)
+        self.assertIn("longest wait 250 ms, 3 sent again", page)
+        self.assertIn("998 of 1,000 datagrams arrived", page)
+        self.assertIn("EtherNet 01.09 · MSS 1460 · window 5840 · Delay 10", page)
+        self.assertIn("overruns 3 · bad CRC 0 · collisions 0 · ring (frames) 9 · interrupts off (µs) 52 · "
+                      "duplex half · CPU 68030", page)
+        self.assertIn("The Atari received TCP 222 KB/s, UDP 400 KB/s · its longest TCP wait 25 ms", page)
+        self.assertIn("take STinG&#x27;s Receive Window one step down (5840 to 4380, 4380 to 2920)", page)
+        self.assertIn("something new", page)                                # (a code it doesn't know, as it came)
+        self.assertIn("This NETTEST sends no report: the Pi's side only.", page)
+        self.assertIn('<polyline class="way-tcp_in"', page)
+        self.assertIn("The apps today", page)
+        self.assertIn("512 KB/s, best 512 · 1", page)
+        self.assertNotIn("<script>", page.split('id="network"')[1].split("</section>")[0])
+
+    def test_nothing_yet(self):
+        dashgate.Config.net_runs = os.path.join(self.dir, "none.jsonl")
+        self.assertIn("No NETTEST run yet", dashgate.page(self.status()))
+        d = dashgate.status(dashgate.Stats(), "", {}, None, {})
+        self.assertIn("sudo aera-gateway install net", dashgate.page(d))
+
+
 class PageTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -314,9 +422,10 @@ class PageTest(unittest.TestCase):
         status, r, body = self.get("/status.json")
         self.assertEqual(status, 200)
         d = json.loads(body)
-        self.assertEqual(sorted(d), ["ataris", "computer", "events", "gateway", "services", "settings"])
+        self.assertEqual(sorted(d), ["ataris", "computer", "events", "gateway", "network", "services", "settings"])
         self.assertEqual([s["key"] for s in d["services"]],
-                         ["mail", "dav", "ftp", "web", "pdf", "translate", "radio", "update", "video", "backup", "claude"])
+                         ["mail", "dav", "ftp", "web", "pdf", "translate", "radio", "update", "video", "backup", "net",
+                      "claude"])
 
     def test_who_may_see_it(self):
         dashgate.Config.allow = ["192.168.1.40"]

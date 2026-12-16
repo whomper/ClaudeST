@@ -35,6 +35,7 @@ of them.
 | `pdf`    | EConvert and EPDF   | `pdfgate.py` and aerapdf   | 8380                                     |
 | `translate` | EMail, EWeb, EPDF | `translategate.py`        | 8480                                     |
 | `radio`  | EPlay               | `radiogate.py`             | 8580                                     |
+| `net`    | NETTEST             | `netgate.py`, `netbench.py` | 8799, UDP and TCP                       |
 | `claude` | ClaudeST            | ClaudeST's bridge          | 2323                                     |
 | `dash`   | a browser at home   | `dashgate.py`, `dashadmin.py` | 8888, and 8889 for its admin pages    |
 
@@ -125,6 +126,7 @@ comes back, and `aera-gateway` says so.
 **The automatic update** (decided 9 Dec 2026):
 - `sudo aera-gateway auto-update --every HOURS` sets a timer (1 to 168 hours), first run 15 minutes after the Gateway starts.
 - At each run it calls `update-pi.sh --if-new`. When there is a newer release, it installs it as `update-pi.sh` does, every setting kept and the old gateway back if the new one doesn't answer. Otherwise it changes nothing.
+- It never updates while an Atari is using the Gateway (decided 14 Dec 2026): while any Atari is connected to a service, or a backup has written in the last 15 minutes, it waits and looks again every 10 minutes. After 6 hours still in use, it leaves the update for its next run. `aera-gateway busy` shows what it is waiting for. The dashboard, a browser on it and the Mac's shares don't count: they stay open all day, and an update doesn't cut them.
 - `aera-gateway status` shows it.
 - `journalctl -u aera-gateway-autoupdate` shows what it did.
 - `--every` again changes the interval, and `--off` stops it.
@@ -531,6 +533,24 @@ Two stations play at once, and ffmpeg runs on one thread with 256 MB, at
 a low priority; a station on the home network needs `--allow-local`. The
 log says which Atari listened to which station's host, for how long and
 how much, never the station's path or the titles.
+
+## net: NETTEST's partner
+
+```
+sudo aera-gateway install net [--allow ATARI_IP]
+```
+
+netgate listens all the time on port 8799, UDP and TCP, for the Atari's
+network test, NETTEST (decided 16 Dec 2026). Run NETTEST on the Atari and
+give it the Gateway's address: there is no need to start netbench.py by
+hand any more. Each run (TCP and UDP both ways, the echo, Linux's own
+counts, and with NETTEST 10 the Atari's own side: its driver, STinG's
+settings, the card's counts and NETTEST's advice) shows in the dashboard's
+Network section, the last 500 kept in /var/lib/netgate. The same section
+shows each app's real speeds of the last day. Only the home network, or
+`--allow`, is answered, and nothing is sent but the answers; a UDP flood
+from the Pi needs a HELLO first, at most 4096 KB/s for 30 s. The log names
+the Atari and the figures, nothing else. `remove net` keeps the runs.
 
 ## dash: the dashboard
 

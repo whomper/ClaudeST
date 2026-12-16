@@ -1195,6 +1195,10 @@ class ClaudeAiBackend(Backend):
     # code_stop (the bridge's: whether the Atari sent a line or connected
     # again) ends a read at once, its place kept; code_stopped then says so
     _code_tail, code_partial, code_progress, code_stop, code_stopped = None, False, None, None, False
+    # code_found (the bridge's, while a session opens): a function of the
+    # messages found so far and those wanted, called after each page of a
+    # newest-first read, for the Atari's progress bar (decided 16 Dec 2026)
+    code_found = None
 
     def _marks(self):
         if not hasattr(self, "marks"):
@@ -1235,9 +1239,12 @@ class ClaudeAiBackend(Backend):
             data = self._data(page)
             got += data
             cursor = page.get("next_cursor") if isinstance(page, dict) else None
+            found = len(code_messages(got[::-1]))
             if (not data or cursor in (None, "", 0, "0") or len(got) >= cap or time.time() >= deadline
-                    or len(code_messages(got[::-1])) >= want or self._stopped()):
+                    or found >= want or self._stopped()):
                 break
+            if self.code_found:     # more to read: how far, for the Atari's bar
+                self.code_found(found, want)
         events = got[::-1]
         self._code_tail = event_id(events[-1]) if events else None
         self._latest_served = True

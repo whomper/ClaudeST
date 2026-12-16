@@ -426,6 +426,7 @@ class RealSitesTest(unittest.TestCase):
 
 
 # ---- backups: a real disk's worth
+PIECE = 32768                   # EBackup's piece to the Gateway (8 KB only on a 1 MB machine)
 def real_disk(rnd):
     """an Atari's C: and D: as they are: GEM and AUTO, a few programs,
     thousands of small documents and pictures, some MOD files and two
@@ -449,9 +450,10 @@ def real_disk(rnd):
 
 
 class BackupTest(unittest.TestCase):
-    """backupgate: a whole disk backed up as EBackup does it, in 8 KB pieces,
-    then a night's changes, and files restored byte for byte from both
-    versions"""
+    """backupgate: a whole disk backed up as EBackup does it (the last
+    version's manifest first, 32 KB pieces, the list in parts of 32 KB at
+    most; EBackup's review), then a night's changes, and files restored
+    byte for byte from both versions"""
 
     @classmethod
     def setUpClass(cls):
@@ -484,14 +486,23 @@ class BackupTest(unittest.TestCase):
     def q(self, **kw):
         return "&".join("%s=%s" % (k, quote(str(v), safe="", encoding="latin-1")) for k, v in kw.items())
 
-    def backup(self, files, send):
-        a, s = "Falcon", "Whole disk"
+    def backup(self, files, send, whole=False, s="Whole disk"):
+        a = "Falcon"
+        st, _ = self.req("GET", "/v1/manifest?" + self.q(a=a, s=s))     # (the last version's list first)
+        self.assertIn(st, (200, 404))
         self.assertEqual(self.req("POST", "/v1/begin?" + self.q(a=a, s=s), b"")[0], 200)
         for p in send:
             data, date, tm = files[p]
             off = 0
+            if whole:
+                # EBackup 0.9 to backupgate 1.3: the file in one put, the
+                # Gateway's own CRC (over 1 MB: to the disk as it comes)
+                args = dict(a=a, s=s, p=p, off=0, size=len(data), date=date, time=tm, attr=0x20)
+                st, out = self.req("POST", "/v1/put?" + self.q(**args), data)
+                self.assertEqual((st, out), (200, b"safe\n"), p)
+                continue
             while True:
-                b = data[off:off + 8192]
+                b = data[off:off + PIECE]
                 args = dict(a=a, s=s, p=p, off=off, size=len(data), date=date, time=tm, attr=0x20)
                 last = off + len(b) >= len(data)
                 if last:
@@ -502,15 +513,24 @@ class BackupTest(unittest.TestCase):
                     self.assertEqual(out, b"safe\n")
                     break
                 off += len(b)
-        lst = "".join("%d\t%d\t%d\t%d\t%s\n" % (len(d), date, tm, 0x20, p) for p, (d, date, tm) in files.items())
-        st, out = self.req("POST", "/v1/list?" + self.q(a=a, s=s, first=1), lst.encode("latin-1"))
-        self.assertEqual(st, 200, out)
+        # the list after the puts, in parts of at most 32 KB cut at a line,
+        # first=1 on the first part alone (as EBackup sends a whole disk's)
+        lst = "".join("%d\t%d\t%d\t%d\t%s\n" % (len(d), date, tm, 0x20, p)
+                      for p, (d, date, tm) in files.items()).encode("latin-1")
+        parts = 0
+        while lst:
+            cut = len(lst) if len(lst) <= 32768 - 600 else lst.rindex(b"\n", 0, 32768 - 600) + 1
+            args = dict(a=a, s=s, first=1) if not parts else dict(a=a, s=s)
+            st, out = self.req("POST", "/v1/list?" + self.q(**args), lst[:cut])
+            self.assertEqual(st, 200, out)
+            lst, parts = lst[cut:], parts + 1
+        self.parts = parts
         st, out = self.req("POST", "/v1/commit?" + self.q(a=a, s=s, keep=5), b"")
         self.assertEqual(st, 200, out)
         return out.decode().split()[0]
 
-    def restored(self, v, p):
-        st, out = self.req("GET", "/v1/file?" + self.q(a="Falcon", s="Whole disk", v=v, p=p))
+    def restored(self, v, p, s="Whole disk"):
+        st, out = self.req("GET", "/v1/file?" + self.q(a="Falcon", s=s, v=v, p=p))
         self.assertEqual(st, 200, p)
         return out
 
@@ -521,6 +541,7 @@ class BackupTest(unittest.TestCase):
         self.assertGreater(sum(len(d) for d, _, _ in one.values()), 25 << 20)
         t0 = time.monotonic()
         v1 = self.backup(one, list(one))
+        self.assertGreaterEqual(self.parts, 3)              # (a whole disk's list comes in parts)
         first = time.monotonic() - t0
         two = dict(one)
         changed = sorted(rnd.sample(sorted(one), 25))
@@ -537,6 +558,16 @@ class BackupTest(unittest.TestCase):
         for p in changed[:5] + ["D:\\ARCHIVE\\OLD0.ZIP", "C:\\AUTO\\PROG00.PRG"]:
             self.assertEqual(self.restored(v1, p), one[p][0], p)
             self.assertEqual(self.restored(v2, p), two[p][0], p)
+
+    def test_a_whole_disk_each_file_whole(self):
+        """EBackup 0.9's way with backupgate 1.3: each file in one put,
+        without its CRC (the Gateway takes its own); the big archives go to
+        the disk as they come; every file restored byte for byte"""
+        one = real_disk(random.Random(7))
+        v = self.backup(one, list(one), whole=True, s="Sent whole")
+        for p in ("D:\\ARCHIVE\\OLD0.ZIP", "D:\\ARCHIVE\\OLD1.ZIP", "D:\\MUSIC\\SONG00.MOD",
+                  "D:\\DOCS\\Y1990\\LETTER00.TXT"):
+            self.assertEqual(self.restored(v, p, s="Sent whole"), one[p][0], p)
 
 
 # ---- the Library: a real shelf of documents

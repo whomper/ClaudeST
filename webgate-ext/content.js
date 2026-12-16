@@ -18,11 +18,24 @@
 // EWeb has (each by its path in the snapshot as sent and changed since).
 
 (function () {
-  const QUIET = 800, MOST = 8000, CHECK = 25000;
-  const PRESS_QUIET = 300, PRESS_MOST = 4000, PRESS_PARTS = 32;
+  const QUIET = 800, MOST = 8000, CHECK = 25000, EMPTY_MOST = 20000;
+  const FETCH_MOST = 8 << 20;     // a picture fetched for webgate (TAB_FETCH_MAX)
+  const PRESS_QUIET = 300, PRESS_MOST = 4000, PRESS_PARTS = 32, AFTER_PRESS_MOST = 4000;
   let last = Date.now(), sent = false;
   const started = Date.now();
-  new MutationObserver(() => { last = Date.now(); }).observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+  // what the page holds coming and changing, not its styling: a class or
+  // a style flipped several times a second (a carousel, a spinner, an ad)
+  // kept a page from ever being quiet (EWeb, 12 Dec 2026)
+  new MutationObserver(() => { last = Date.now(); }).observe(document, {subtree: true, childList: true, characterData: true});
+  // the page a press went to (same origin): the press has made EWeb wait
+  // already, so it is sent sooner
+  let most = MOST;
+  try {
+    const at = Number(sessionStorage.getItem("aera-gw-press") || 0);
+    sessionStorage.removeItem("aera-gw-press");
+    if (at && Date.now() - at < 15000)
+      most = AFTER_PRESS_MOST;
+  } catch (x) {}
 
   // the snapshot as sent and changed by presses since (the copy EWeb has),
   // each live element's node in it, the presses' elements by number
@@ -183,11 +196,64 @@
     return out.join(".");
   }
 
+  // an attribute's change that changes nothing EWeb shows: back to the
+  // value the kept copy has (a lazy picture's src set again, a class
+  // flipped and back), or one EWeb doesn't show (data-*, srcset, a
+  // handler): a page's own scripts write these all the time, and counted,
+  // they made a press send the whole body (EWeb, 14 Dec 2026)
+  // A data-* attribute counts only where a style sheet's selector names it
+  // (a menu shown by [data-state=open]: Radix, Headless UI); a sheet that
+  // can't be read (another site's) might name any, so then they all count.
+  // aria-* always count: EWeb's CSS matches them as any attribute
+  const UNSHOWN = /^on|^(srcset|sizes|loading|decoding|fetchpriority|nonce)$/;
+  let styled = null;
+  function styledNames() {
+    const names = new Set();
+    const walk = rules => {
+      for (const r of rules) {
+        if (r.selectorText)
+          for (const m of r.selectorText.matchAll(/\[\s*([\w-]+)/g))
+            names.add(m[1].toLowerCase());
+        if (r.cssRules)
+          walk(r.cssRules);
+      }
+    };
+    for (const s of document.styleSheets) {
+      try {
+        walk(s.cssRules);
+      } catch (x) {
+        return null;
+      }
+    }
+    return names;
+  }
+  function unseen(r) {
+    const n = r.attributeName || "";
+    if (r.attributeNamespace || UNSHOWN.test(n))
+      return true;
+    if (n.startsWith("data-") && styled && !styled.has(n))
+      return true;
+    const c = copyOf.get(r.target);
+    return !!c && c.getAttribute(n) === r.target.getAttribute(n);
+  }
+
   // the outermost elements a press changed that EWeb has, each still in
   // its place: what goes back
   function changed(records) {
-    const found = new Set();
+    const found = new Set(), added = new Set();
+    styled = styledNames();
+    for (const r of records)
+      if (r.type === "childList")
+        r.addedNodes.forEach(n => added.add(n));
     for (const r of records) {
+      if (r.type === "attributes" && unseen(r))
+        continue;
+      // a node the press added and took away again (a page measuring
+      // something in a <div> of its own: phpBB's menus) changed nothing
+      if (r.type === "childList" &&
+          Array.from(r.addedNodes).every(n => n.parentNode !== r.target) &&
+          Array.from(r.removedNodes).every(n => added.has(n) && !n.isConnected))
+        continue;
       let e = r.type === "characterData" ? r.target.parentElement : r.target;
       if (e && e.nodeType !== 1)
         e = e.parentElement;
@@ -219,6 +285,7 @@
     const r = e.getBoundingClientRect();
     const at = {bubbles: true, cancelable: true, composed: true, view: window, button: 0,
                 clientX: r.left + r.width / 2, clientY: r.top + r.height / 2};
+    try { sessionStorage.setItem("aera-gw-press", String(Date.now())); } catch (x) {}
     try { e.focus({preventScroll: true}); } catch (x) {}
     e.dispatchEvent(new PointerEvent("pointerdown", Object.assign({pointerId: 1, isPrimary: true, buttons: 1}, at)));
     e.dispatchEvent(new MouseEvent("mousedown", Object.assign({buttons: 1}, at)));
@@ -226,19 +293,24 @@
     e.dispatchEvent(new MouseEvent("mouseup", at));
     e.click();
     const t0 = Date.now();
-    let quiet = Date.now(), seen = 0;
+    let quiet = Date.now(), seen = 0, why = "";
+    // (quiet once nothing is added, removed or written: a class or style
+    // flipping all the time doesn't hold it; every change goes to changed())
+    const held = () => records.reduce((n, r) => n + (r.type !== "attributes"), 0);
     while (Date.now() - t0 < PRESS_MOST) {
       await new Promise(ok => setTimeout(ok, 50));
       if (navigating)
         return {went: true};        // the page after it sends its own snapshot
-      if (records.length !== seen) {
-        seen = records.length;
+      if (held() !== seen) {
+        seen = held();
         quiet = Date.now();
       } else if (Date.now() - quiet >= PRESS_QUIET)
         break;
     }
+    const ms = Date.now() - t0;
     records.push(...mo.takeRecords());
     mo.disconnect();
+    try { sessionStorage.removeItem("aera-gw-press"); } catch (x) {}    // (it stayed: no page to tell)
     if (navigating)
       return {went: true};
     let parts = changed(records);
@@ -248,8 +320,18 @@
     const whole = () => ({url: location.href, title: document.title, html: snapshot(), press: token});
     if (parts.some(p => p === document.documentElement || p === document.head || (document.head && document.head.contains(p))))
       return whole();               // the head or the page's element: the page again
-    if (parts.length > PRESS_PARTS)
-      parts = [document.body];
+    if (parts.length > PRESS_PARTS) {
+      // (many parts: the nearest element holding them all that EWeb has,
+      // rather than the whole body)
+      let a = parts[0];
+      for (const p of parts)
+        while (a && !a.contains(p))
+          a = a.parentElement;
+      while (a && a !== document.body && !(copyOf.get(a) && pathOf(copyOf.get(a)) !== null))
+        a = a.parentElement;
+      parts = [a && a !== document.documentElement ? a : document.body];
+      why = "parts";
+    }
     const out = [];
     let bytes = 0;
     for (const p of parts) {
@@ -272,10 +354,13 @@
       const copy = clean(document.body, heard);
       out.length = 0;
       out.push({old, path, tag: "body", copy, html: copy.outerHTML});
+      why = "half";
     }
     for (const o of out)
       o.old.replaceWith(o.copy);
-    return {url: location.href, changes: out.map(o => ({path: o.path, tag: o.tag, html: o.html}))};
+    // (for webgate's log: how long the page took to be quiet, and why the
+    // answer grew to the body or an element around the parts, if it did)
+    return {url: location.href, changes: out.map(o => ({path: o.path, tag: o.tag, html: o.html})), ms, why};
   }
 
   // Cloudflare's check: its options in an inline script (the page's own
@@ -284,11 +369,90 @@
     return Array.from(document.scripts).some(s => !s.src && s.textContent.includes("_cf_chl_opt"));
   }
 
+  // a page that is still an empty shell: an app's loading screen (a React
+  // root with one grey box while its data comes, 12 Dec 2026), nothing to
+  // read or use shown yet. Only what can be seen counts, and not a loading
+  // screen's own parts (13 Dec 2026: an app's page came back empty at once,
+  // a hidden field, a logo or a "Loading..." line being enough before): 20
+  // characters of text, a picture as big as a page's (a logo or a spinner
+  // isn't), a frame, a field to fill in. Waited for up to EMPTY_MOST, then
+  // sent as it is
+  const LOADER = /(^|[^a-z])(load|loading|loader|preloader|spinner|spin|skeleton|shimmer|placeholder|progress|splash|preload)([^a-z]|$)/i;
+  function seen(e) {
+    const r = e.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1)
+      return null;
+    const s = getComputedStyle(e);
+    return s.visibility === "hidden" || s.opacity === "0" ? null : r;
+  }
+  function loading(e) {
+    for (; e && e !== document.body; e = e.parentElement) {	// (a class the body keeps, never the page's)
+      const role = e.getAttribute("role"), cls = e.getAttribute("class") || "";
+      if (e.getAttribute("aria-busy") === "true" || role === "progressbar" ||
+          LOADER.test(e.id || "") || LOADER.test(cls))
+        return true;
+    }
+    return false;
+  }
+  function empty() {
+    const b = document.body;
+    if (!b)
+      return true;
+    const w = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+    let n = 0;
+    for (let t; n < 20 && (t = w.nextNode());) {
+      const p = t.parentElement, s = t.data.trim();
+      if (s && p && !/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(p.tagName) && seen(p) && !loading(p))
+        n += s.length;
+    }
+    if (n >= 20)
+      return false;
+    for (const e of b.querySelectorAll("img, picture, svg, canvas, video, iframe, object, embed")) {
+      const r = seen(e), big = /^(IMG|PICTURE|SVG|svg)$/.test(e.tagName) ? 40000 : 10000;
+      if (r && r.width * r.height >= big && !loading(e))
+        return false;
+    }
+    for (const e of b.querySelectorAll("input:not([type=hidden]), select, textarea, button"))
+      if (seen(e) && !loading(e))
+        return false;
+    return true;
+  }
+
+  // a picture of this page's own site, fetched by the page (its cookies,
+  // Cloudflare's pass among them, stay here): only a picture, FETCH_MOST
+  // bytes at most, goes back to webgate
+  async function fetched(url) {
+    let u;
+    try {
+      u = new URL(url, location.href);
+    } catch (e) {
+      return {none: true};
+    }
+    if (u.origin !== location.origin)
+      return {none: true, url: location.href};
+    const r = await fetch(u.href, {credentials: "include", cache: "force-cache"});
+    const type = r.headers.get("Content-Type") || "";
+    if (r.status !== 200 || !/^image\//i.test(type))
+      return {status: r.status, type: type, url: u.href};
+    const blob = await r.blob();
+    if (blob.size > FETCH_MOST)
+      return {status: 413, type: type, url: u.href};
+    const b64 = await new Promise((ok, no) => {
+      const f = new FileReader();
+      f.onload = () => ok(String(f.result).replace(/^data:[^,]*,/, ""));
+      f.onerror = no;
+      f.readAsDataURL(blob);
+    });
+    return {status: 200, type: type, url: u.href, b64: b64};
+  }
+
   function settle() {
     if (sent)
       return;
     const check = checking();
-    if (check ? Date.now() - started < CHECK : Date.now() - last < QUIET && Date.now() - started < MOST) {
+    const waiting = Date.now() - last < QUIET || (empty() && Date.now() - started < EMPTY_MOST);
+    if (check ? Date.now() - started < CHECK :
+        waiting && Date.now() - started < (empty() ? EMPTY_MOST : most)) {
       setTimeout(settle, check ? 500 : 200);
       return;
     }
@@ -336,6 +500,10 @@
     }
     if (msg.areas)
       reply(areas());
+    if (msg.fetch) {
+      fetched(msg.fetch).then(reply, () => reply({none: true}));
+      return true;          // (answered later)
+    }
     if (msg.press) {
       if (!token || msg.press.page !== token) {
         reply({gone: true, url: location.href});
