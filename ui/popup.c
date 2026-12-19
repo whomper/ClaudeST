@@ -141,7 +141,7 @@ static short mouse(short *mx, short *my)
 GRECT popup_area;
 short popup_put_back;
 
-static short run(short x, short y, short alt_y, const char *const *lab, short n);
+static short popup_run(short x, short y, short alt_y, const char *const *lab, short n);
 
 short popup(short x, short y, const char *const *lab, short n)
 {
@@ -151,10 +151,10 @@ short popup(short x, short y, const char *const *lab, short n)
 short popup_alt(short x, short y, short alt_y, const char *const *lab, short n)
 {
 	margin = 0;
-	return run(x, y, alt_y, lab, n);
+	return popup_run(x, y, alt_y, lab, n);
 }
 
-static short run(short x, short y, short alt_y, const char *const *lab, short n)
+static short popup_run(short x, short y, short alt_y, const char *const *lab, short n)
 {
 	short i, w = 0, sel = -1, res = -1, held, moved = 0, bh;
 	short mx, my, ox, oy, m[8], clipr[4];
@@ -301,7 +301,7 @@ short popup_m(short x, short y, const char *const *lab, short n)
 short popup_m_alt(short x, short y, short alt_y, const char *const *lab, short n)
 {
 	margin = 1;
-	return run(x, y, alt_y, lab, n);
+	return popup_run(x, y, alt_y, lab, n);
 }
 
 /* A choice pop-up over its button (D27, the AES's own pop-ups' way, 5.7): the ticked row `sel` is over the
@@ -325,5 +325,5 @@ short popup_over(short x, short y, const char *const *lab, short n, short sel)
 		top = desk_y;
 	font_sys_pop();
 	margin = 1;
-	return run(x, top, -1, lab, n);
+	return popup_run(x, top, -1, lab, n);
 }

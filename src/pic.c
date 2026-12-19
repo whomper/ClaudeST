@@ -3142,9 +3142,11 @@ PIC *pic_decode(const unsigned char *d, long n, int w, int h, long max_px, int *
 	p->w = w;
 	p->h = h;
 	p->px = malloc((size_t) w * h * 2);
-	p->alpha = malloc((size_t) w * h);
+	/* a JPEG is solid: no alpha (its rows' writes skip a NULL one), w * h
+	   bytes less while it is made (a 560 x 420 photo's 235 KB) */
+	p->alpha = kind == PIC_JPEG ? NULL : malloc((size_t) w * h);
 	memset(&sc, 0, sizeof sc);
-	if (p->px == NULL || p->alpha == NULL) {
+	if (p->px == NULL || (p->alpha == NULL && kind != PIC_JPEG)) {
 		*why = PIC_MEMORY;
 	} else {
 		/* a JPEG's decode writes every row (libjpeg's grey past the

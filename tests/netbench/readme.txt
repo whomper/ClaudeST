@@ -53,13 +53,21 @@ What NETTEST 4 adds to NETTEST 3
 The zip also holds NETTEST 2 (nettest.tos). It measures the card without
 STinG, and its figures are the ceiling any driver could reach.
 
+What netbench 5 adds (16 Dec 2026)
+  - It can run all the time as the Gateway's `net` service, which keeps
+    every run and shows it in the Gateway's dashboard: each Atari's
+    address has its own state, a UDP flood goes only to an address that
+    said HELLO in the last five minutes (at most 4096 KB/s for 30 s), and
+    REPORT (NETTEST 10) gives the Atari's side of a run. Run by hand, as
+    below, it works as before; every NETTEST from 4 on works with it.
+
 On the Pi
   Copy netbench.py to the Pi (or download nettest.zip there with curl
   and unzip it) and run it in a terminal:
       python3 netbench.py
   It needs nothing installed and no root. It listens on port 8799, UDP
   and TCP, until you press Ctrl+C, and prints what it sees. NETTEST 4
-  needs this netbench.py (version 4). NETTEST 2 and 3 work with it too.
+  and later need this netbench.py (version 4 or later). NETTEST 2 and 3 work with it too.
 
 On the Atari: NETTEST 4, through STinG
   1. Boot with STinG as usual, with the driver you want to measure in the

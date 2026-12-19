@@ -139,7 +139,8 @@ class Lib(socketserver.StreamRequestHandler):
                 c = self.data()
                 GOT["stored"] = self.recv_all(c)
                 v = there[1] + 1 if there else 1
-                self.reply(226, "stored %d %d %s" % (there[0] if there else 9, v, "master"))
+                self.reply(226, "stored %d %d %s" % (there[0] if there else 9, v,
+                                                     "master" if arg.endswith(".pdf") else "plain"))
             elif verb == "QUIT":
                 self.reply(221, "bye")
                 return
@@ -324,6 +325,7 @@ def main():
         "fetch /Manuals/Secret.pdf 1",
         "store %s /Manuals/New.pdf 0" % new, "store\t%s\t/Manuals/Atari ST Internals.pdf\t3" % new,
         "store %s /Welcome.pdf 0" % new, "store %s /Welcome.pdf 3" % new,
+        "store %s /Mail/a.zip -1" % new,
         "edit\t/Manuals/Atari ST Internals.pdf\t4\t%s\t%s" % (lst, ins),
         "edit\t/Manuals/Atari ST Internals.pdf\t2\t%s" % lst,
     ]) + "\n", {"REPO_LOG": logf})
@@ -351,6 +353,8 @@ def main():
     check(s[1].startswith("store -3 - 0 4"), "based on version 3 of 4: REPO_CHANGED, the version now")
     check(s[2].startswith("store -4 - 0 3"), "a new document under a name taken: REPO_THERE")
     check(s[3].startswith("store 1 master 1 4"), "based on the version there: stored")
+    check(s[4].startswith("store 1 plain 9 1") and GOT.get("stored", b"").startswith(b"%PDF-1.4 a new"),
+          "any file: a zip stored whatever its bytes, kept as it is (plain), whatever the base (-1)")
     e = [l for l in out if l.startswith("edit ")]
     check(e[0].startswith("edit 1 master 318 5") and GOT.get("list", "").startswith("M 1-2\nA1 1-3"),
           "an edit: its page list, the new master")

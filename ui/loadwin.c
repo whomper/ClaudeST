@@ -25,13 +25,20 @@
 #define LKIND (NAME | CLOSER | MOVER)
 #define SEGS_FULL 25
 #define SEGS_LINE 10
-#define PEAK_S 10		/* seconds the most is held */
+#define PEAK_S 10		/* looks the most is held: 10 s on top (50 s behind) */
 
 static const LW_DEF *def;
 static int nrows;		/* def's, no more than LW_MAX_ROWS */
 static short lw = -1;
 static GRECT lw_work;
 static unsigned long next_at;	/* (200 Hz: the next look) */
+static unsigned long looked_at;	/* (200 Hz: the last look) */
+/* a look each second while the window is on top, each 5 s while another
+   is (decided 15 Dec 2026: its drawing the processor's only while it is
+   looked at; a stock Falcon in 256 colours spent a tenth of its time on the
+   window behind a playing video) */
+#define LOOK_TOP 200
+#define LOOK_BACK 1000
 
 /* a meter's state as last drawn: lit segments, the held one (-1 none),
    its figure; and the last PEAK_S looks */
@@ -712,7 +719,7 @@ int lw_open(const LW_DEF *d)
 	put(foot, sizeof(foot), def->foot);	/* (until the first look) */
 	if (def->watch)
 		def->watch(1);
-	next_at = 0;
+	next_at = looked_at = 0;
 	if (def->set_place)
 		def->set_place(x, y, 1);
 	say_window(x, y, bw, bh);
@@ -808,6 +815,7 @@ int lw_message(short *msg)
 	}
 	case WM_TOPPED:
 		wind_set(lw, WF_TOP, 0, 0, 0, 0);
+		next_at = 0;	/* (on top again: a look at once, not after the back's wait) */
 		break;
 	case WM_BOTTOMED:
 		wind_set(lw, WF_BOTTOM, 0, 0, 0, 0);
@@ -826,16 +834,21 @@ int lw_message(short *msg)
 	return 1;
 }
 
-/* each turn: a look each second while the window is open */
+/* each turn: a look each second while the window is on top, each
+   LOOK_BACK while another window is (asked once a second: one wind_get) */
 void lw_step(void)
 {
 	unsigned long now;
+	short top, d;
 	if (lw <= 0 || !def->look)
 		return;
 	now = tos_hz200();
 	if (next_at && (long)(now - next_at) < 0)
 		return;
-	next_at = now + 200;
+	next_at = now + LOOK_TOP;
+	if (looked_at && now - looked_at < LOOK_BACK && wind_get(0, WF_TOP, &top, &d, &d, &d) && top != lw)
+		return;
+	looked_at = now;
 	def->look();
 	if (def->nf && nf_on) {
 		/* (the rigs (NATFEATS=1 only): the text height the window leaves for the others,

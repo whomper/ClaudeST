@@ -146,7 +146,7 @@ def main():
         print("(every %dth frame lost each way)" % DROP)
     check("50 pings: " in out if DROP else "50 pings: 50 answered, 0 lost" in out,
           "50 pings answered by Linux")
-    check("the Pi: HELLO netbench 4" in out, "netbench.py 4 answered")
+    check("the Pi: HELLO netbench 5" in out, "netbench.py 5 answered")
     check(out.count("the Pi got") >= 4 + 3, "four UDP and three TCP sending tests counted by the Pi")
     resent = sum(int(x.split(" times sent again")[0].rsplit(" ", 1)[1]) for x in out.split("\n") if " times sent again" in x)
     check(not DROP or resent > 0, "lost segments sent again by the Falcon (%d)" % resent)
