@@ -942,10 +942,11 @@ class LibraryTest(unittest.TestCase):
 
     def test_word_files(self):
         """with aera-word, a .docx or .doc is a document (decided 3 Dec 2026):
-        made a PDF in the background at the lowest priority and its text
-        indexed, listed AERA.kind=word with its pages, sent as it is without
-        a variant, and through aerapdf from LibreOffice's PDF with one; a
-        store or edit over it refused, and its pages taken into an edit"""
+        kept as it is and listed AERA.kind=word, sent as it is without a
+        variant; made a PDF only when EPDF asks for it (PREPARE), then its
+        pages known and its text indexed (decided 19 Dec 2026), and through
+        aerapdf from LibreOffice's PDF with a variant; a store or edit over
+        it refused, and its pages taken into an edit"""
         fg, bg = self.word_on()
         self.put("Minutes.docx", test_word.docx(["the committee met", "the harbour wall"]))
         self.put("Old.doc", test_word.OLE + b"an old one")
@@ -954,26 +955,45 @@ class LibraryTest(unittest.TestCase):
         self.lib.index_waiting()
         d = self.lib.doc("/Minutes.docx")
         self.assertEqual((d["kind"], d["pages"], d["conv"]), ("word", None, 0))
-        self.lib.convert_waiting(threading.Event())
-        self.assertEqual((len(bg.seen), len(fg.seen)), (2, 0))             # (the background's socket)
-        d = self.lib.doc("/Minutes.docx")
-        self.assertEqual((d["pages"], d["conv"]), (2, 1))
-        self.assertEqual(self.lib.doc("/Old.doc")["pages"], 1)
-        self.assertEqual(self.lib.search("/", "harbour wall", 0, 50)[1][0][4], "/Minutes.docx")
+        self.assertEqual((len(bg.seen), len(fg.seen)), (0, 0))             # (nothing made on its own)
+        # a .docx is searchable as it was stored: its words read here, no PDF made
+        hit = self.lib.search("/", "harbour wall", 0, 50)
+        self.assertEqual((hit[0], hit[1][0][4]), (1, "/Minutes.docx"))
+        self.assertIn("\x02harbour\x03", hit[1][0][5])
+        self.assertFalse(os.path.exists(self.lib.word_pdf(self.lib.doc("/Minutes.docx"))))
+        # a .doc only LibreOffice reads: once, in the background, and its PDF not kept
+        body = lambda: self.lib.db.execute("SELECT count(*) FROM text WHERE doc = ? AND page = 1",
+                                           (self.lib.doc("/Old.doc")["id"],)).fetchone()[0]
+        self.assertEqual(body(), 0)
+        self.lib.read_old_waiting(threading.Event())
+        self.assertEqual((len(bg.seen), len(fg.seen)), (1, 0))
+        old = self.lib.doc("/Old.doc")
+        self.assertEqual((old["pages"], old["conv"]), (1, 1))
+        self.assertFalse(os.path.exists(self.lib.word_pdf(old)))
+        self.assertEqual(body(), 1)                                         # (its words in the index)
+        self.lib.read_old_waiting(threading.Event())
+        self.assertEqual(len(bg.seen), 1)                                   # (not again)
+        bg.seen.clear()
         f = self.ftp()
         rows, _ = self.lines(f, "MLSD /")
         row = {r.split("; ", 1)[1]: r.split("; ", 1)[0] for r in rows}
-        self.assertIn("AERA.id=%d;AERA.ver=1;AERA.kind=word;AERA.pages=2" % d["id"], row["Minutes.docx"])
+        self.assertIn("AERA.id=%d;AERA.ver=1;AERA.kind=word;" % d["id"], row["Minutes.docx"])
+        self.assertNotIn("AERA.pages", row["Minutes.docx"])     # (its pages known once it has been opened)
         self.assertNotIn("AERA.", row["Not one.doc"])
         with open(os.path.join(self.root, "Minutes.docx"), "rb") as g:
             self.assertEqual(self.get(f, "RETR /Minutes.docx"), g.read())
+        self.assertEqual((len(bg.seen), len(fg.seen)), (0, 0))             # (a RETR of the file itself neither)
         f.sendcmd("SITE VARIANT pages=mono")
         prelim, final = self.ask(f, "SITE PREPARE /Minutes.docx")
+        self.assertEqual((len(bg.seen), len(fg.seen)), (0, 1))             # (asked for: made now)
+        d = self.lib.doc("/Minutes.docx")
+        self.assertEqual((d["pages"], d["conv"]), (2, 1))
+        self.assertEqual(self.lib.search("/", "harbour wall", 0, 50)[1][0][4], "/Minutes.docx")
         got = self.get(f, "RETR /Minutes.docx")
         self.assertEqual(final, "200 ready %d 1 %d" % (d["id"], len(got)))
         self.assertTrue(got.startswith(b"%PDF-1.4\nPAGE: the committee met\nPAGE: the harbour wall\n\nVARIANT"))
         self.assertTrue(self.aerapdf_runs()[-1][-2].endswith("/%d-1-word.pdf" % d["id"]))
-        self.assertEqual(len(fg.seen), 0)                                   # (from the cache)
+        self.assertEqual(len(fg.seen), 1)                                   # (made once, then the cache)
         f.sendcmd("SITE BASE 1")
         with self.assertRaises(ftplib.error_perm) as e:
             f.storbinary("STOR /Minutes.docx", io.BytesIO(pdf("edited")))
@@ -989,7 +1009,7 @@ class LibraryTest(unittest.TestCase):
 
     def test_a_word_file_made_when_asked(self):
         """not made yet: PREPARE has it made at once (the waiting socket,
-        112 lines), and the background finds it done"""
+        112 lines), and nothing is left to make in the background"""
         fg, bg = self.word_on()
         self.put("Minutes.docx", test_word.docx(["one page"]))
         self.lib.scan()
@@ -999,9 +1019,20 @@ class LibraryTest(unittest.TestCase):
         prelim, final = self.ask(f, "SITE PREPARE /Minutes.docx")
         self.assertTrue(final.startswith("200 ready"), final)
         self.assertEqual((len(fg.seen), len(bg.seen)), (1, 0))
-        self.lib.convert_waiting(threading.Event())
-        self.assertEqual(len(bg.seen), 0)
         self.assertEqual(self.lib.doc("/Minutes.docx")["pages"], 1)
+
+    def test_a_docx_has_its_pages_unopened(self):
+        """the page count Word wrote is listed and the words found, though
+        no PDF was made (decided 19 Dec 2026)"""
+        fg, bg = self.word_on()
+        self.put("Report.docx", test_word.docx(["the quarterly figures"], pages=7))
+        self.lib.scan()
+        self.lib.index_waiting()
+        self.assertEqual((len(fg.seen), len(bg.seen)), (0, 0))
+        hit = self.lib.search("/", "quarterly figures", 0, 50)
+        self.assertEqual((hit[1][0][2], hit[1][0][3]), (7, 1))
+        rows, _ = self.lines(self.ftp(), "MLSD /")
+        self.assertIn("AERA.kind=word;AERA.pages=7", next(r for r in rows if r.endswith(" Report.docx")))
 
     def test_a_word_file_that_fails(self):
         """LibreOffice can't read it: PREPARE answers its words (451), and it
@@ -1011,20 +1042,19 @@ class LibraryTest(unittest.TestCase):
         self.put("Broken.docx", test_word.docx(["x"]))
         self.lib.scan()
         self.lib.index_waiting()
-        self.lib.convert_waiting(threading.Event())
-        self.assertEqual(self.lib.doc("/Broken.docx")["conv"], 2)
-        self.lib.convert_waiting(threading.Event())
-        self.assertEqual(len(bg.seen), 1)                                   # (not again)
+        self.assertEqual((self.lib.doc("/Broken.docx")["conv"], len(fg.seen)), (0, 0))   # (not tried on its own)
         f = self.ftp()
         f.sendcmd("SITE VARIANT pages=mono")
         prelim, final = self.ask(f, "SITE PREPARE /Broken.docx")
         self.assertEqual(final, "451 LibreOffice couldn't read it")
+        self.assertEqual(self.lib.doc("/Broken.docx")["conv"], 2)
         fg.error = bg.error = None
         time.sleep(0.01)
         self.put("Broken.docx", test_word.docx(["x", "now whole"]))
         self.lib.scan()
         self.lib.index_waiting()
-        self.lib.convert_waiting(threading.Event())
+        prelim, final = self.ask(f, "SITE PREPARE /Broken.docx")
+        self.assertTrue(final.startswith("200 ready"), final)
         d = self.lib.doc("/Broken.docx")
         self.assertEqual((d["version"], d["conv"], d["pages"]), (2, 1, 2))
 

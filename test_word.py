@@ -25,8 +25,8 @@ import wordconv  # noqa: E402
 OLE = word.OLE
 
 
-def docx(paragraphs):
-    """a .docx made here: one paragraph each"""
+def docx(paragraphs, pages=None):
+    """a .docx made here: one paragraph each (and the page count Word wrote, if given)"""
     import io
     body = "".join("<w:p><w:r><w:t>%s</w:t></w:r></w:p>" % p for p in paragraphs)
     out = io.BytesIO()
@@ -44,6 +44,8 @@ def docx(paragraphs):
         z.writestr("word/document.xml",
                    '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/'
                    'wordprocessingml/2006/main"><w:body>%s</w:body></w:document>' % body)
+        if pages:
+            z.writestr("docProps/app.xml", "<Properties><Pages>%d</Pages></Properties>" % pages)
     return out.getvalue()
 
 
@@ -260,3 +262,21 @@ class RealLibreOffice(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DocxTextTest(unittest.TestCase):
+    def test_words_read_as_they_stand(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "a.docx")
+            with open(p, "wb") as f:
+                f.write(docx(["the committee met", "Tom &amp; Jerry"]))
+            self.assertEqual(word.docx_text(p), "the committee met\nTom & Jerry")
+            self.assertIsNone(word.docx_pages(p))
+            import zipfile as zf
+            with zf.ZipFile(p, "a") as z:
+                z.writestr("docProps/app.xml", "<Properties><Pages>3</Pages></Properties>")
+            self.assertEqual(word.docx_pages(p), 3)
+            with open(p, "wb") as f:
+                f.write(b"not a zip")
+            self.assertIsNone(word.docx_text(p))

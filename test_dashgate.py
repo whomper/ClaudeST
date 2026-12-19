@@ -282,6 +282,219 @@ class ServicesTest(unittest.TestCase):
         self.assertEqual(dashgate.status(dashgate.Stats(), "", {}, None, {})["gateway"]["where"], "container")
 
 
+SS_OUT = """0      0      192.168.1.20:8780 192.168.1.60:51234
+\t cubic wscale:7,7 rto:204 rtt:0.5/0.25 mss:1448 bytes_sent:2000000 bytes_acked:1990000 bytes_received:300 segs_out:10
+0      0      [::ffff:192.168.1.20]:8980 [::ffff:192.168.1.61]:40000
+\t cubic bytes_acked:1000 bytes_received:5000000 segs_out:3
+0      0      127.0.0.1:8280 127.0.0.1:50000
+\t cubic bytes_acked:99999999 bytes_received:99999999
+0      0      192.168.1.20:22 192.168.1.5:60000
+\t cubic bytes_acked:5 bytes_received:5
+"""
+
+
+class FlowTest(unittest.TestCase):
+    """the speeds now (16 Dec 2026): from the kernel's counts, each way, on the cards"""
+
+    def test_ss_read(self):
+        class R:
+            stdout = SS_OUT
+        got = dashgate.ss_sockets(run=lambda *a, **k: R)
+        self.assertEqual(got[0], (8780, "192.168.1.60", 1990000, 300))
+        self.assertEqual(got[1], (8980, "192.168.1.61", 1000, 5000000))
+        self.assertEqual(len(got), 4)
+
+    def test_speeds(self):
+        clock = [100.0]
+        socks = [[(8980, "192.168.1.61", 1000, 1000000), (8280, "127.0.0.1", 0, 0)]]
+        units = [{"videogate": (10 * 1024 * 1024, 5000000000)}]
+        f = dashgate.Flow(now=lambda: clock[0], ss=lambda: socks[0], units=lambda us: units[0])
+        found = {"backup": {"args": []}, "video": {"args": []}, "web": {"args": []}}
+        f.sample(found)
+        self.assertEqual(f.of("backup"), {})                    # (one count alone says no speed)
+        clock[0] += 2
+        socks[0] = [(8980, "192.168.1.61", 1000 + 2048, 1000000 + 1024 * 1024), (8280, "127.0.0.1", 9999999, 0)]
+        units[0] = {"videogate": (10 * 1024 * 1024 + 446 * 1024, 9000000000)}
+        f.sample(found)
+        self.assertEqual(f.of("backup"), {"down": 1.0, "up": 512.0})
+        self.assertEqual(f.of("video")["down"], 223.0)          # (systemd's count of what videogate sent)
+        self.assertEqual(f.of("video")["up"], 0)                # (not its downloads from the video site)
+        self.assertEqual(f.of("web"), {})                       # (its browser's loopback isn't an Atari)
+        f.idle()
+        self.assertEqual(f.of("backup"), {})
+
+    def test_on_the_cards(self):
+        d = {"gateway": {"now": time.time()}, "services": [
+            {"key": "video", "apps": "EVideo", "state": "running", "since": None, "ports": [8780], "speaks": "x",
+             "today": 1, "total": 1, "trend": [0] * 8, "last": None, "live": 1, "flow": {"down": 223.4, "up": 0.05}},
+            {"key": "backup", "apps": "EBackup", "state": "running", "since": None, "ports": [8980], "speaks": "x",
+             "today": 1, "total": 1, "trend": [0] * 8, "last": None, "live": 0, "flow": {"down": 1.2, "up": 512}},
+            {"key": "mail", "apps": "EMail", "state": "running", "since": None, "ports": [143], "speaks": "x",
+             "today": 1, "total": 1, "trend": [0] * 8, "last": None, "live": 0, "flow": {}}]}
+        html = dashgate.part_services(d)
+        video, backup, mail = html.split('data-key="')[1:]
+        self.assertIn('title="223 KB/s to the Atari"><span aria-hidden="true">\u2193</span> 223</span>', video)
+        self.assertNotIn("\u2191", video)                       # (under 0.1 KB/s: nothing)
+        self.assertIn("\u2193</span> 1.2</span>", backup)
+        self.assertIn("\u2191</span> 512</span>", backup)
+        self.assertNotIn('class="flow', mail)
+        self.assertNotIn("KB/s<", html)                         # (no unit written: the arrows say it)
+
+
+class VersionTest(unittest.TestCase):
+    """each service's version (19 Dec 2026): what its running process tells, against what is installed"""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.old = dashgate.Config.opt
+        dashgate.Config.opt = self.dir
+        self.addCleanup(setattr, dashgate.Config, "opt", self.old)
+        for name, v in (("videogate.py", "1.9"), ("backupgate.py", "1.7"), ("webgate.py", "1.0")):
+            with open(os.path.join(self.dir, name), "w") as f:
+                f.write('# x\nVERSION = "%s"                # y\n' % v)
+        self.clock = [1000.0]
+        self.stats = dashgate.Stats(now=lambda: self.clock[0])
+
+    def found(self, **since):
+        f = {}
+        for key, script in (("video", "videogate.py"), ("backup", "backupgate.py"), ("web", "webgate.py")):
+            f[key] = {"state": "running", "since": since.get(key, 900.0), "args": [],
+                      "script": "%s/%s" % (self.dir, script)}
+        return f
+
+    def judge(self, key, script, now=1000.0, found=None):
+        return dashgate.version_of(self.stats, key, script, found or self.found(), now)
+
+    def test_a_process_tells_its_version(self):
+        self.stats.take("video", "videogate", "v videogate.py 1.9")
+        self.stats.take("video", "videogate", "v ../../etc 1.9")            # (not a program's name)
+        self.stats.take("video", "videogate", "v videogate.py 1.9;x")       # (not a version)
+        self.assertEqual(self.stats.versions, {("video", "videogate.py"): ("1.9", 1000.0)})
+
+    def test_the_same_is_ok(self):
+        self.stats.take("video", "videogate", "v videogate.py 1.9")
+        v = self.judge("video", "videogate.py")
+        self.assertEqual((v["version"], v["told"], v["state"], v["why"]), ("1.9", "1.9", "ok", ""))
+        self.assertIsNone(self.judge("backup", "backupgate.py")["told"])     # (said nothing yet: the file's)
+
+    def test_a_process_on_its_old_code_differs(self):
+        self.stats.take("backup", "backupgate", "v backupgate.py 1.6")      # (the file now says 1.7)
+        v = self.judge("backup", "backupgate.py")
+        self.assertEqual((v["version"], v["state"]), ("1.6", "differs"))
+        self.assertIn("runs v1.6, v1.7 is installed: restart it (sudo systemctl restart backupgate)", v["why"])
+
+    def test_one_that_never_says_is_not_restarted(self):
+        self.clock[0] = 2000.0
+        v = self.judge("web", "webgate.py", now=2000.0)                     # (running since before, 1000 s of dashboard)
+        self.assertEqual((v["version"], v["state"]), ("1.0", "silent"))     # (the file's, until it says)
+        self.assertIn("not restarted since its update", v["why"])
+        # just started: it has its moment to say
+        v = self.judge("web", "webgate.py", now=2000.0, found=self.found(web=1990.0))
+        self.assertEqual(v["state"], "ok")
+        # a stopped service isn't judged
+        f = self.found()
+        f["web"]["state"] = "stopped"
+        self.assertEqual(self.judge("web", "webgate.py", now=2000.0, found=f)["state"], "ok")
+
+    def test_a_program_of_its_own_differs(self):
+        f = self.found()
+        own = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, own, True)
+        with open(os.path.join(own, "webgate.py"), "w") as g:
+            g.write('VERSION = "0.9"\n')
+        f["web"]["script"] = os.path.join(own, "webgate.py")
+        self.stats.take("web", "webgate", "v webgate.py 0.9")
+        v = self.judge("web", "webgate.py", found=f)
+        self.assertEqual((v["version"], v["state"]), ("0.9", "differs"))
+        self.assertIn("a program of its own", v["why"])
+
+    def test_claude_and_absent_services_have_none(self):
+        self.assertIsNone(dashgate.version_of(self.stats, "claude", "claude_bridge.py", {"claude": {"state": "running"}},
+                                              1000.0))
+        self.assertIsNone(self.judge("mail", "emailgate.py"))
+
+    def test_on_the_page(self):
+        self.stats.take("video", "videogate", "v videogate.py 1.9")
+        self.stats.take("backup", "backupgate", "v backupgate.py 1.6")
+        self.clock[0] = 2000.0
+        d = dashgate.status(self.stats, "", self.found(), None, {})
+        by = {s["key"]: s for s in d["services"]}
+        self.assertEqual(by["video"]["version"]["state"], "ok")
+        self.assertEqual(dashgate.differing(d), ["web", "backup"])
+        html = dashgate.part_services(d)
+        self.assertIn('<span class="name">video</span><span class="ver" title="the version it runs">v 1.9</span>', html)
+        self.assertIn('<span class="name">backup</span><span class="ver bad" title="runs v1.6', html)
+        self.assertIn("2 services differ: web, backup", dashgate.part_tiles(d))
+        self.stats.take("backup", "backupgate", "v backupgate.py 1.7")
+        self.stats.take("web", "webgate", "v webgate.py 1.0")
+        d = dashgate.status(self.stats, "", self.found(), None, {})
+        self.assertEqual(dashgate.differing(d), [])
+        self.assertIn("all services on this release", dashgate.part_tiles(d))
+        back = {x["key"]: x for x in json.loads(json.dumps(d))["services"]}
+        self.assertEqual(back["video"]["version"]["state"], "ok")                       # (in /status.json too)
+
+class AnnounceTest(unittest.TestCase):
+    def test_a_gateway_says_its_script_and_version(self):
+        sent = []
+        old = aeragate.tell_dash
+        aeragate.tell_dash = sent.append
+        self.addCleanup(setattr, aeragate, "tell_dash", old)
+
+        class Main:
+            VERSION = "1.9"
+            __file__ = "/opt/aera-gateway/videogate.py"
+        real = sys.modules["__main__"]
+        sys.modules["__main__"] = Main
+        try:
+            self.assertTrue(aeragate.announce_version())
+            Main.VERSION = "x y"                    # (not a version)
+            self.assertFalse(aeragate.announce_version())
+            Main.VERSION, Main.__file__ = "2.5", "/usr/local/bin/aera-gateway"      # (not a program of ours)
+            self.assertFalse(aeragate.announce_version())
+        finally:
+            sys.modules["__main__"] = real
+        self.assertEqual(sent, ["v videogate.py 1.9"])
+
+    def test_the_first_report_comes_at_once_and_a_failed_send_is_swallowed(self):
+        """not after a minute: as soon as the program has its VERSION; and nothing a send does stops the loop"""
+        sent, calls = [], []
+        old = aeragate.tell_dash
+        self.addCleanup(setattr, aeragate, "tell_dash", old)
+
+        def tell(line):
+            calls.append(line)
+            if len(calls) == 1:
+                raise OSError("no socket")             # (the first send fails: swallowed by the loop)
+            sent.append(line)
+        aeragate.tell_dash = tell
+
+        class Main:
+            __file__ = "/opt/aera-gateway/ecalgate.py"
+        real = sys.modules["__main__"]
+        sys.modules["__main__"] = Main
+        slept = []
+        real_sleep = aeragate.time.sleep
+
+        def sleep(n):
+            slept.append(n)
+            if n == aeragate.ANNOUNCE_EVERY:
+                raise SystemExit                        # (the minute's wait reached: the test ends the loop)
+            if len(slept) == 2:
+                Main.VERSION = "1.1"                    # (set a moment after the import)
+            real_sleep(0)
+        aeragate.time.sleep = sleep
+        try:
+            with self.assertRaises(SystemExit):
+                aeragate._announce_loop()
+        finally:
+            aeragate.time.sleep = real_sleep
+            sys.modules["__main__"] = real
+        self.assertEqual(sent, ["v ecalgate.py 1.1"])
+        self.assertEqual(slept[-1], aeragate.ANNOUNCE_EVERY)
+        self.assertLess(sum(slept[:-1]), 2)             # (well under the minute)
+
+
 class NetworkTest(unittest.TestCase):
     """the Network section (16 Dec 2026): netgate's runs, each Atari's last
     with its chart, NETTEST's report and verdicts, and the apps' speeds"""

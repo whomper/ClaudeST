@@ -59,7 +59,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "2.2"                          # AERA-Gateway's release: the Release workflow tags it vX.Y
+VERSION = "2.6"                          # AERA-Gateway's release: the Release workflow tags it vX.Y
 HERE = os.path.dirname(os.path.realpath(__file__))
 PROG = sys.argv[0] if sys.argv[0].endswith("aera-gateway") else "aera-gateway"   # as typed, for advice
 OPT = "/opt/aera-gateway"                   # the gateways' code on the Pi
@@ -68,7 +68,7 @@ OLD_BIN = "/usr/local/bin"                  # where the apps' own install.sh put
 FILES = ("aeragate.py", "emailgate.py", "ecalgate.py", "eftpgate.py", "webgate.py", "pdfgate.py",
          "translategate.py", "translatelangs.py", "translateclient.py", "translate-phrases.tsv", "translate-languages.tsv",
          "radiogate.py", "updategate.py", "dashgate.py", "dashadmin.py", "library.py", "word.py", "wordconv.py", "videogate.py",
-         "backupgate.py", "netgate.py", "netbench.py")
+         "backupgate.py", "netgate.py", "netbench.py", "webgatecare.py")
 EXT = "webgate-ext"                         # webgate's browser extension, a folder next to them
 HOME_NETS = ("192.168.0.0/16", "172.16.0.0/12", "10.0.0.0/8")
 # the Docker image (docker/Dockerfile) is made by this installer's own
@@ -415,6 +415,7 @@ class Gateway:
     key = name = script = title = ""
     packages = ()               # Debian packages beyond python3 and ca-certificates
     state = False               # a StateDirectory (eftpgate's SSH host keys)
+    accounting = False          # systemd counts its bytes (its stream to the Atari is UDP: the dashboard's speeds)
     home = None                 # its user's home, when it needs one (webgate's, for Ubuntu's Chromium snap)
     removed = ""
 
@@ -502,6 +503,8 @@ class Gateway:
         lines += keep
         if self.state:
             lines.append("StateDirectory=" + self.name)
+        if self.accounting:
+            lines.append("IPAccounting=yes")        # (what it sends, for the dashboard's speeds; 16 Dec 2026)
         lines += ["Restart=always", "RestartSec=5"]
         if low:
             lines += ["# ports below 1024: that one privilege, and no other",
@@ -1334,6 +1337,8 @@ class Web(Gateway):
     # the Gateway's browser (--browser): Chromium full screen in a screen of
     # its own, going out through webgate (127.0.0.1), as user webgate
     SCREEN, BROWSER = "webgate-screen", "webgate-browser"
+    CARE = "webgate-care"                   # the nightly restart that runs the browser's sweep
+    CACHE_BYTES, MEDIA_BYTES = 256 << 20, 64 << 20
     DISPLAY = ":99"
     PROFILE = "/var/lib/webgate/browser"
     home = "/var/lib/webgate"
@@ -1442,12 +1447,21 @@ class Web(Gateway):
                 # and it resolves nothing itself: names go to webgate as they are
                 "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--disable-quic",
                 "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                # its disk kept small (decided 19 Dec 2026: a profile reached 28 GB); webgatecare.py sweeps the rest
+                "--disk-cache-size=%d" % self.CACHE_BYTES, "--media-cache-size=%d" % self.MEDIA_BYTES,
                 "--window-position=0,0", "--window-size=1024,768", "about:blank"]
+        sweep = "ExecStartPre=-/usr/bin/python3 %s/webgatecare.py sweep --profile %s --home %s" % (
+            OPT, unit_word(self.profile(pi)), self.home)
+        # a fault gives up and says so (5 starts in 5 minutes), not a loop that fills the disk with a crash
+        # dump and a metrics file a start (2,104 restarts in a night, decided 19 Dec 2026); webgate-care tries
+        # again each night
+        limit = ["StartLimitIntervalSec=300", "StartLimitBurst=5"]
         common = ["User=" + self.name, "Restart=always", "RestartSec=5",
                   "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes"]
         screen = "\n".join([
             "[Unit]", "Description=webgate's screen for the Gateway's browser (EWeb's snapshots and live view)",
-            "After=%s.service" % self.name, "JoinsNamespaceOf=%s.service" % self.name, "",
+            "After=%s.service" % self.name, "JoinsNamespaceOf=%s.service" % self.name] + limit + [
+            "",
             "[Service]",
             # tall enough for live view's window: EWeb's page width, three of its screens (webgate-ext sizes it)
             "ExecStart=%s %s -screen 0 1280x3072x24 -nolisten tcp" % (pi.which("Xvfb") or "/usr/bin/Xvfb",
@@ -1455,19 +1469,20 @@ class Web(Gateway):
             "NoNewPrivileges=yes"] + common + ["", "[Install]", "WantedBy=multi-user.target", ""])
         wait = ("ExecStartPre=/bin/sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do xdotool getdisplaygeometry >/dev/null "
                 "2>&1 && exit 0; sleep 1; done; exit 1'")
+        wait = sweep + "\n" + wait
         if snap:
             # webgate's own systemd starts it (snapd's rule); the snap's
             # confinement is its sandbox, and the screen is reached by its
             # abstract socket
             return screen, "\n".join([
-                "[Unit]", "Description=The Gateway's browser for EWeb (Ubuntu's Chromium snap, out through webgate only)",
-                "", "[Service]", "Environment=DISPLAY=" + self.DISPLAY, wait,
+                "[Unit]", "Description=The Gateway's browser for EWeb (Ubuntu's Chromium snap, out through webgate only)"]
+                + limit + ["", "[Service]", "Environment=DISPLAY=" + self.DISPLAY, wait,
                 "ExecStart=" + " ".join(unit_word(w) for w in args), "Restart=always", "RestartSec=5",
                 "", "[Install]", "WantedBy=default.target", ""])
         browser = "\n".join([
             "[Unit]", "Description=The Gateway's browser for EWeb (Chromium, out through webgate only)",
             "Requires=%s.service" % self.SCREEN, "After=%s.service %s.service" % (self.SCREEN, self.name),
-            "JoinsNamespaceOf=%s.service" % self.name, "",
+            "JoinsNamespaceOf=%s.service" % self.name] + limit + ["",
             "[Service]",
             "Environment=DISPLAY=" + self.DISPLAY, "Environment=HOME=/var/lib/webgate", "StateDirectory=webgate",
             wait,               # (the screen may take a moment)
@@ -1506,7 +1521,25 @@ class Web(Gateway):
             pi.run(*user, "restart", self.BROWSER + ".service", check=False)
         else:
             pi.run("systemctl", "restart", self.BROWSER + ".service", check=False)
-        say("The Gateway's browser (Chromium, in webgate's own screen) is running for EWeb's snapshots and live view.")
+        self.care_on(pi, ns, snap)
+        say("The Gateway's browser (Chromium, in webgate's own screen) is running for EWeb's snapshots and live view.",
+            "Its disk is kept small: caches 256 MB and 64 MB, swept at every start and every night at about 04:30 "
+            "(never the sign-ins).")
+
+    def care_on(self, pi, ns, snap):
+        """the nightly restart of the browser, which runs its sweep (webgatecare.py)"""
+        pi.write(unit_path(self.CARE), "\n".join([
+            "[Unit]", "Description=webgate's browser restarted at night, which sweeps its disk (webgatecare.py)", "",
+            "[Service]", "Type=oneshot",
+            "ExecStart=/usr/bin/python3 %s/webgatecare.py daily --port %s --unit %s%s" % (
+                OPT, ns.port, self.BROWSER, " --user " + self.name if snap else ""),
+            "Nice=10", ""]))
+        pi.write(unit_path(self.CARE).replace(".service", ".timer"), "\n".join([
+            "[Unit]", "Description=webgate's browser swept every night", "",
+            "[Timer]", "OnCalendar=*-*-* 04:30:00", "RandomizedDelaySec=20min", "Persistent=true", "",
+            "[Install]", "WantedBy=timers.target", ""]))
+        pi.run("systemctl", "daemon-reload")
+        pi.run("systemctl", "enable", "--now", self.CARE + ".timer", out="hide")
 
     def snap_ready(self, pi):
         """webgate as snapd wants the user it starts Chromium for: its home
@@ -1536,6 +1569,11 @@ class Web(Gateway):
             pi.run(*user, "disable", "--now", self.BROWSER + ".service", check=False, out="hide", errors=False)
             pi.remove(self.SNAP_UNIT)
             pi.run("loginctl", "disable-linger", self.name, check=False, errors=False)
+        if pi.exists(unit_path(self.CARE)) or pi.exists(unit_path(self.CARE).replace(".service", ".timer")):
+            pi.run("systemctl", "disable", "--now", self.CARE + ".timer", check=False, out="hide", errors=False)
+            pi.remove(unit_path(self.CARE))
+            pi.remove(unit_path(self.CARE).replace(".service", ".timer"))
+            pi.run("systemctl", "daemon-reload")
         if not pi.exists(unit_path(self.BROWSER)) and not pi.exists(unit_path(self.SCREEN)):
             return
         for u in (self.BROWSER, self.SCREEN):
@@ -2165,6 +2203,7 @@ class Video(Gateway):
     removed = "videogate removed."
     packages = ("ffmpeg",)
     state = True                            # (yt-dlp's and Deno's caches: HOME there)
+    accounting = True                       # (its stream by UDP: the dashboard's speeds from systemd's count)
     DIR = "/opt/videogate"
     BIN = DIR + "/bin"
     SRC = os.path.join(HERE, "aeravid.c")
@@ -2340,6 +2379,10 @@ class Video(Gateway):
         pi.write(unit_path(self.UPDATER).replace(".service", ".timer"), timer)
         pi.run("systemctl", "daemon-reload")
         pi.run("systemctl", "enable", "--now", self.UPDATER + ".timer", out="hide")
+        # and once now, in the background: every install and update of the Gateway leaves yt-dlp and Deno
+        # current (decided 19 Dec 2026: YouTube's "sign in to confirm you're not a bot" went with an old
+        # yt-dlp); a failure keeps the old files and is in the journal
+        pi.run("systemctl", "start", "--no-block", self.UPDATER + ".service", check=False, out="hide", errors=False)
 
     def unit(self, ns, keep):
         # (yt-dlp finds Deno on the PATH; ffmpeg and aeravid, two streams at once;
@@ -2499,6 +2542,7 @@ class Net(Gateway):
     title = "NETTEST's partner: the Atari's network measured, TCP and UDP"
     removed = "netgate removed. Its runs are kept in /var/lib/netgate."
     state = True                            # (the runs, kept through an update and a remove)
+    accounting = True                       # (UDP tests: the dashboard's speeds from systemd's count)
 
     def options(self, ap):
         super().options(ap)
@@ -3274,6 +3318,7 @@ AUTO_LOCK = "/run/aera-gateway-autoupdate.lock"
 
 
 BUSY_BACKUP_S = 15 * 60                 # a backup whose list or files changed this recently is under way
+BUSY_IDLE_S = 30 * 60                   # a connection with nothing either way this long is left behind
 
 
 def tcp_peers(pi):
@@ -3287,15 +3332,42 @@ def tcp_peers(pi):
                 continue
             try:
                 port = int(f[1].rsplit(":", 1)[1], 16)
-                raw = bytes.fromhex(f[2].rsplit(":", 1)[0])
-                # (the kernel's words, each in the computer's own order)
-                raw = b"".join(raw[i:i + 4][::-1] for i in range(0, len(raw), 4)) if sys.byteorder == "little" else raw
-                ip = ipaddress.ip_address(raw)
+                here, ip = (_kernel_ip(f[1]), _kernel_ip(f[2]))
             except (ValueError, IndexError):
                 continue
-            if getattr(ip, "ipv4_mapped", None):
-                ip = ip.ipv4_mapped
+            if ip == here:                                  # (the Pi to itself, at its own address)
+                continue
             out.append((port, ip))
+    return out
+
+
+def _kernel_ip(field):
+    """the address of /proc/net/tcp's ADDRESS:PORT"""
+    raw = bytes.fromhex(field.rsplit(":", 1)[0])
+    # (the kernel's words, each in the computer's own order)
+    raw = b"".join(raw[i:i + 4][::-1] for i in range(0, len(raw), 4)) if sys.byteorder == "little" else raw
+    ip = ipaddress.ip_address(raw)
+    return ip.ipv4_mapped if getattr(ip, "ipv4_mapped", None) else ip
+
+
+def tcp_idle(pi):
+    """{(local port, remote address): seconds since anything went either way}
+    of the connections established now, as ss reads them from the kernel; the
+    least of them when there are more. {} without ss"""
+    out, key = {}, None
+    for line in pi.out("ss", "-tinH", "state", "established").splitlines():
+        if line[:1] not in (" ", "\t"):
+            f, key = line.split(), None
+            if len(f) >= 4:
+                try:
+                    ip = ipaddress.ip_address(f[3].rsplit(":", 1)[0].strip("[]").split("%")[0])
+                    key = (int(f[2].rsplit(":", 1)[1]), ip.ipv4_mapped if getattr(ip, "ipv4_mapped", None) else ip)
+                except (ValueError, IndexError):
+                    key = None
+            continue
+        last = [int(v) for v in re.findall(r"\blast(?:snd|rcv):(\d+)", line)]
+        if key is not None and last:
+            out[key] = min(out.get(key, float("inf")), min(last) / 1000)
     return out
 
 
@@ -3306,7 +3378,10 @@ def busy(pi, src=HERE, now=None):
     a service's port, or a backup whose files came in the last minutes (an
     Atari reading its next file holds no connection). The dashboard and the
     Mac's shares don't count: a browser or a Mac keeps them open all day, and
-    an update doesn't cut them"""
+    an update doesn't cut them. Nor does a connection with nothing sent or
+    received for BUSY_IDLE_S: an Atari switched off or reset without closing
+    it leaves it established on the Pi for good, and the update waited on it
+    for ever (16 Dec 2026)"""
     ports = {}
     for svc in GATEWAYS:
         if svc is DASH or not svc.installed(pi):
@@ -3321,9 +3396,12 @@ def busy(pi, src=HERE, now=None):
     if CLAUDE.installed(pi):
         m = re.search(r"--tcp \S*:(\d+)", CLAUDE.get_var(pi, "CLAUDE_ST_ARGS"))
         ports[int(m.group(1)) if m else 2323] = "claude"
-    seen = {}
+    seen, idle = {}, None
     for port, ip in tcp_peers(pi):
         if port in ports and not ip.is_loopback:
+            idle = tcp_idle(pi) if idle is None else idle
+            if idle.get((port, ip), 0) >= BUSY_IDLE_S:
+                continue
             seen.setdefault(ports[port], set()).add(str(ip))
     out = ["%s (%s)" % (key, ", ".join(sorted(ips))) for key, ips in sorted(seen.items())]
     # a backup under way: its .partial written to lately
