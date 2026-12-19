@@ -44,7 +44,7 @@ all: ../binary/CLAUDEST.PRG
 
 ../binary/CLAUDEST.PRG: claudest.elf $(COMMON)/tools/elf2tos.py
 	mkdir -p ../binary
-	python3 $(COMMON)/tools/elf2tos.py $< $@
+	PRGFLAGS=7 python3 $(COMMON)/tools/elf2tos.py $< $@
 
 $(O)claudest.elf: $(OBJS) $(COMMON)/atari/link.ld
 	@mkdir -p $(dir $@)
@@ -66,7 +66,7 @@ prof/claudest.elf: claudest.elf $(PROF_OBJS) $(COMMON)/tools/profpad.py $(COMMON
 	    -- $(CC) $(LDFLAGS) $(PROF_OBJS) -lgcc
 ../binary/prof/CLAUDEST.PRG: prof/claudest.elf
 	mkdir -p ../binary/prof
-	python3 $(COMMON)/tools/elf2tos.py $< $@
+	PRGFLAGS=7 python3 $(COMMON)/tools/elf2tos.py $< $@
 prof: ../binary/prof/CLAUDEST.PRG
 
 $(O)claudest.o: $(S)claudest.c $(HDRS)
