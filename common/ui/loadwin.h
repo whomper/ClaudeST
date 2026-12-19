@@ -13,8 +13,9 @@
  * again. Drawn with the app's own drawing (gemui.h), the small figures and
  * the grey lines with the VDI's, as EPlay drew them.
  *
- * The app gives the rows and, once a second while the window is open, its
- * figures: its look() calls lw_meter, lw_bar, lw_sub and lw_foot. The INF
+ * The app gives the rows and, once a second while the window is on top
+ * (each 5 s while another window is, decided 15 Dec 2026), its figures:
+ * its look() calls lw_meter, lw_bar, lw_sub and lw_foot. The INF
  * keeps the window's place, whether it was open and which view (the app's
  * place callbacks: EPlay's LOADWINDOW=x,y,open,line).
  *
@@ -54,7 +55,7 @@ typedef struct {
 					   "EPLAY load window x y w h full" at the open and a change of view,
 					   "EPLAY load height 13 of 13" after each look */
 	const char *foot;		/* the footer until the first look ("Nothing plays."; 0: none) */
-	void (*look)(void);		/* once a second while open: lw_meter, lw_bar, lw_sub, lw_foot */
+	void (*look)(void);		/* once a second on top, each 5 s behind: lw_meter, lw_bar, lw_sub, lw_foot */
 	void (*watch)(int on);		/* the window opened (1) or closed (0): the app measures meanwhile (0: none) */
 	void (*forget)(void);		/* the app's drawing attributes not as it left them (its draw_forget):
 					   its own text height's cache too, since the engine sets
@@ -70,7 +71,7 @@ int lw_open(const LW_DEF *d);	/* opened, or topped when open: 0 when no window i
 void lw_close(void);
 int lw_is_open(void);
 int lw_message(short *msg);	/* 1 when the message was its own */
-void lw_step(void);		/* each turn: the look once a second */
+void lw_step(void);		/* each turn: the look once a second on top, each 5 s behind */
 void lw_quitting(void);		/* its place kept, open, for the INF */
 /* 1: a click of its own (let go over it: the other view) */
 int lw_button(const AEVENT *ev, void (*idle)(void), void (*msg)(short *m));

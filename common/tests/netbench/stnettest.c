@@ -26,6 +26,12 @@
  * frames in and out, the card's overruns, frames dropped, AERANEC's
  * timer's frames and its queue full (NETTEST 4).
  *
+ * NETTEST 10 (16 Dec 2026): at the end, when the Pi's netbench is 5 or
+ * later (the Gateway's net service), one REPORT datagram with this side of
+ * the run: the driver and STinG's settings, the card's counts over the
+ * whole run, the best speeds, and verdict codes (report_send), which the
+ * Gateway's dashboard shows. Nothing else is sent; NETTEST.LOG is as before.
+ *
  * The Pi's address: the command line (a .TTP), else NETTEST.INF's PI=,
  * asked for with that as the default.
  *
@@ -135,6 +141,13 @@ enum { T_KRMALLOC, T_KRFREE, T_KRGETFREE, T_KRREALLOC, T_GET_ERR_TEXT, T_GETVSTR
 
 static TPL *tpl;
 static STING_CONFIG *cfg;
+/* NETTEST 10's REPORT: what the parts found, beside best_rx and best_tcp_* */
+static u32 best_tx;		/* UDP to the Pi, the fastest the Pi counted (KB/s) */
+static u32 echo_ms10;		/* an echo's round trip, in tenths of a ms */
+static u32 tcp_wait_ms;		/* TCP from the Pi, the longest wait of the five runs */
+static u32 ring_frames, irq_off_us;
+static int duplex_full = -1;
+static unsigned tcp_mss, tcp_rwin;
 
 static void put_long(short *a, u32 v)
 {
@@ -584,6 +597,8 @@ static void part_setup(void)
 		for (l = cfg->layers; l && sane(l) && n < 16; l = l->next, n++)
 			if (str(l->name)[0] != '?' && !strcmp(l->name, "TCP")) {
 				TCP_CONF *t = (TCP_CONF *)l;
+				tcp_mss = t->mss;
+				tcp_rwin = t->rcv_window;
 				snprintf(line, sizeof(line), "   TCP.STX %s: MSS %u, receive window %u\r\n",
 					 str(l->version), t->mss, t->rcv_window);
 				say(line);
@@ -663,6 +678,7 @@ static void port_counts(const char *when)
 		u32 ah[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
 		static const char *const where[4] = { "-", "its timer", "receiving", "sending" };
 		if (cntrl(PORT_NAME, (u32)ah, ('A' << 8) | 'H') == 0) {
+			irq_off_us = ah[0];
 			snprintf(line, sizeof(line), "   (AERANEC %s: the longest time with interrupts held off: %lu us, %s; its timer's work %lu us)\r\n",
 				 when, (unsigned long)ah[0], where[ah[1] & 3], (unsigned long)ah[5]);
 			note(line);
@@ -966,6 +982,11 @@ static void part_send(void)
 			snprintf(t, sizeof(t), "   %4d bytes: %s KB/s sent, the Pi got %s KB/s, %lu lost\r\n", sizes[k], a, b,
 				 (unsigned long)(seq > v[1] ? seq - v[1] : 0));
 			two(t, line);
+			{
+				u32 v2 = kbs_whole((u32)v[0], (u32)(v[2] / 5 ? v[2] / 5 : 1));
+				if (v2 > best_tx)
+					best_tx = v2;
+			}
 		} else {
 			snprintf(line, sizeof(line), "   %4d bytes: handed to STinG %s KB/s; no count from the Pi\r\n", sizes[k], a);
 			say(line);
@@ -1086,6 +1107,8 @@ static void part_echo(void)
 		seq++;
 	} while ((t = hz() - t0) < 600);
 	ask("ECHOEND", "ECHOSTOP");
+	if (n)
+		echo_ms10 = t * 50 / n;
 	kbs(a, sizeof(a), n * 1472, t);
 	snprintf(line, sizeof(line), "   %lu round trips (%lu lost), %lu a second: %s KB/s each way\r\n", (unsigned long)n,
 		 (unsigned long)lost, (unsigned long)(n * 200 / (t ? t : 1)), a);
@@ -1351,6 +1374,8 @@ static void part_tcp_receive(void)
 			snprintf(t + n, sizeof(t) - (size_t)n, "\r\n");
 			screen(t);
 		}
+		if ((u32)stall * 5 > tcp_wait_ms)
+			tcp_wait_ms = (u32)stall * 5;
 		if (got && tlast > tfirst) {
 			u32 v = kbs_whole(got, tlast - tfirst);
 			if (v > best_tcp_rx)
@@ -1738,6 +1763,83 @@ static void key_wait(void)
 	Bconin(2);
 }
 
+/* a word for REPORT: [A-Za-z0-9.+-] only, at most 32 (netbench's rule) */
+static void report_word(char *o, const char *s)
+{
+	int k = 0;
+	for (; *s && k < 32; s++)
+		if ((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || (*s >= '0' && *s <= '9') || *s == '.' || *s == '+' || *s == '-')
+			o[k++] = *s;
+	if (!k)
+		o[k++] = '-';
+	o[k] = 0;
+}
+
+/* NETTEST 10: this side of the run to the Gateway's net service (netbench
+   5 on), one datagram: the counts over the run (a, a snapshot from before
+   part 2) and the verdict codes the dashboard turns into words:
+     ring_full     frames missed or overruns, with a TCP wait of 250 ms
+     dup_mismatch  bad CRCs with no collisions, or the card in full duplex
+     slow_irq      interrupts held off over 1 ms
+     mss_bad       MSS 512 or 1024 (TCP.STX 01.35 stops for good)
+     ok            none of these */
+static void report_send(const SNAP *a, const char *drv, const char *ver)
+{
+	SNAP b;
+	char d[40], v[40], verdict[80];
+	unsigned long missed = 0, overruns = 0, badcrc = 0, colls = 0;
+	int n, tries;
+	snap(&b);
+	if (b.es)
+		overruns = (u16)(b.ovr - a->ovr);
+	else if (b.at)
+		overruns = (unsigned long)(b.lost - a->lost);
+	if (b.ac) {
+		badcrc = (unsigned long)(b.acv[0] - a->acv[0]);
+		missed = (unsigned long)(b.acv[2] - a->acv[2]);
+		colls = (unsigned long)(b.acv[3] - a->acv[3]);
+	}
+	verdict[0] = 0;
+	if ((missed || overruns) && tcp_wait_ms >= 250)
+		strcat(verdict, "ring_full,");
+	if ((badcrc && !colls) || duplex_full == 1)
+		strcat(verdict, "dup_mismatch,");
+	if (irq_off_us > 1000)
+		strcat(verdict, "slow_irq,");
+	if (tcp_mss == 512 || tcp_mss == 1024)
+		strcat(verdict, "mss_bad,");
+	if (!verdict[0])
+		strcpy(verdict, "ok,");
+	verdict[strlen(verdict) - 1] = 0;
+	report_word(d, drv);
+	report_word(v, ver);
+	n = snprintf((char *)buf, sizeof(buf),
+		     "REPORT netest=10 driver=%s drv_ver=%s mss=%u rwin=%u delay=%d missed=%lu overruns=%lu badcrc=%lu colls=%lu",
+		     d, v, tcp_mss, tcp_rwin, cfg ? cfg->thread_rate * 5 : 0, missed, overruns, badcrc, colls);
+	if (ring_frames)
+		n += snprintf((char *)buf + n, sizeof(buf) - (size_t)n, " ring=%lu", (unsigned long)ring_frames);
+	if (irq_off_us)
+		n += snprintf((char *)buf + n, sizeof(buf) - (size_t)n, " irq_off_us=%lu", (unsigned long)irq_off_us);
+	if (duplex_full >= 0)
+		n += snprintf((char *)buf + n, sizeof(buf) - (size_t)n, " duplex=%s", duplex_full ? "full" : "half");
+	n += snprintf((char *)buf + n, sizeof(buf) - (size_t)n,
+		      " cpu=%ld tcp_in_kbs=%lu tcp_out_kbs=%lu udp_in_kbs=%lu udp_out_kbs=%lu echo_ms=%lu.%lu wait_ms=%lu verdict=%s",
+		      68000L + get_cookie(0x5F435055L) / 10 * 10,
+		      (unsigned long)best_tcp_tx, (unsigned long)best_tcp_rx, (unsigned long)best_tx, (unsigned long)best_rx,
+		      (unsigned long)(echo_ms10 / 10), (unsigned long)(echo_ms10 % 10), (unsigned long)tcp_wait_ms, verdict);
+	snprintf(line, sizeof(line), "   %s\r\n", (char *)buf);
+	note(line);
+	drain();
+	for (tries = 0; tries < 3; tries++) {
+		udp_send(uc, buf, (short)n);
+		if (wait_answer("REPORTED", 100)) {
+			say("   the Gateway keeps this run's report\r\n");
+			return;
+		}
+	}
+	note("   no answer to REPORT\r\n");
+}
+
 int main(void)
 {
 	DRV_LIST *d = (DRV_LIST *)get_cookie(0x5354694bL);
@@ -1759,7 +1861,7 @@ int main(void)
 			web = 1;
 	}
 	cols_find();
-	say("NETTEST 9: the network through STinG and its driver\r\n");
+	say("NETTEST 10: the network through STinG and its driver\r\n");
 	if (!d || memcmp(d->magic, "STiKmagic", 10)) {
 		say("STinG isn't loaded. Boot with STinG and the port to the Pi on, then run NETTEST4 again.\r\n");
 		key_wait();
@@ -1811,6 +1913,7 @@ int main(void)
 	{	/* the card's ring, as AERANEC 01.03 found the card's memory */
 		u32 ac[7] = { 0, 0, 0, 0, 0, 0, 0 };
 		if (cntrl(PORT_NAME, (u32)ac, ('A' << 8) | 'C') == 0 && ac[6] > 0x47) {
+			ring_frames = (ac[6] - 0x47 - 1) / 6;
 			snprintf(line, sizeof(line), "   AERANEC: the card's receive ring %lu pages (%lu full frames)\r\n",
 				 (unsigned long)(ac[6] - 0x47), (unsigned long)((ac[6] - 0x47 - 1) / 6));
 			note(line);
@@ -1819,6 +1922,7 @@ int main(void)
 	{	/* AERANEC 01.04 on: the card's duplex, CONFIG3 as found and as left ('AD') */
 		u32 ad[3] = { 0, 0, 0 };
 		if (cntrl(PORT_NAME, (u32)ad, ('A' << 8) | 'D') == 0) {
+			duplex_full = (ad[1] & 0x40) != 0;
 			snprintf(line, sizeof(line), "   AERANEC: the card in %s duplex%s (CONFIG3 $%02lx, was $%02lx)\r\n",
 				 (ad[1] & 0x40) ? "full" : "half", ad[2] ? ", DEFAULT.CFG asks for full" : "",
 				 (unsigned long)(ad[1] & 0xff), (unsigned long)(ad[0] & 0xff));
@@ -1846,8 +1950,16 @@ int main(void)
 		const char *drv = pi_port && pi_port->driver && sane(pi_port->driver) ? str(pi_port->driver->name) : "?";
 		const char *ver = pi_port && pi_port->driver && sane(pi_port->driver) ? str(pi_port->driver->version) : "?";
 		const char *by = pi_port && pi_port->driver && sane(pi_port->driver) ? str(pi_port->driver->author) : "?";
+		int pi_ver = 0;
+		SNAP all;
+		{
+			const char *q = strstr(answer, "netbench ");
+			if (q)
+				pi_ver = atoi(q + 9);
+		}
 		snprintf(line, sizeof(line), "   the Pi: %s\r\n", answer);
 		say(line);
+		snap(&all);
 		{
 			SNAP s0;
 			snap(&s0);
@@ -1869,6 +1981,8 @@ int main(void)
 			: "   after it, the Pi no longer answers: the driver stopped receiving or sending\r\n");
 
 		port_counts("at the end");
+		if (pi_ver >= 5)
+			report_send(&all, drv, ver);
 		snprintf(line, sizeof(line), "\r\nThrough STinG and the driver %s %s by %s:\r\n"
 			 "UDP from the Pi, the fastest with nothing lost: %lu KB/s.\r\n"
 			 "TCP, the fastest: the Falcon sending %lu KB/s, the Pi sending %lu KB/s.\r\n",

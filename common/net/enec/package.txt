@@ -13,7 +13,7 @@ What is in the zip
   necduplx.ttp  NECDUPLX 3: shows whether the card runs in full or half
                 duplex, and changes it where the chip takes it from: the
                 small EEPROM on the card.
-  nettest.ttp   NETTEST 9: measures the network through STinG. Run as
+  nettest.ttp   NETTEST 10: measures the network through STinG. Run as
                 "nettest.ttp WEB" it needs nothing but an internet line.
   readme.txt    This file.
   aeranec.txt   The driver in detail: its settings, what it counts,
