@@ -79,9 +79,9 @@ beside this file). The Atari only copies. The protocol is EVideo's
                 P / G                 pause / go on
                 T off                 no more UDP: the rest over this TCP
                                       connection, from off
-              The Pi paces it (3 datagrams, then a pause; over each 40
-              datagrams the rate up a fifth with none lost, halved past a
-              tenth lost; 4 KB/s the
+              The Pi paces it (2 datagrams, then a pause; over each 40
+              datagrams the rate up a fifth with one lost at most, halved
+              past a tenth lost; 4 KB/s the
               least; the last sent again when the Atari's place stands
               1.2 s), never more ahead
               of off than the ring's free bytes. An older service ignores
@@ -190,7 +190,9 @@ import aeragate  # noqa: E402
 # 1.5: udp=, the stream as datagrams (docs/UDP.md); 1.6: UDP's rate halved past a tenth lost (as it is from 2%),
 # 4 KB/s the least, the tail sent again, an ask a burst at a time
 # 1.8: the session's bytes to the Atari and its time to the dashboard (aeragate.tell_rate), 16 Dec 2026
-VERSION = "1.8"
+# 1.9: UDP in bursts of two, its rate rising with up to one in forty lost; --band: a band of the picture
+# sent exactly each frame (19 Dec 2026)
+VERSION = "1.9"
 URL_MAX = 2048
 FORMATS = {"mono": 1, "st2": 2, "st4": 4, "f6": 6, "f8": 8, "tc16": 16, "c8": 108}
 PAL_SIZE = {"st2": 4, "st4": 16, "f6": 64, "f8": 256, "c8": 64}
@@ -231,7 +233,10 @@ UDP_START = 64 * 1024               # bytes a second at the start (or the reques
 # (1.6: 4, not 16: a slow link's Atari flooded, its asks lost; 1.7: 800, not 290, the losses' halving the
 # guard: STinG took 400 KB/s on the bench, and 290 was a ceiling whatever the link took)
 UDP_MIN, UDP_MAX = 4 * 1024, 800 * 1024
-UDP_BURST = 3                       # datagrams back to back, then a pause (the card's ring: four frames)
+UDP_BURST = 2                       # datagrams back to back, then a pause (the card's ring: four frames; 1.9: two,
+                                    # not three: a burst and the next one's start came to four on a real Falcon's)
+BAND = 16                           # (1.9) aeravid --band: a sixteenth of the rows exact each frame, round and round
+UDP_CLIMB_LOSS = 40                 # (1.9) a round with up to one datagram in this many lost still lets the rate rise
 UDP_QUIET = 5.0                     # seconds with no report: the session ends
 UDP_FREE = 96 * 1024                # the Atari's ring's free bytes until its first report
 
@@ -480,7 +485,9 @@ class UdpSink:
                                 self.rate = max(UDP_MIN, self.rate * 0.5)
                                 self.cut_at = self.sent
                                 self.climb = 1.2
-                            elif not self.w_lost:
+                            elif self.w_lost * UDP_CLIMB_LOSS <= self.w_got + self.w_lost:
+                                # (1.9: up to a fortieth lost, the rate rises: a real Falcon's card lost one in
+                                # thirty or so whatever the rate, and a round with none never came)
                                 self.rate = min(UDP_MAX, self.rate * self.climb)
                             self.w_got = self.w_lost = 0
                         # (2% to a tenth: as it is; 1.5 took a quarter off past 2%, and a network that
@@ -1574,7 +1581,7 @@ class Handler(BaseHTTPRequestHandler):
         palfile = None
         if col == "bw" and fmt in PAL_SIZE:
             pal = b"\0\0\0" + b"\xff\xff\xff" * (PAL_SIZE[fmt] - 1)
-        args = [Config.aeravid, fmt, str(pw), str(ph)] + (["--vq"] if vq else [])
+        args = [Config.aeravid, fmt, str(pw), str(ph)] + (["--vq"] if vq else []) + ["--band", str(BAND)]
         if pal:
             fd, palfile = tempfile.mkstemp(prefix="videogate-pal-")
             os.write(fd, pal)

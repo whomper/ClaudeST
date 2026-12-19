@@ -137,6 +137,8 @@ class FakePi(ag.Pi):
             name = c[-1]
             rc = 0 if name in self.active else 3
             text = "active\n" if rc == 0 else "inactive\n"
+        elif c[0] == "ss" and "established" in c:
+            text = getattr(self, "ss_established", "")
         elif c[0] == "ss":
             port = c[-1].split(":")[-1].strip(" )")
             text = "LISTEN 0 5 0.0.0.0:%s\n" % port if port in self.ports | self.busy else ""
@@ -963,6 +965,20 @@ class DavFtpTest(Base):
                      '"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"', "--disable-quic",
                      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"):
             self.assertIn(want, browser)
+        # its disk kept small (decided 19 Dec 2026): the caches' sizes, a sweep before every start, a nightly restart
+        for want in ("--disk-cache-size=268435456", "--media-cache-size=67108864",
+                     "ExecStartPre=-/usr/bin/python3 /opt/aera-gateway/webgatecare.py sweep "
+                     "--profile /var/lib/webgate/browser --home /var/lib/webgate"):
+            self.assertIn(want, browser)
+        # a crash loop gives up (5 starts in 5 minutes) instead of filling the disk with a dump a start
+        for u in (browser, screen):
+            self.assertIn("StartLimitIntervalSec=300\nStartLimitBurst=5\n", u)
+        self.assertTrue(self.pi.exists("/opt/aera-gateway/webgatecare.py"))
+        care, timer = self.unit("webgate-care"), self.pi.read(ag.unit_path("webgate-care").replace(".service", ".timer"))
+        self.assertIn("ExecStart=/usr/bin/python3 /opt/aera-gateway/webgatecare.py daily --port 8280 "
+                      "--unit webgate-browser\n", care)
+        self.assertIn("OnCalendar=*-*-* 04:30:00", timer)
+        self.assertIn(("systemctl", "enable", "--now", "webgate-care.timer"), self.pi.cmds)
         self.assertTrue(self.pi.exists("/opt/aera-gateway/webgate-ext/manifest.json"))
         self.assertIn(("systemctl", "restart", "webgate-browser.service"), self.pi.cmds)
         self.assertIn("the Gateway's browser", self.out)
@@ -979,6 +995,8 @@ class DavFtpTest(Base):
         self.assertNotIn("DISPLAY", self.unit("webgate"))
         self.assertIsNone(self.unit("webgate-browser"))
         self.assertIsNone(self.unit("webgate-screen"))
+        self.assertIsNone(self.unit("webgate-care"))
+        self.assertFalse(self.pi.exists(ag.unit_path("webgate-care").replace(".service", ".timer")))
         self.run_ag("install", "web", "--browser")
         self.assertEqual(self.run_ag("remove", "web"), 0, self.err)
         self.assertIsNone(self.unit("webgate-browser"))
@@ -1008,6 +1026,12 @@ class DavFtpTest(Base):
             self.assertIn(want, browser)
         self.assertNotIn("User=", browser)
         self.assertTrue(self.pi.exists(common + "/webgate-ext/manifest.json"))
+        self.assertIn("--disk-cache-size=268435456", browser)
+        self.assertIn("StartLimitIntervalSec=300\nStartLimitBurst=5\n", browser)
+        self.assertIn("ExecStartPre=-/usr/bin/python3 /opt/aera-gateway/webgatecare.py sweep --profile "
+                      "%s/browser --home /var/lib/webgate" % common, browser)
+        self.assertIn("webgatecare.py daily --port 8280 --unit webgate-browser --user webgate\n",
+                      self.unit("webgate-care"))
         self.assertIn(("chown", "-R", "webgate:webgate", common + "/webgate-ext"), self.pi.cmds)
         self.assertIn(("systemctl", "--user", "-M", "webgate@", "restart", "webgate-browser.service"), self.pi.cmds)
         self.assertIn("The Gateway's browser (Chromium", self.out)
@@ -1356,7 +1380,7 @@ class ClaudeTest(Base):
         self.assertEqual(self.execstart("videogate"), "ExecStart=/usr/bin/python3 /opt/aera-gateway/videogate.py "
                                                       "--port 8780 --allow 192.168.1.60 --aeravid /opt/videogate/bin/aeravid")
         unit = self.unit("videogate")
-        for want in ("User=videogate", "StateDirectory=videogate", "Environment=HOME=/var/lib/videogate",
+        for want in ("User=videogate", "StateDirectory=videogate", "IPAccounting=yes", "Environment=HOME=/var/lib/videogate",
                      "Environment=PATH=/opt/videogate/bin:", "MemoryMax=1024M", "ProtectSystem=strict",
                      "NoNewPrivileges=yes"):
             self.assertIn(want, unit)
@@ -1384,6 +1408,8 @@ class ClaudeTest(Base):
         timer = self.pi.read("/etc/systemd/system/videogate-update.timer")
         self.assertIn("OnCalendar=daily\n", timer)
         self.assertIn(("systemctl", "enable", "--now", "videogate-update.timer"), self.pi.cmds)
+        # and the tools made current at once, in the background, at every install and update
+        self.assertIn(("systemctl", "start", "--no-block", "videogate-update.service"), self.pi.cmds)
         self.assertIn(("chown", "videogate-update", self.pi.path("/opt/videogate/bin")), self.pi.cmds)
         # an update: the settings, the tools and aeravid kept (no fetch, no build)
         self.assertEqual(self.run_ag("install", "video", "--allow-local"), 0, self.err)
@@ -1450,7 +1476,8 @@ class ClaudeTest(Base):
         self.assertEqual(self.execstart("netgate"), "ExecStart=/usr/bin/python3 /opt/aera-gateway/netgate.py "
                                                     "--port 8799 --allow 192.168.1.60")
         unit = self.unit("netgate")
-        for want in ("User=netgate", "StateDirectory=netgate", "ProtectSystem=strict", "NoNewPrivileges=yes"):
+        for want in ("User=netgate", "StateDirectory=netgate", "IPAccounting=yes", "ProtectSystem=strict",
+                     "NoNewPrivileges=yes"):
             self.assertIn(want, unit)
         for proto in ("tcp", "udp"):
             self.assertIn(("ufw", "allow", "from", "192.168.1.60", "to", "any", "port", "8799", "proto", proto),
@@ -1959,6 +1986,37 @@ class BusyTest(Base):
         self.assertEqual(self.run_ag("install", "dash"), 0, self.err)
         self.assertEqual(self.run_ag("install", "backup"), 0, self.err)
         self.conns((8888, "192.168.1.60", "01"), (8980, "127.0.0.1", "01"), (2121, "192.168.1.60", "01"))
+        self.assertEqual(self.run_ag("busy"), 1, self.out)
+
+    def test_a_connection_left_behind(self):
+        """an Atari switched off without closing its connection leaves it
+        established on the Pi: nothing either way for half an hour, and it
+        no longer holds the update (16 Dec 2026)"""
+        self.assertEqual(self.run_ag("install", "backup"), 0, self.err)
+        self.assertEqual(self.run_ag("install", "web"), 0, self.err)
+        self.conns((8980, "192.168.1.60", "01"), (8280, "192.168.1.61", "01"))
+        self.pi.ss_established = (
+            "0      0      192.168.1.5:8980      192.168.1.60:51234\n"
+            "\t cubic wscale:7,7 rto:204 rtt:1.2/0.6 bytes_acked:2048 lastsnd:7300000 lastrcv:7300000 lastack:7300000\n"
+            "0      0      [::ffff:192.168.1.5]:8280      [::ffff:192.168.1.61]:51234\n"
+            "\t cubic wscale:7,7 rto:204 rtt:1.2/0.6 lastsnd:7300000 lastrcv:40000 lastack:40000\n")
+        self.assertEqual(self.run_ag("busy"), 0, self.err)
+        self.assertEqual(self.out, "In use: web (192.168.1.61)\n")
+        self.pi.ss_established = self.pi.ss_established.replace("lastrcv:40000", "lastrcv:7300000")
+        self.assertEqual(self.run_ag("busy"), 1, self.out)
+        # without ss, every connection counts, as before
+        self.pi.ss_established = ""
+        self.assertEqual(self.run_ag("busy"), 0, self.err)
+
+    def test_the_pi_to_itself(self):
+        """a connection from the Pi's own address to itself isn't an Atari"""
+        self.assertEqual(self.run_ag("install", "web"), 0, self.err)
+
+        def v4(ip):
+            return "%08X" % int.from_bytes(ipaddress.ip_address(ip).packed, sys.byteorder)
+        self.pi.write("/proc/net/tcp", "  sl  local_address rem_address   st\n"
+                      "   0: %s:%04X %s:%04X 01 0 0 0\n" % (v4("192.168.1.5"), 8280, v4("192.168.1.5"), 51234))
+        self.pi.write("/proc/net/tcp6", "")
         self.assertEqual(self.run_ag("busy"), 1, self.out)
 
     def test_a_backup_under_way(self):

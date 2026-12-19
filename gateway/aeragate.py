@@ -23,11 +23,14 @@ Standard Python 3 only. The gateways find it next to themselves.
 """
 
 import ipaddress
+import os
+import re
 import select
 import socket
 import ssl
 import sys
 import threading
+import time
 
 VERSION = "1.2"
 
@@ -111,6 +114,47 @@ def tell_rate(client, way, nbytes, ms):
         return
     if nbytes > 0 and ms > 0:
         tell_dash("r %s %s %d %d" % (who, way, nbytes, ms))
+
+
+VERSION_RE = re.compile(r"[0-9][0-9A-Za-z.+-]{0,15}")
+ANNOUNCE_EVERY = 60                    # seconds between a gateway's reports of its version
+
+
+def announce_version():
+    """the program this process runs and its version, to the dashboard
+    (decided 19 Dec 2026): what the running process itself says (the
+    VERSION of the script it was started as), not what a file says, so that
+    a gateway left running its old code shows. Nothing when the process has
+    no VERSION. "v SCRIPT VERSION". True if it was sent."""
+    main = sys.modules.get("__main__")
+    version = getattr(main, "VERSION", None)
+    script = os.path.basename(str(getattr(main, "__file__", "") or ""))
+    if isinstance(version, str) and VERSION_RE.fullmatch(version) and re.fullmatch(r"[A-Za-z0-9_-]{1,40}\.py", script):
+        tell_dash("v %s %s" % (script, version))
+        return True
+    return False
+
+
+def _announce_loop():
+    """the first report as soon as the program has its VERSION (it is set a moment after this module is
+    imported: looked for every 0.2 s, for 20 s), then every minute; a failed send is swallowed, and the
+    thread (a daemon) goes with the process"""
+    for _ in range(100):
+        try:
+            if announce_version():
+                break
+        except Exception:               # noqa: BLE001 (never the gateway's trouble)
+            pass
+        time.sleep(0.2)
+    while True:
+        time.sleep(ANNOUNCE_EVERY)
+        try:
+            announce_version()
+        except Exception:               # noqa: BLE001
+            pass
+
+
+threading.Thread(target=_announce_loop, name="announce-version", daemon=True).start()
 
 
 class HomeNetwork(OSError):

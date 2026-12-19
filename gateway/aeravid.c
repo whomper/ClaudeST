@@ -11,7 +11,7 @@
  * videnc.py's, computed the same way, so the same frames and palette give
  * the same bytes (video/test_aeravid.py checks it).
  *
- *   aeravid FORMAT W H [--pal FILE] [--merge B] [--vq]
+ *   aeravid FORMAT W H [--pal FILE] [--merge B] [--vq] [--band N]
  *
  * FORMAT mono, st2, st4, f6, f8, tc16, c8. W a multiple of 16.
  * --pal FILE: the palette, N x (R, G, B) bytes; without it the palette is
@@ -25,6 +25,11 @@
  * Out, on stdout: the stream's packets (DESIGN.md 3.2): a "P" packet
  * before the first frame where there is a palette, then a "V" packet for
  * every frame, written whole and flushed.
+ *
+ * --band N (videogate 1.9, 19 Dec 2026): each frame, one Nth of the picture's rows, a different Nth each time
+ * round, is compared exactly (any change at all, as threshold 0), whatever the threshold: a change too small
+ * for the threshold, left unsent frame after frame when the network is short, is sent within N frames and
+ * the picture stops carrying what it no longer shows. N 1: every row, every frame.
  *
  * --vq (st4, f6, f8, tc16; decided 12 Dec 2026, docs/FRAMESTUDY.md): a
  * "Q" packet for every frame instead, the codebook's. Both ends keep a
@@ -376,6 +381,20 @@ static void packet(int type, int flags, const uint8_t *body, long n)
 /* the runs of groups that changed (videnc.py's encode), as a "V" body:
    u32 time, u16 runs, then u16 skip, u16 count and the groups for each */
 static int refresh;		/* the head's bit 1 after the first: every group sent */
+static int band;		/* --band N: see the head of this file */
+static long band_k;		/* the frames since the first */
+/* row y compared exactly this frame */
+static int band_row(int y)
+{
+	long k;
+	if (band <= 0)
+		return 0;
+	if (band == 1)
+		return 1;
+	k = band_k % band;
+	return y >= (int)(k * H / band) && y < (int)((k + 1) * H / band);
+}
+
 static long encode(uint32_t ms, double thresh, int first)
 {
 	long n = 6, pos = 0, nruns = 0;
@@ -387,7 +406,7 @@ static long encode(uint32_t ms, double thresh, int first)
 			int c = 0;
 			if (refresh)
 				c = 1;		/* (every group: the Atari's screen may be wrong) */
-			else if (first || thresh <= 0)
+			else if (first || thresh <= 0 || band_row(y))
 				c = memcmp(gr + g * gb, shown + g * gb, (size_t)gb) != 0;
 			else {
 				long s = 0;
@@ -453,7 +472,7 @@ static long encode_vq(uint32_t ms, double thresh, int first)
 			}
 			vq_cells(rgb + o, a);
 			vq_cells(shown_rgb + o, b);
-			chg[g] = vq_dist(a, b, lim + 1) > lim;
+			chg[g] = vq_dist(a, b, (band_row(y) ? 0 : lim) + 1) > (band_row(y) ? 0 : lim);
 		}
 	for (y = 0; y < H; y++) {
 		for (x = 0; x < upr; x++) {
@@ -471,7 +490,7 @@ static long encode_vq(uint32_t ms, double thresh, int first)
 				int e;
 				vq_cells(rgb + o, f);
 				vq_phase = y & 3;
-				e = vq_find(f, (lim * 7 + 5) / 10);
+				e = vq_find(f, band_row(y) ? 0 : (lim * 7 + 5) / 10);	/* (a band's row: the book's only where as exact) */
 				if (e >= 0) {
 					put16(out + n, (unsigned)e);
 					n += 2;
@@ -512,7 +531,7 @@ int main(int argc, char **argv)
 	long fbytes;
 	static const int B4[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
 	if (argc < 4)
-		die("usage: aeravid FORMAT W H [--pal FILE] [--merge B]");
+		die("usage: aeravid FORMAT W H [--pal FILE] [--merge B] [--vq] [--band N]");
 	for (fmt = 0; fmt < (int)(sizeof(FMT) / sizeof(FMT[0])); fmt++)
 		if (!strcmp(argv[1], FMT[fmt].name))
 			break;
@@ -529,6 +548,8 @@ int main(int argc, char **argv)
 			merge = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--vq"))
 			vq = 1;
+		else if (!strcmp(argv[i], "--band") && i + 1 < argc)
+			band = atoi(argv[++i]);
 		else
 			die("an argument it doesn't know");
 	for (y = 0; y < 4; y++)
@@ -634,6 +655,7 @@ int main(int argc, char **argv)
 		}
 		fflush(stdout);
 		first = 0;
+		band_k++;
 	}
 	free(in), free(px), free(rgb), free(shown_rgb), free(gr), free(shown), free(chg), free(out), free(vq_bytes), free(vq_rgb);
 	return 0;

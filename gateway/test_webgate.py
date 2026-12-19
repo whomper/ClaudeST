@@ -2128,6 +2128,11 @@ class LogTest(ProxyTest):
         told = []
         with unittest.mock.patch.object(webgate.aeragate, "tell_rate", lambda *a: told.append(a)):
             r, data, _ = self.ask("GET", "/file.pdf")
+            # (told once the answer is written: the Atari can have read it all a moment before)
+            for _ in range(100):
+                if told:
+                    break
+                time.sleep(0.02)
         self.assertEqual(r.status, 200)
         self.assertEqual([a[:3] for a in told], [("127.0.0.1", "out", len(data))])
         self.assertIsInstance(told[0][3], int)
