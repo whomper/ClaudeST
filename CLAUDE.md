@@ -25,6 +25,11 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
   before and after, in its commit message. A GEM release passes the speed rig within the
   guidelines' times. Here the rig is `python3 tests/hatari/speed.py WORK --machine M`, on
   `ST:mono`, `ST:med` and `Falcon-4:16` (and `--nvdi`).
+  **Accepted over-limit rows** (decided 24 Dec 2026, relayed by the AERA Orchestrator): the gate's
+  standing rows stay as they are, listed as standing with their figures in each candidate: a long chat's
+  slice (100 ms limit; 120 reference, 140 Falcon-4:16, 215 ST:mono), a line up or down (50;
+  80/55/80 up, 75/55/85 down), About opened (150; 160/165/170) and a streamed piece on `TT:ttmed`
+  (50; 70). Measured on 2.29. Nothing to change in the program; the limits do not move.
 - **Shared code lives in [AERA-Atari](https://github.com/whomper/AERA-Atari).** Files under `common/` come from it. Change them
   there, not here, and pull them in with `tools/sync-common.sh`. A fix made only in this repo will drift
   again.
