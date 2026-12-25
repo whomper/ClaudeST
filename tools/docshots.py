@@ -7,7 +7,7 @@ binary/CLAUDEST.PRG (make first), and the help front page's picture.
     tools/docshots.py [WORK] [--only NAME,NAME]
 
 Five runs, one machine at a time (common/tools/machines.py, your own
-TOS images when ~/.aera/tos has them). The app is shown in 256 colours
+TOS images when ~/.aera/tos has them). The app is shown in 256 colors
 (decided 28 Oct 2026); only the pictures there to show another mode are
 taken in it:
   Falcon:256, the demo        tooltip, context-menu, move-to-project, model-menu,
@@ -18,7 +18,7 @@ taken in it:
   ST:mono, the demo backend   st-high-mono and about (black and white)
   ST:med, the demo backend    st-medium-colour (a project's chat)
   Falcon:16, the showcase     docs/help/WINDOW.IMG (common/tools/helpfront.py
-                              thumb), which ST-Guide shows in 16 colours
+                              thumb), which ST-Guide shows in 16 colors
 Each picture goes to docs/NAME.png, one bit deep where it is black and
 white. Look at them before committing: a slow machine can leave one
 half drawn.
@@ -68,13 +68,13 @@ def stop(r):
     r.bridge_proc.kill()
 
 
-def keep(r, name, colours):
-    """the screen as docs/NAME.png, in 2, 4, 16 or 256 colours"""
+def keep(r, name, colors):
+    """the screen as docs/NAME.png, in 2, 4, 16 or 256 colors"""
     from PIL import Image
     path = r.shot(name)
     im = Image.open(path)
-    im = (im.convert("1", dither=Image.NONE) if colours == 2 else
-          im.convert("P", palette=Image.ADAPTIVE, colors=colours, dither=Image.NONE))
+    im = (im.convert("1", dither=Image.NONE) if colors == 2 else
+          im.convert("P", palette=Image.ADAPTIVE, colors=colors, dither=Image.NONE))
     dst = os.path.join(ROOT, "docs", name + ".png")
     im.save(dst, optimize=True)
     print("  docs/%s.png" % name, flush=True)
@@ -92,13 +92,13 @@ def open_nth(r, area, n):
     r.wait(5)
 
 
-def about(r, name, colours):
+def about(r, name, colors):
     r.move(40, 9)              # Desk: the menu drops as the pointer reaches it
     time.sleep(0.8)
     r.click(45, 27)            # About ClaudeST..., straight down (not across File)
     r.wait(3)
     r.move(*REST)
-    keep(r, name, colours)
+    keep(r, name, colors)
     r.key(K["RETURN"])
     r.wait(2)
 
@@ -204,7 +204,7 @@ def falcon(work, want):
 
 
 def window(work, want):
-    """the help front page's picture, from the same window in 16 colours"""
+    """the help front page's picture, from the same window in 16 colors"""
     r = boot(work, "Falcon:16", True)
     try:
         open_nth(r, F2, 1)

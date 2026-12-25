@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 AERA | Erez Yaary
 """Record a ClaudeST demo video in Hatari: a Falcon in 640x480, 16
-colours, booting to the EmuTOS desktop with the ClaudeST icon; the icon
+colors, booting to the EmuTOS desktop with the ClaudeST icon; the icon
 is double-clicked, a chat is opened, and a new question is typed and
 answered by the scripted showcase bridge (reel_bridge.py).
 

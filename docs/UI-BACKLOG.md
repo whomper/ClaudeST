@@ -16,7 +16,7 @@ Sizes: S small, H half a day, M more.
 |---|---|---|---|---|
 | 1 | File lists `Quit` alone, not `Close window ^U` as well; ^U still quits | D3, MD7 | S | done on main (rides the bridge-move release) |
 | 2 | Clipboard notices end with a full stop: `Copied to the clipboard.` / `Couldn't write the clipboard.` | D50, W17 | S | done on main (rides the bridge-move release) |
-| 3 | Clr/Home in the text dialog goes to the start of the field (Esc empties); dialogs centred, not at a third of the height | C14 | S | done on main (rides the bridge-move release) |
+| 3 | Clr/Home in the text dialog goes to the start of the field (Esc empties); dialogs centered, not at a third of the height | C14 | S | done on main (rides the bridge-move release) |
 | 4 | Pop-up padding dropped once `popup()` adds its margin; the model menu over its chip | D15, MD18, D27 | S | done for 2.5 |
 | 5 | A black title band in dialogs in place of the heading inside; in a MiNT or MagiC window the window's name is the title | D22, C4 | H | done for 2.5 |
 | 6 | Dialog buttons act on the release over them, with a pressed look | C7 | H | done for 2.5 |
@@ -25,7 +25,7 @@ Sizes: S small, H half a day, M more.
 | 9 | Keyboard reach in Settings (Tab stops, arrows in the radio group, Space, the ring); the window's arrows go to the pane under the pointer | D25, C6, D37 | M | done for 2.5 |
 | 10 | Build with `-DDLG_CLICK` | C16 | S | done for 2.5 |
 
-Also for 2.5: the family's selection colour (D42, theme.c); `key_shift` and `key_state_init`; Options
+Also for 2.5: the family's selection color (D42, theme.c); `key_shift` and `key_state_init`; Options
 as Settings, Account, Font with no line (D6, D13: decided 10 Nov 2026); tips after 700 ms and BubbleGEM
 first (D18; ClaudeST's own save-under box is the written exception). `Search chats ^F` stays (D4, the
 hub).

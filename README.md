@@ -19,10 +19,10 @@ Falcon, CT60 or FireBee: the same account, the same chats, and Claude's answers 
   order, and `F10` turns any Atari keyboard into a Hebrew one.
 - **Never in your way:** type, open another chat or start a new one while Claude is still answering;
   your plan's usage and when it resets are always in the corner.
-- **Your Atari, whichever it is:** a 1 MB ST in monochrome, a TT, a Falcon in true colour, a Falcon
+- **Your Atari, whichever it is:** a 1 MB ST in monochrome, a TT, a Falcon in true color, a Falcon
   with a CT60 or CT63, or a FireBee with a build of its own; under TOS, EmuTOS, MagiC or MiNT.
 
-![ClaudeST on a Falcon in 256 colours](docs/falcon-colour.png)
+![ClaudeST on a Falcon in 256 colors](docs/falcon-colour.png)
 
 ## Getting started
 
@@ -76,7 +76,7 @@ and is in daily use there; the family's emulated machines add the ST, STE, TT, t
 `make test` runs the bridge's tests, the right-to-left layout's and the ColdFire's; the emulated rigs are in
 the [guide](docs/GUIDE.md#the-hatari-rigs).
 
-## Licence
+## License
 
 ClaudeST is free software: you can redistribute it and/or modify it under the terms of the GNU General
 Public License as published by the Free Software Foundation, either version 2 of the License, or (at

@@ -22,7 +22,7 @@ body:
     attributes:
       label: Atari and setup
       description: Machine, RAM, TOS or MagiC/MiNT version, AES (N.AES, XaAES...), screen mode, network (STinG, MiNTnet, gateway)
-      placeholder: "Falcon 030, 14 MB, TOS 4.04, NVDI 5, 640×480 256 colours, STinG over Ethernet"
+      placeholder: "Falcon 030, 14 MB, TOS 4.04, NVDI 5, 640×480 256 colors, STinG over Ethernet"
     validations:
       required: true
   - type: textarea

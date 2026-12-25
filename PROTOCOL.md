@@ -66,12 +66,12 @@ All commands are one letter.
 | `B` | Line break / new paragraph. |
 | `H` `<text>` | A bold heading line. |
 | `c` `<text>` | A line of a code block (since 1.41), shown in blue; the bridge sends it only to ClaudeST 1.41 and later (by `HELLO`'s version), and `P` lines to older ones. |
-| `f` `<id>` `<label>` | A file of the chat (since 2.25, Gateway 1.85; to older ClaudeSTs a `g` line with the label): "Attached NAME" for one you attached, "File NAME" for one Claude made. ClaudeST shows it grey, and a click on it saves it (`SAVE FILE <id>`). |
-| `g` `<text>` | A grey line (since 1.38): a run of tool calls in a Code session, folded into one line as claude.ai shows it ("Ran 2 commands", or the step's own description). |
+| `f` `<id>` `<label>` | A file of the chat (since 2.25, Gateway 1.85; to older ClaudeSTs a `g` line with the label): "Attached NAME" for one you attached, "File NAME" for one Claude made. ClaudeST shows it gray, and a click on it saves it (`SAVE FILE <id>`). |
+| `g` `<text>` | A gray line (since 1.38): a run of tool calls in a Code session, folded into one line as claude.ai shows it ("Ran 2 commands", or the step's own description). |
 | `Z` | End of message. |
 | `Y` `0`\|`1` | Claude is (not) replying. |
 | `A` `<text>` | Show an alert box. |
-| `F` `<name>` | Suggested 8.3 file name for a `SAVE`; the Atari shows its Save artifact as (or Save file as) dialog (or the AES's file selector, `SYSFSEL=1`), then sends `FETCH` (or nothing if cancelled). |
+| `F` `<name>` | Suggested 8.3 file name for a `SAVE`; the Atari shows its Save artifact as (or Save file as) dialog (or the AES's file selector, `SYSFSEL=1`), then sends `FETCH` (or nothing if canceled). |
 | `D` `<hex>` [`<size>`] | Up to 90 bytes of the file being saved, hex-encoded. Text is already in the Atari character set with CR/LF line ends. The first `D` also gives the whole file's size (since 1.49), so ClaudeST can take the memory to gather it and write it in one go; older ClaudeSTs ignore the field. |
 | `G` `<size>` | The file is complete. |
 | `O` | Start the model lists (sent after `HELLO`, `CHOOSE`, opening a chat, and `NEW` when the model changes: each chat keeps its own model). |

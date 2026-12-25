@@ -56,7 +56,7 @@ def left_nothing(before, after, what):
     """a Settings page switch: BEFORE the fuller page, AFTER the next one.
     The pages' area is where they differ right of the list (whose bar moved),
     from its first row to BEFORE's last; its lower half, below General's one
-    row and over Gateway's Port, shows one colour in AFTER, the ground"""
+    row and over Gateway's Port, shows one color in AFTER, the ground"""
     from PIL import Image, ImageChops
     a, b = Image.open(before).convert("RGB"), Image.open(after).convert("RGB")
     box = ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v else 0)
@@ -74,9 +74,9 @@ def left_nothing(before, after, what):
     x0, x1 = runs[-1]
     _, y0, _, y1 = box.crop((x0, 0, x1 + 1, box.height)).getbbox()
     low = b.crop((x0, y0 + (y1 - y0) // 2, x1 + 1, y1))
-    colours = low.getcolors(1 << 16)
-    ok = len(colours) == 1
-    print(("ok    " if ok else "FAIL  ") + "%s (%d colours below its rows)" % (what, len(colours)), flush=True)
+    colors = low.getcolors(1 << 16)
+    ok = len(colors) == 1
+    print(("ok    " if ok else "FAIL  ") + "%s (%d colors below its rows)" % (what, len(colors)), flush=True)
     return ok
 
 

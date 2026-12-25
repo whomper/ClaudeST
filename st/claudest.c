@@ -6887,7 +6887,7 @@ int app_main(void)
 	menu_bar(mb.tree, 0);
 	av_exit();
 	theme_exit();
-	quit_step("colours, menu bar and AV given back");
+	quit_step("colors, menu bar and AV given back");
 	v_clsvwk(vh);
 	quit_step("VDI given back");
 	Mfree(tb);

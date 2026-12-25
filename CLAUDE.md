@@ -67,7 +67,7 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
      and the report names the trigger: the FireBee stand-in when the ColdFire build changes; the network path
      (STinG through the Gateway) when network code, the bridge, `gateway/` or TLS.OVL changes; `ST:med`,
      `ST:low`, `STE` and `ST-1` when drawing on a 68000, memory or the start changes; `Falcon:65536`,
-     `TT:ttlow` and TT with NVDI when drawing, colours or the palette change; a 68060 and `--ext2` when
+     `TT:ttlow` and TT with NVDI when drawing, colors or the palette change; a 68060 and `--ext2` when
      68030-specific code, the overlays, file names or file access change. Where in doubt, the row runs. A sync
      of `common/` alone is no trigger; a shared fix names its rows (TEST-MATRIX 5a6a5ad). How deep (AERA-Atari
      2bbd3ef): one boot a rig a configuration, a second only to confirm a failure; long rigs once, and only
@@ -140,7 +140,7 @@ These come from AERA-Atari's repo template and are the same in every app's CLAUD
   - anything the owner provides: his files, logs, screenshots, share links or file IDs, his words
     (`standards/GITHUB-IDENTITY.md`, Commits; a reported fault becomes a case made from scratch)
 - **README:** keep the section order from the template (Highlights, Getting started, How it reaches the
-  servers, Building, Source, Tests, Licence, family footer). Use British English.
+  servers, Building, Source, Tests, License, family footer). Use US English (guidelines 1.8, decided 25 Dec 2026).
 
 ## Maintenance mode (1 Nov 2026; 17 Nov 2026)
 

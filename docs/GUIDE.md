@@ -37,7 +37,7 @@ the Gateway and **192.168.1.60** for the Atari; use your own.
 
 **Needs:** an ST, STE, Mega ST/STE, TT or Falcon with TOS 1.04 or
 newer, EmuTOS or MiNT, or a FireBee (with the FireBee package); a 640×200 or larger screen, monochrome or
-colour; about 370 KB of free RAM (ClaudeST makes do with 260 KB, keeping
+color; about 370 KB of free RAM (ClaudeST makes do with 260 KB, keeping
 less of a long chat); STinG with a working network (Ethernet or WiFi);
 the AERA Gateway on the same network; a claude.ai account, or an
 Anthropic API key.
@@ -129,8 +129,8 @@ ColdFire's own code. Take the one for your machine; EUpdate takes the right one 
 |---|---|
 | `CLAUDEST.PRG` | the program |
 | `CLAUDEST.HYP`, `CLAUDEST.REF` | the help, for EHypView or ST-Guide: keep them next to `CLAUDEST.PRG`, and press Help in ClaudeST |
-| `CLAUDEST.RSC` | the desktop icon: black-and-white, and in 16 and 256 colours. Take it under TOS, EmuTOS, or NVDI with COLORVDI |
-| `CLSTNV.RSC` | the same for NVDI with its own palette, whose 256 colours differ from TOS's |
+| `CLAUDEST.RSC` | the desktop icon: black-and-white, and in 16 and 256 colors. Take it under TOS, EmuTOS, or NVDI with COLORVDI |
+| `CLSTNV.RSC` | the same for NVDI with its own palette, whose 256 colors differ from TOS's |
 | `CLAUDEST.ICN`, `CLAUDSMK.ICN` | the black-and-white icon and its mask, for icon editors |
 
 1. Load **STinG** and check that the network works, for example by
@@ -235,7 +235,7 @@ window has the iconify button: ClaudeST shrinks to its icon, with *busy*
 under it while Claude answers and *offline* when the bridge isn't there.
 Replies still come in while it is iconified.
 
-![ST medium resolution, in colour, inside a project](st-medium-colour.png)
+![ST medium resolution, in color, inside a project](st-medium-colour.png)
 
 - **Status area** (bottom left): a dot for the connection, green when
   online and red when not (filled or hollow in black and white), with
@@ -249,7 +249,7 @@ Replies still come in while it is iconified.
   (just *30%* in a narrow sidebar): the current session (claude.ai's 5-hour
   limit) where your plan has one, otherwise the week's. Below, a bar fills
   as you use it, with the time until it resets beside it: green to red along
-  the bar in 256 colours; copper, red from 90%, in 16; black, red from 90%,
+  the bar in 256 colors; copper, red from 90%, in 16; black, red from 90%,
   in 4; black in black and white.
   The bridge checks after each reply, at most every two minutes while
   you use ClaudeST, and every five minutes while the window is left
@@ -263,12 +263,12 @@ Replies still come in while it is iconified.
   goes red and the status says *Gateway silent*, and ClaudeST keeps
   trying until the Gateway answers.
 - **Notices:** short messages such as *Loading chat...* or *Renamed*
-  appear in grey at the right of the title bar for a few seconds.
+  appear in gray at the right of the title bar for a few seconds.
 - **Tooltips:** rest the mouse on a name that's cut off, in the sidebar
   or the title bar, and a tooltip shows all of it.
 - **Code:** as on claude.ai, a code block (between `[bash]` or `[code]`
   and `[end]`) is shown in blue, and code within a sentence, such as a
-  command or a file name, in red. With four colours, which have no blue,
+  command or a file name, in red. With four colors, which have no blue,
   code blocks are green; in black and white, code within a sentence is
   underlined. **Edit ▸ Copy Claude's answer** puts its backticks back.
 
@@ -305,7 +305,7 @@ Replies still come in while it is iconified.
   results and Code sessions are grouped the same way. The headings can't
   be clicked, and `Tab` skips them.
 - **Unread chats** have a small dot to the left of their name (blue in
-  16 colours): a reply came in since you last read the chat, on
+  16 colors): a reply came in since you last read the chat, on
   claude.ai or on the Atari, for example one that finished on the
   website or in the background. Opening it removes the dot. claude.ai
   keeps no read time for older chats, so those never get a dot. Reading a
@@ -384,7 +384,7 @@ menu: the models, then the effort levels that model supports.
 
 **Code** (`F6`) lists your Claude Code sessions from claude.ai/code,
 newest first. As on claude.ai, a dot to the left of a session says how
-it is doing: **grey and pulsing** while Claude works on it, **yellow**
+it is doing: **gray and pulsing** while Claude works on it, **yellow**
 when it waits for you (a question, a permission), **blue** when it has
 news you haven't read. On a monochrome screen the dots are black; the
 waiting one is a little bigger. While a session works, ClaudeST checks
@@ -394,11 +394,11 @@ about every 20 seconds and its dot follows.
 
 - **Reading:** your messages, at the right with a red bar beside them,
   and Claude's replies. As on claude.ai, each
-  run of tool calls is one grey line: the step's own description
+  run of tool calls is one gray line: the step's own description
   ("Waiting for the Release workflow"), or what was done ("Ran 2
   commands, used 2 tools", "Read claudest.c"). Tool output is left out.
   What Claude Code sent itself (a background task finishing, a hook,
-  the session compacted) is a grey line too, not yours (Gateway 1.67).
+  the session compacted) is a gray line too, not yours (Gateway 1.67).
   A long session shows its last 40 messages. One too long for the bridge
   to read in about 25 seconds shows what it read, with a note that later
   messages are not shown; claude.ai has them all.
@@ -409,8 +409,8 @@ about every 20 seconds and its dot follows.
 - **Model:** the chip shows the session's own model. Changing it asks
   claude.ai to switch that session, without changing the model for your
   new chats.
-- **Files:** a picture or file you attached is a grey **Attached** line,
-  and a file Claude wrote a grey **File** line ending "(as written)".
+- **Files:** a picture or file you attached is a gray **Attached** line,
+  and a file Claude wrote a gray **File** line ending "(as written)".
   Click it, or right-click it for **Save to disk…**, as in a chat. It is
   the file as Claude first wrote it, without later edits. This needs
   Gateway 1.90 or later.
@@ -457,7 +457,7 @@ Press `F8`, click the status line, or choose **Options ▸ Account…**.
   current 5-hour session, this week's usage, and any included cloud
   session credit, each with when it resets or expires, in the Gateway's time
   zone.
-- **Account:** your name, email, organisation and the date you joined.
+- **Account:** your name, email, organization and the date you joined.
 
 With the API backend, the page shows the tokens used since the bridge
 started instead.
@@ -469,7 +469,7 @@ attaches it to your next message, as the paperclip does on claude.ai.
 ClaudeST sends it to the Gateway straight away ("Attaching 40%" in the
 title bar), and the reply line shows it: `[NOTES.TXT]`, or `[2 files]`.
 Type your message and press `Return`, or press `Return` on the empty
-line to send the files alone. The message shows a grey **Attached**
+line to send the files alone. The message shows a gray **Attached**
 line for each file, and so do messages with files in chats you open.
 While Claude answers in a chat, a file you pick waits: the reply line
 shows it with *sent when Claude has answered*, and it goes, with your
@@ -492,7 +492,7 @@ the empty line takes it off.
 
 ### Saving a chat's files
 
-In a chat you open, each file is a grey line: **Attached** and its name
+In a chat you open, each file is a gray line: **Attached** and its name
 for the files you attached, **File** and its name for the files Claude
 made (a script, a Word document, a picture). Click the line, or
 right-click it and choose **Save to disk…**: the *Save file as* dialog
@@ -500,7 +500,7 @@ opens with an 8.3 name, and the file comes from claude.ai through the
 Gateway. Text is saved in the Atari character set with CR/LF line ends;
 pictures, PDFs and other files unchanged. Where claude.ai keeps only an
 attached file's text, its text is what you get. This needs Gateway 1.85
-or later; with an older one the lines are grey text only. Chats that
+or later; with an older one the lines are gray text only. Chats that
 claude.ai has moved to its new chat system, and Claude Code sessions,
 show their files the same way with Gateway 1.90 or later.
 
@@ -653,7 +653,7 @@ Tab and `Shift+Tab` go through the fields, the controls and the list of pages;
 the cursor, `Clr/Home` goes to its start (`Shift+Clr/Home` to its end), Return is
 OK and `Undo` cancels. The dialogs and alerts have
 the AES's 3D look where it has one (TOS 4, MagiC, XaAES, EmuTOS in 16
-colours or more), as every other program's there; there is no setting
+colors or more), as every other program's there; there is no setting
 for it.
 
 ClaudeST saves its settings to `CLAUDEST.INF`, next to `CLAUDEST.PRG`
@@ -757,26 +757,26 @@ chats. `python3 claude_bridge.py --help` lists every option.
 ## Icons
 
 **Desk ▸ About ClaudeST…** shows the About box, with a
-colour icon on screens with 16 colours or more.
+color icon on screens with 16 colors or more.
 
 ![The About box in black and white, on an ST](about.png)
 
-![The About box on a Falcon in 256 colours](about-colour.png)
+![The About box on a Falcon in 256 colors](about-colour.png)
 
 The icon is 32×32 pixel art, the family's way (each app its own object):
 a terminal window with Claude's orange spark and a green prompt, drawn
-in 256 colours, in TOS's 16 and in black and white. Picked on the
-desktop, the colour one turns a step lighter with a yellow glow round
+in 256 colors, in TOS's 16 and in black and white. Picked on the
+desktop, the color one turns a step lighter with a yellow glow round
 it. The release has it for the desktop (in the zip, in `icons/`):
 
 | File | What it is |
 |------|-----------|
-| `CLAUDEST.RSC` | a resource file with a black-and-white icon (TOS 1 and 2) and a colour one in 16 and 256 colours (TOS 4), for TOS, EmuTOS, or NVDI with COLORVDI |
-| `CLSTNV.RSC` | the same for NVDI with its own palette: its 256 colours differ from TOS's, so the colour icon is drawn on NVDI's |
+| `CLAUDEST.RSC` | a resource file with a black-and-white icon (TOS 1 and 2) and a color one in 16 and 256 colors (TOS 4), for TOS, EmuTOS, or NVDI with COLORVDI |
+| `CLSTNV.RSC` | the same for NVDI with its own palette: its 256 colors differ from TOS's, so the color icon is drawn on NVDI's |
 | `CLAUDEST.ICN`, `CLAUDSMK.ICN` | the black-and-white image and its mask |
 
 Copy the icon from `CLAUDEST.RSC` into `DESKICON.RSC` (or `DESKCICN.RSC`
-for colour icons on TOS 4) with a resource editor, then install it for
+for color icons on TOS 4) with a resource editor, then install it for
 `CLAUDEST.PRG` from the desktop.
 
 ## Building
@@ -873,7 +873,7 @@ ClaudeST alone in Hatari:
 ### Recording a demo video
 
 `tools/reel/record.py` records a demo in Hatari: the family's Falcon
-(`common/tools/machines.py`) in 640×480, 16 colours, boots to the EmuTOS desktop with a ClaudeST icon, opens Claude
+(`common/tools/machines.py`) in 640×480, 16 colors, boots to the EmuTOS desktop with a ClaudeST icon, opens Claude
 ST, opens a chat, and types a new question. The answer comes from
 `tools/reel/reel_bridge.py`, a bridge with a scripted showcase account
 and a pre-written reply, so the video needs no account. It needs Linux
@@ -893,10 +893,10 @@ running EmuTOS.
 ### Retaking the screenshots
 
 `tools/docshots.py` (after `make`) boots the family's Falcon in 256
-colours with the demo backend and with the showcase account, the ST in
+colors with the demo backend and with the showcase account, the ST in
 high and medium resolution with the demo backend, and the Falcon in 16
-colours for the help front page. It takes this guide's and the README's
-pictures into `docs/`, all on the 256-colour Falcon except those that
+colors for the help front page. It takes this guide's and the README's
+pictures into `docs/`, all on the 256-color Falcon except those that
 show the ST's own modes, and the help front page's into
 `docs/help/WINDOW.IMG`. `--only about,code` takes just those. Look at
 them before committing: a slow machine can leave one half drawn.

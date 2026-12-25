@@ -228,7 +228,7 @@ def mint_row(work, row, machine, extra, prg):
         {"tt": "TT030", "ct60": "CT60 stand-in (68040)", "falcon": "Falcon"}[machine],
         ", an ext2 drive" if extra else "")
     ok = code == 0 and not crashes and last == LAST_STEP and "AESSTART" in hlog
-    note(row, named, ok, "started, Settings opened and cancelled, ^Q: quit's last step %r%s" %
+    note(row, named, ok, "started, Settings opened and canceled, ^Q: quit's last step %r%s" %
          (last, "" if not crashes else "; CRASH.LOG"))
 
 

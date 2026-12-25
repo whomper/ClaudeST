@@ -8,7 +8,7 @@ top of it): anything ClaudeST draws outside a WM_REDRAW goes through its
 window's rectangle list, under the screen update lock.
 
 WINBOX.PRG (common's tests/xaaes/winbox.c) is another program's window of
-one colour. Two runs:
+one color. Two runs:
 
 moves   it opens over the text and the reply box, then moves 50 pixels left
         five times, 4 s apart, to lie over the sidebar and the status line,
@@ -27,7 +27,7 @@ divider it opens over the divider's middle; ClaudeST's window is clicked (to
         read at each step of the drag, for an AES that would top another
         window during the lock.
 
-Every screenshot with the window in it: its work area wholly its colour,
+Every screenshot with the window in it: its work area wholly its color,
 nothing of ClaudeST's on it.
 
     overlap_test.py WORK [falcon|ct60] [--nvdi]
@@ -89,7 +89,7 @@ def is_green(p):
 
 def box_in(path):
     """the window's work area in a screenshot (the bounding box of its
-    colour, pen 3's green), and how many pixels in it are another colour;
+    color, pen 3's green), and how many pixels in it are another color;
     None when the window isn't there"""
     from PIL import Image
     im = Image.open(path).convert("RGB")
@@ -154,7 +154,7 @@ def covered(name, shots):
                   % (name, os.path.basename(s), b[0][2] - b[0][0]), flush=True)
             continue
         found.append((s, b[0]))
-        check(b[1] == 0, "%s, %s: the window's work area %s wholly its own (%d pixels of another colour)"
+        check(b[1] == 0, "%s, %s: the window's work area %s wholly its own (%d pixels of another color)"
               % (name, os.path.basename(s), b[0], b[1]))
     return found
 

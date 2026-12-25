@@ -163,12 +163,12 @@
   - @{B}Title bar:@{b} the chat's name, and at the right the model chip
     (see @{"Model and effort" link "Model and effort"}).
   - @{B}Notices:@{b} short messages such as "Loading chat..." or
-    "Renamed" appear in grey in the title bar for a few seconds.
+    "Renamed" appear in gray in the title bar for a few seconds.
   - @{B}Tooltips:@{b} rest the mouse on a name that's cut off, in the
     sidebar or the title bar, and a tooltip shows all of it.
   - @{B}Code:@{b} as on claude.ai, a code block (between [bash] or
     [code] and [end]) is shown in blue, and code within a sentence,
-    such as a command or a file name, in red. With four colours, which
+    such as a command or a file name, in red. With four colors, which
     have no blue, code blocks are green; in black and white, code within
     a sentence is underlined. Edit > Copy Claude's answer puts its
     backticks back.
@@ -210,7 +210,7 @@
     current session (claude.ai's 5-hour limit) where your plan has
     one, otherwise the week's. Below it a bar fills as you use it,
     with the time until it resets beside it: green to red in 256
-    colours; copper, red from 90%, in 16; black, red from 90%, in 4;
+    colors; copper, red from 90%, in 16; black, red from 90%, in 4;
     black in black and white.
 
   The bridge checks the usage after each reply, at most every two
@@ -238,7 +238,7 @@
   The headings can't be clicked, and Tab skips them.
 
   @{B}Unread chats@{b} have a small dot to the left of their name (blue
-  in 16 colours): a reply came in since you last read the chat, for
+  in 16 colors): a reply came in since you last read the chat, for
   example one that finished on the website. Opening it removes the dot.
   Older chats never get one: claude.ai keeps no read time for them.
 
@@ -307,15 +307,15 @@
 
   @{B}Code@{b} (F6) lists your Claude Code sessions from claude.ai/code,
   newest first. As on claude.ai, a dot to the left of a session says
-  how it is doing: grey and pulsing while Claude works on it, yellow
+  how it is doing: gray and pulsing while Claude works on it, yellow
   when it waits for you, blue when it has news you haven't read (on a
   monochrome screen black; the waiting one a little bigger).
 
   - @{B}Reading:@{b} your messages, at the right with a red bar beside
     them, and Claude's replies. Each run of tool
-    calls is one grey line, as on claude.ai: the step's description, or
+    calls is one gray line, as on claude.ai: the step's description, or
     what was done ("Ran 2 commands"). What Claude Code sent itself (a
-    background task finishing, a hook, the session compacted) is a grey
+    background task finishing, a hook, the session compacted) is a gray
     line too, not yours (Gateway 1.67). Tool output is left out. A long
     session shows its last 40 messages; one too long for the bridge to
     read in about 25 seconds shows what it read, with a note that later
@@ -326,8 +326,8 @@
     the rest.
   - @{B}Model:@{b} the chip shows the session's own model. Changing it
     switches only that session.
-  - @{B}Files:@{b} a picture or file you attached is a grey "Attached"
-    line, and a file Claude wrote a grey "File ... (as written)" line:
+  - @{B}Files:@{b} a picture or file you attached is a gray "Attached"
+    line, and a file Claude wrote a gray "File ... (as written)" line:
     click it, or right-click it for Save to disk..., to save it. It is
     the file as Claude first wrote it, without later edits. This needs
     Gateway 1.90 or later.
@@ -365,7 +365,7 @@
     claude.ai's Usage page: the current 5-hour session, this week's
     usage, and any included cloud session credit, each with when it
     resets or expires.
-  - @{B}Account:@{b} your name, email, organisation and the date you
+  - @{B}Account:@{b} your name, email, organization and the date you
     joined.
 
   See also: @{"The status area" link "The status area"}
@@ -381,7 +381,7 @@
   ("Attaching 40%" in the title bar), and the reply line shows it:
   [NOTES.TXT], or [2 files]. Type your message and press Return, or
   press Return on the empty line to send the files alone. The message
-  shows a grey "Attached" line for each file, and so do messages with
+  shows a gray "Attached" line for each file, and so do messages with
   files in chats you open. While Claude answers in a chat, a file you
   pick waits: the reply line shows it with "sent when Claude has
   answered", and it goes, with your message if you pressed Return,
@@ -404,7 +404,7 @@
   file as it is, a picture or PDF as one, and any other file in base64,
   which Claude can decode into a file in the session.
 
-  @{B}Saving a chat's files@{b}: in a chat you open, each file is a grey
+  @{B}Saving a chat's files@{b}: in a chat you open, each file is a gray
   line, "Attached" and its name for the files you attached, "File" and
   its name for the files Claude made. Click the line, or right-click it
   and choose Save to disk...: the Save file as dialog opens with an 8.3
@@ -412,7 +412,7 @@
   saved in the Atari character set with CR/LF line ends; pictures, PDFs
   and other files unchanged. Where claude.ai keeps only an attached
   file's text, its text is what you get. This needs Gateway 1.85 or
-  later; with an older one the lines are grey text only. Chats that
+  later; with an older one the lines are gray text only. Chats that
   claude.ai has moved to its new chat system, and Claude Code sessions,
   show their files the same way with Gateway 1.90 or later.
 
@@ -558,7 +558,7 @@
   ticks the tick. Esc empties the field with the cursor, Clr/Home
   goes to its start (Shift+Clr/Home to its end), Return is OK and Undo
   cancels. The dialogs have the AES's 3D look where it has one
-  (TOS 4, MagiC, XaAES, EmuTOS in 16 colours or more).
+  (TOS 4, MagiC, XaAES, EmuTOS in 16 colors or more).
 
   ClaudeST saves its settings to CLAUDEST.INF, next to CLAUDEST.PRG, as
   soon as you change them, as the other AERA programs do: an [OPTIONS]

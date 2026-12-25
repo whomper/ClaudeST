@@ -41,9 +41,9 @@ def check(cond, what):
 
 def bar_fill(path):
     """whether the bar is there, and its filled part in pixels: its frame,
-    two rows of one dark colour as long as each other (250 pixels or more)
+    two rows of one dark color as long as each other (250 pixels or more)
     and 5 to 10 apart, the same left end; the filled part the run of one
-    colour two pixels in, on the row between them"""
+    color two pixels in, on the row between them"""
     from PIL import Image
     im = Image.open(path).convert("RGB")
     w, h = im.size

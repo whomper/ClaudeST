@@ -219,11 +219,11 @@ def main():
         r.key(K["ESC"])			# Cancel
         r.wait(3)
         r.move(*rest)
-        cancelled = r.shot("2b-cancelled")
-        check("after Cancel the window is as before", changed(before, cancelled) < 0.02,
-              "%.1f%% differs" % (100 * changed(before, cancelled)))
-        check("... its status line too", changed(before, cancelled, status) < 0.02,
-              "%.1f%% of it differs" % (100 * changed(before, cancelled, status)))
+        canceled = r.shot("2b-canceled")
+        check("after Cancel the window is as before", changed(before, canceled) < 0.02,
+              "%.1f%% differs" % (100 * changed(before, canceled)))
+        check("... its status line too", changed(before, canceled, status) < 0.02,
+              "%.1f%% of it differs" % (100 * changed(before, canceled, status)))
 
         # CLAUDEST.FNT has every font measured, "1 Name..." for one the
         # selector lists; it lists those by family, after the system font:

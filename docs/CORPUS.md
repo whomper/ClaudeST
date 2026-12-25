@@ -11,7 +11,7 @@ chat, and none is fetched. Small made-up inputs stay in the unit tests.
 | **A streamed reply**: 1,856 characters with a heading, a list and a code block, in pieces of 12 characters every 40 ms | a reply streaming in, the scroll stopping at its first line | typical | `tests/hatari/speed_bridge.py` (`REPLY`) |
 | **A chat with files**, *Fix my GFA BASIC loop*: a code block, the file you attached (LOOP.LST) and two files Claude made (a listing and a PNG) | the file lines, saving a text file (CR/LF) and a binary one (byte for byte) | typical | the demo backend's chat `d2`, in AERA-Gateway's `backends.py` (`DemoBackend`) |
 | **A Hebrew chat**, *שאלה על Atari Falcon*: right-to-left paragraphs with English words and numbers, a heading and a list | the right-to-left layout, Hebrew in the system font | typical | the demo backend's chat `d4` |
-| **Claude Code sessions**: your messages, Claude's replies and its tool steps folded into grey lines, one session working | the Code list's dots, the grey lines, a session followed as it works | typical | the demo backend's `session_d1` and `session_d2` |
+| **Claude Code sessions**: your messages, Claude's replies and its tool steps folded into gray lines, one session working | the Code list's dots, the gray lines, a session followed as it works | typical | the demo backend's `session_d1` and `session_d2` |
 | **The showcase account**: seven chats in three projects (a 68000 screen clear with its code and file, a Falcon recap, Cubase, a Hebrew recipe) | the README's and the guide's pictures, the demo video | (pictures) | `tools/reel/reel_bridge.py` |
 
 ## Where the speed rows use them
