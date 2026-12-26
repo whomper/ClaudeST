@@ -151,7 +151,7 @@ Until the owner ends it:
 - **Every family rule holds for ClaudeST as for the focus apps.** The AERA Orchestrator notifies ClaudeST of each new or changed
   rule and each shared fix; ClaudeST takes them (the rules in its code, the shared code by a `common/` sync).
   Section 8's table ("Where each app stands") is ClaudeST's work list: each row it does not meet is fixed, or
-  the commit that meets it goes to the AERA Orchestrator to tick.
+  the commit that meets it goes to the AERA Orchestrator to check off.
 - Whether a change needs a release of its own is reviewed with the owner through the AERA Orchestrator; a fault fix rides
   the next release unless it is one of the faults that go out at once (Fewer releases, above).
 - Before any release, send the AERA Orchestrator the candidate commit with the checks and wait for its go from the family

@@ -347,7 +347,7 @@
   - @{B}Save to disk...@{b} opens the Save artifact as dialog in the
     folder last saved to, with an 8.3 name such as SNAKE_GA.PY or
     COVER_LE.DOC and that type's files listed; a file of the same
-    name is replaced only after "Replace it?". Ticked in Settings,
+    name is replaced only after "Replace it?". Checked in Settings,
     "Use the system file selector" opens the AES's own instead. Text is
     saved in the Atari character set with CR/LF line ends; Word, PDF and
     other binary files are saved unchanged.
@@ -543,7 +543,7 @@
 
     General   Use the system file selector: Save artifact as and
               Save file as go through the AES's own file selector,
-              not ClaudeST's; off until you tick it
+              not ClaudeST's; off until you check it
     Gateway   Through the Gateway: Address and Port. The Gateway's
               IP address, and its port (2323 unless changed there);
               ClaudeST reaches it through STinG. An address that
@@ -551,11 +551,11 @@
               with an alert that says what to type
 
   Write a log (CLAUDEST.LOG), the steps of each quit, is the last item
-  in Options: off until you tick it.
+  in Options: off until you check it.
 
   Tab and Shift+Tab go through the fields, the controls and the
   list of pages; Up and Down in the list change the page; Space
-  ticks the tick. Esc empties the field with the cursor, Clr/Home
+  checks or unchecks a check box. Esc empties the field with the cursor, Clr/Home
   goes to its start (Shift+Clr/Home to its end), Return is OK and Undo
   cancels. The dialogs have the AES's 3D look where it has one
   (TOS 4, MagiC, XaAES, EmuTOS in 16 colors or more).
@@ -597,7 +597,7 @@
     by root and the bridge), and the effort you chose for each chat.
   - @{B}Atari:@{b} CLAUDEST.INF (settings), CLAUDEST.FNT (which fonts
     are fixed-width), CLAUDEST.LOG (the steps of the last quit, with
-    Options > Write a log ticked) and, if ClaudeST ever crashed,
+    Options > Write a log checked) and, if ClaudeST ever crashed,
     CRASH.LOG. The open conversation lives only
     in memory while ClaudeST runs.
 @endnode

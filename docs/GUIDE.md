@@ -435,7 +435,7 @@ Claude made with a script, such as a Word cover letter.
   you last saved to, with an 8.3 name such as `SNAKE_GA.PY` or
   `COVER_LE.DOC` and that type's files listed (or all files, from the Type
   pop-up). A file of the same name is replaced only after *Replace it?*.
-  With *Use the system file selector* ticked in Settings, the AES's own file
+  With *Use the system file selector* checked in Settings, the AES's own file
   selector opens instead, with the same name and question. A file Claude made with a script, such
   as a Word document, is downloaded from claude.ai when you open or save
   it, and not kept on the Gateway afterwards. Text is saved in the Atari character
@@ -637,7 +637,7 @@ sets the Gateway address.
 **Options ▸ Settings…** (`Ctrl+,`) is the family's Settings dialog: its pages
 are listed at the left (General and Gateway), and it opens on **Gateway**.
 
-- **General:** *Use the system file selector*, off until you tick it: **Save
+- **General:** *Use the system file selector*, off until you check it: **Save
   artifact as** and **Save file as** go through the AES's own file selector
   in place of ClaudeST's dialog.
 - **Gateway:** *Through the Gateway*, Address and Port: the Gateway's IP
@@ -646,10 +646,10 @@ are listed at the left (General and Gateway), and it opens on **Gateway**.
   refused with an alert that says what to type.
 
 *Write a log (CLAUDEST.LOG)*, the steps of each quit, is the last item in
-**Options**, off until you tick it.
+**Options**, off until you check it.
 
 Tab and `Shift+Tab` go through the fields, the controls and the list of pages;
-`Up` and `Down` in the list change the page; `Space` ticks the tick. `Esc` empties the field with
+`Up` and `Down` in the list change the page; `Space` checks or unchecks a check box. `Esc` empties the field with
 the cursor, `Clr/Home` goes to its start (`Shift+Clr/Home` to its end), Return is
 OK and `Undo` cancels. The dialogs and alerts have
 the AES's 3D look where it has one (TOS 4, MagiC, XaAES, EmuTOS in 16
@@ -691,7 +691,7 @@ The window always opens full screen with a new chat.
 | Atari: `CLAUDEST.INF` | ClaudeST's settings |
 | Atari: `CLAUDEST.FNT` | Which GDOS fonts are fixed-width, so the font selector needn't measure them again |
 | Atari: `CRASH.LOG` | What happened, if ClaudeST ever crashed (next to `CLAUDEST.PRG`) |
-| Atari: `CLAUDEST.LOG` | Only with **Options ▸ Write a log** ticked: the steps of the last quit, written one by one: if the Atari bombs as ClaudeST quits, the last line is how far it got (next to `CLAUDEST.PRG`; send it with `CRASH.LOG`) |
+| Atari: `CLAUDEST.LOG` | Only with **Options ▸ Write a log** checked: the steps of the last quit, written one by one: if the Atari bombs as ClaudeST quits, the last line is how far it got (next to `CLAUDEST.PRG`; send it with `CRASH.LOG`) |
 
 The open conversation lives only in the Atari's memory while ClaudeST
 runs.
